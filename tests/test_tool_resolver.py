@@ -80,6 +80,38 @@ async def test_judge_best_matching_repo_exact_fast_path():
     assert judge["matched"]["html_url"] == "https://github.com/pkause/impeccable"
 
 
+_SKILLS_CANDIDATES = [
+    # GitHub's top results for "skills" on 2026-11-29, by stars.
+    {"full_name": "mattpocock/skills", "name": "skills", "html_url": "https://github.com/mattpocock/skills",
+     "description": "Skills for Real Engineers. Straight from my .agents directory.", "stars": 334663, "topics": []},
+    {"full_name": "anthropics/skills", "name": "skills", "html_url": "https://github.com/anthropics/skills",
+     "description": "Public repository for Agent Skills", "stars": 201859, "topics": ["agent-skills"]},
+]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_named_in_the_context_picks_the_repository():
+    # 2026-11-29: "Matt Pocock's skills" was linked to anthropics/skills by the LLM judge.
+    judge_llm = AsyncMock()
+    judge_llm.generate_json.return_value = {"matched_index": 2, "confidence": 0.9, "reason": "官方技能庫"}
+    judge = await judge_best_matching_repo(
+        "skills", "Matt Pocock 開發的 AI 編程工作流工具集，提供需求盤問與架構改進等功能",
+        _SKILLS_CANDIDATES, provider=judge_llm)
+    assert judge["matched"]["full_name"] == "mattpocock/skills"
+    assert judge["confidence"] >= 0.7
+    judge_llm.generate_json.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_owner_not_named_still_goes_to_the_judge():
+    judge_llm = AsyncMock()
+    judge_llm.generate_json.return_value = {"matched_index": 2, "confidence": 0.9, "reason": "官方技能庫"}
+    judge = await judge_best_matching_repo("skills", "Anthropic 官方釋出的文件與試算表技能定義範本",
+                                           _SKILLS_CANDIDATES, provider=judge_llm)
+    assert judge["matched"]["full_name"] == "anthropics/skills"
+    judge_llm.generate_json.assert_called_once()
+
+
 @pytest.mark.asyncio
 async def test_judge_best_matching_repo_llm_multiple_choice():
     candidates = [

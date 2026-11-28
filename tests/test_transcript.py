@@ -47,6 +47,22 @@ def test_json3_and_rolling_vtt_become_plain_text():
     assert track_text(vtt, "vtt") == "so in college I was a major in government"
 
 
+def test_spaced_chinese_tokens_of_automatic_captions_are_joined():
+    # What YouTube's json3 speech recognition gave for a Mandarin video on 2026-11-29 (YgGqTKjtds0).
+    body = json.dumps({"events": [
+        {"tStartMs": 0, "segs": [{"utf8": "AI"}, {"utf8": " 已"}, {"utf8": " 经"}, {"utf8": " 把"}, {"utf8": " 战"},
+                                 {"utf8": " 术"}, {"utf8": " 层"}, {"utf8": " 面"}, {"utf8": " 的"}, {"utf8": " 编"},
+                                 {"utf8": " 程。"}, {"utf8": " 所"}, {"utf8": " 以"}]},
+        {"tStartMs": 4000, "segs": [{"utf8": "用"}, {"utf8": " Opus"}, {"utf8": " 5.5"}, {"utf8": " medium"},
+                                    {"utf8": " 就"}, {"utf8": " 够"}, {"utf8": " 了"}]},
+    ]})
+    assert track_text(body, "json3") == "AI 已经把战术层面的编程。所以用 Opus 5.5 medium 就够了"
+    # English keeps its spaces; a space inside one Chinese segment (a pause in uploaded subtitles) stays.
+    english = json.dumps({"events": [{"segs": [{"utf8": "AI"}, {"utf8": " is"}, {"utf8": " really"}, {"utf8": " good"}]},
+                                     {"segs": [{"utf8": "你好 我是主持人"}]}]})
+    assert track_text(english, "json3") == "AI is really good 你好 我是主持人"
+
+
 def _info(**extra):
     return {"subtitles": {}, "automatic_captions": {}, "duration": 600, **extra}
 

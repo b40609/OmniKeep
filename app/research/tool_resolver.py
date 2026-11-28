@@ -257,10 +257,27 @@ def _extract_domain_tokens(text: str, exclude_name: str = "") -> set[str]:
     return tokens - excluded
 
 
+def _owner_named_in_context(mention_context: str, candidate: Dict[str, Any]) -> bool:
+    """True when the repository's owner is the person or company the context names.
+
+    The owner is part of a project's identity: "Matt Pocock's skills" is mattpocock/skills, not
+    anthropics/skills. On 2026-11-29 the domain-token check below ignored the owner, rejected
+    mattpocock/skills (its description shares no word with the context) and left the choice to
+    the LLM judge, which linked anthropics/skills. Spaces and punctuation are ignored, so
+    "Matt Pocock" matches "mattpocock"; owners shorter than 4 characters are not trusted."""
+    owner = (candidate.get("full_name") or "").split("/", 1)[0].lower()
+    owner = re.sub(r"[^a-z0-9]", "", owner)
+    if len(owner) < 4:
+        return False
+    return owner in re.sub(r"[^a-z0-9]", "", (mention_context or "").lower())
+
+
 def _context_aligns_with_candidate(target_name: str, mention_context: str, candidate: Dict[str, Any]) -> bool:
     """Verify mention_context shares non-trivial domain overlap with candidate metadata."""
     if not (mention_context or "").strip():
         return False
+    if _owner_named_in_context(mention_context, candidate):
+        return True
 
     ctx_tokens = _extract_domain_tokens(mention_context, exclude_name=target_name)
     cand_text = " ".join([

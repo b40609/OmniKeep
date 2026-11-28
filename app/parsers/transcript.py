@@ -122,6 +122,20 @@ def _cjk_join(parts: List[str]) -> str:
     return out
 
 
+def _json3_event_text(segs: List[Dict[str, Any]]) -> str:
+    """One json3 event's text. YouTube's speech recognition writes every Chinese token with a
+    leading space (seen 2026-11-29: ['AI', ' 已', ' 经', ' 把']); kept, the transcript read
+    "已 经 把 战 术" and the screen text could no longer be matched against it (app/parsers/screen.py
+    pairs Chinese characters). The space before a token is dropped only between two CJK characters."""
+    out = ""
+    for seg in segs:
+        piece = seg.get("utf8", "")
+        if out and piece[:1] == " " and re.search(r"[　-鿿＀-￯]$", out) and re.match(r" +[　-鿿＀-￯]", piece):
+            piece = piece.lstrip(" ")
+        out += piece
+    return out
+
+
 _CUE_TIME = re.compile(r"(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})")
 
 
@@ -142,7 +156,7 @@ def track_segments(body: str, ext: str) -> List[Segment]:
         except ValueError:
             return []
         for event in events:
-            text = "".join(seg.get("utf8", "") for seg in event.get("segs") or []).strip()
+            text = _json3_event_text(event.get("segs") or []).strip()
             start = event.get("tStartMs")
             at = start / 1000 if isinstance(start, (int, float)) else None
             lines.extend((at, t.strip()) for t in text.splitlines() if t.strip())
