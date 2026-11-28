@@ -1269,6 +1269,15 @@ def get_item_by_id(item_id: str) -> Optional[Dict[str, Any]]:
         return None
     return _hydrate_item_row(row)
 
+def get_item_cover(item_id: str) -> Optional[str]:
+    """The cover address saved on one item, None when the item does not exist."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT cover_image FROM items WHERE id = ?", (item_id,)).fetchone()
+    finally:
+        conn.close()
+    return None if row is None else (row[0] or "")
+
 def update_item_field(item_id: str, updates: Dict[str, Any]) -> bool:
     conn = get_db_connection()
     cursor = conn.cursor()

@@ -2,6 +2,7 @@
  * Typed API client — mirrors the FastAPI contract exactly.
  * Backend contract: app/routers/{items,categories,ingest,radar}.py
  */
+import type { CoverAnswer } from './coverCache'
 
 export type SourceType = 'youtube' | 'bilibili' | 'github' | 'rss' | 'note' | 'snippet' | string
 
@@ -788,6 +789,28 @@ export async function fetchSnapshotHtml(itemId: number | string): Promise<string
     throw new Error(`獲取快照失敗 (HTTP ${res.status})`)
   }
   return res.text()
+}
+
+/**
+ * One item's cover through this server (app/cover_proxy.py): the image, or none with how
+ * long to wait before asking again. Covers are fetched by lib/coverCache.ts, not by <img>,
+ * because the route needs the Authorization header.
+ */
+export async function fetchItemCover(itemId: number | string): Promise<CoverAnswer> {
+  if (!apiKey) return { kind: 'none', retryAfter: null }
+  const version = authVersion
+  const res = await fetch(`/api/items/${encodeURIComponent(String(itemId))}/cover`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  })
+  if (res.status === 401 && version === authVersion) {
+    setApiKey('')
+    window.dispatchEvent(new Event('omnikeep-auth-required'))
+  }
+  if (res.status !== 200) {
+    const seconds = Number(res.headers.get('Retry-After') ?? '')
+    return { kind: 'none', retryAfter: res.status === 204 && Number.isFinite(seconds) && seconds > 0 ? seconds : null }
+  }
+  return { kind: 'image', blob: await res.blob() }
 }
 
 /* ---------------- Agent-drawn architecture diagram (app/deep_diagram.py) ---------------- */

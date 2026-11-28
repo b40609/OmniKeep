@@ -165,6 +165,24 @@ async def get_snapshot(item_id: str):
     content, headers = served
     return HTMLResponse(content=content, media_type="text/html; charset=utf-8", headers=headers)
 
+@router.get("/{item_id}/cover")
+async def get_cover(item_id: str):
+    """The item's cover through this origin (app/cover_proxy.py): 200 image, or 204 with none.
+
+    Never 4xx for a cover that cannot be shown: the browser would log every one as an error.
+    """
+    import asyncio
+    from app.cover_proxy import RESPONSE_HEADERS, fetch_cover
+    from app.database import get_item_cover
+    raw = await asyncio.to_thread(get_item_cover, item_id)
+    result = await fetch_cover(raw)
+    if result.found:
+        return Response(content=result.data, media_type=result.media, headers=dict(RESPONSE_HEADERS))
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if result.retry_after is not None:
+        headers["Retry-After"] = str(max(1, int(result.retry_after)))
+    return Response(status_code=204, headers=headers)
+
 @router.get("/{item_id}/snapshot/status")
 async def get_snapshot_status(item_id: str):
     from app.snapshot import get_snapshot_info

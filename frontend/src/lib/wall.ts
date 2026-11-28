@@ -24,17 +24,6 @@ export function usableCover(url: string | null | undefined): string {
   return ICON_ONLY.some((pattern) => pattern.test(rest)) ? '' : value
 }
 
-/**
- * How long to wait before asking for a failed cover again, or null to give up.
- * Only for GitHub's generated repository cards: that host answers 429 when a
- * wall asks for several at once and serves the same address a little later.
- * Everything else that fails (expired or blocked addresses) stays failed.
- */
-export function coverRetryDelay(url: string, attempt: number): number | null {
-  if (!/^https?:\/\/opengraph\.githubassets\.com\//i.test(url)) return null
-  return [4_000, 15_000][attempt] ?? null
-}
-
 /** A loaded image this small is an icon or a tracking pixel, not a cover. */
 export function isIconSized(width: number, height: number): boolean {
   return width < 64 || height < 64

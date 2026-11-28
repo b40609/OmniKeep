@@ -37,6 +37,7 @@ services:
       - BACKUP_KEEP=${BACKUP_KEEP:-14}
       - DATABASE_PATH=/data/omnikeep.db
       - SNAPSHOT_DIR=/data/snapshots
+      - COVER_CACHE_DIR=/data/cover_cache
     volumes:
       - omnikeep_data:/data
 

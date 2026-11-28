@@ -34,16 +34,6 @@ test('a cover is used only when it is a real image address, not a favicon', () =
   assert.notEqual(wall.usableCover('https://example.com/posts/favicon-guide/cover.jpg'), '')
 })
 
-test('only the rate-limited repository cards are asked for again, and only twice', () => {
-  const card = 'https://opengraph.githubassets.com/abc/owner/repo'
-  assert.equal(wall.coverRetryDelay(card, 0), 4000)
-  assert.equal(wall.coverRetryDelay(card, 1), 15000)
-  assert.equal(wall.coverRetryDelay(card, 2), null)
-  // An expired or blocked address will not come back: no retry.
-  assert.equal(wall.coverRetryDelay('https://scontent.example.net/v/expired.jpg', 0), null)
-  assert.equal(wall.coverRetryDelay('https://example.com/?u=https://opengraph.githubassets.com/x', 0), null)
-})
-
 test('a saved title splits into a name and what it is, at the colon that separates them', () => {
   const split = (title) => { const { name, detail } = wall.splitTitle(title); return [name, detail] }
   assert.deepEqual(split('polars_ta：基於 Polars 的高效能向量化量化指標庫'), ['polars_ta', '基於 Polars 的高效能向量化量化指標庫'])

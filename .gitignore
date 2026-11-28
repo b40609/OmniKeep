@@ -22,6 +22,7 @@ scratch/
 # session/backup artifacts (never commit)
 backups/
 snapshots/
+cover_cache/
 .zcode/
 tests/.tmp/
 node_modules/

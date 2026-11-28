@@ -25,6 +25,7 @@ ENV PYTHONUNBUFFERED=1 \
     PORT=5000 \
     DATABASE_PATH=/data/omnikeep.db \
     SNAPSHOT_DIR=/data/snapshots \
+    COVER_CACHE_DIR=/data/cover_cache \
     BACKUP_DIR=/data/backups
 
 WORKDIR /app

@@ -108,6 +108,8 @@ class Settings(BaseSettings):
 
     # B-full: sqlite-vec, monolith snapshot & vector deduplication
     SNAPSHOT_DIR: str = str(BASE_DIR / "snapshots")
+    # Item covers fetched by the server (app/cover_proxy.py); safe to delete, refilled on demand.
+    COVER_CACHE_DIR: str = str(BASE_DIR / "cover_cache")
     # 0 = each model's full width (app.embedding_profiles); a number fixes it for every model.
     EMBEDDING_DIM: int = 0
     EMBEDDING_MODEL: str = "embeddinggemma-2"

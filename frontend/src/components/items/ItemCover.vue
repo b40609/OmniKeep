@@ -1,42 +1,113 @@
+<script lang="ts">
+import { fetchItemCover } from '@/lib/api'
+import { createCoverCache } from '@/lib/coverCache'
+
+/** One cache for every card, row and reader cover on the page (lib/coverCache.ts). */
+const covers = createCoverCache(fetchItemCover)
+</script>
+
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import KindIcon from './KindIcon.vue'
 import type { Item } from '@/lib/api'
-import { coverFit, coverFocus, coverRetryDelay, isIconSized, itemKind, sourceName, usableCover } from '@/lib/wall'
+import { coverRetryMs } from '@/lib/coverCache'
+import { coverFit, coverFocus, isIconSized, itemKind, sourceName, usableCover } from '@/lib/wall'
 
 /**
  * An item's cover, filling a 16:9 frame edge to edge. `card` and `thumb` fall back
  * to the kind icon (plus the source name on a card) when there is no usable image;
  * `hero` renders nothing at all, so the reader simply has no cover.
+ *
+ * The image comes through this server (GET /api/items/{id}/cover), never from the host
+ * it was saved from, so a host that blocks hotlinking or rate-limits the wall cannot put
+ * failed requests in the browser; it is asked for once the frame is near the viewport.
  */
 const props = defineProps<{ item: Item; variant?: 'card' | 'thumb' | 'hero'; href?: string }>()
 
+/** The saved address: decides whether there is a cover to ask for, and how to fit it. */
 const src = computed(() => usableCover(props.item.cover_image))
+/** Object URL of the fetched image, once the server has given it. */
+const imageUrl = ref('')
 const failed = ref(false)
-const attempt = ref(0)
 /** Tall images keep their top edge in view; known only once the image has loaded. */
 const focus = ref<'top' | 'center'>('center')
+const root = ref<{ $el?: Element } | Element | null>(null)
 let retryTimer: ReturnType<typeof setTimeout> | undefined
-
-watch(src, () => {
-  clearTimeout(retryTimer)
-  failed.value = false
-  attempt.value = 0
-  focus.value = 'center'
-})
-onBeforeUnmount(() => clearTimeout(retryTimer))
+let observer: IntersectionObserver | undefined
+let near = false
+let generation = 0
 
 const showImage = computed(() => !!src.value && !failed.value)
 
-/** Show the fallback at once; a rate-limited host gets asked again after a pause. */
+async function load(attempt = 0) {
+  const cover = src.value
+  if (!cover || !near) return
+  const mine = ++generation
+  const result = await covers.load(props.item.id, cover)
+  if (mine !== generation) return
+  if (result.kind === 'image') {
+    imageUrl.value = result.url
+    return
+  }
+  failed.value = true
+  const delay = coverRetryMs(result, attempt)
+  if (delay == null) return
+  // The server could not get it yet (the host rate-limited it): ask again after a pause.
+  retryTimer = setTimeout(() => {
+    failed.value = false
+    void load(attempt + 1)
+  }, delay + Math.random() * 2_000)
+}
+
+function element(): Element | null {
+  const value = root.value
+  if (!value) return null
+  return value instanceof Element ? value : (value.$el ?? null)
+}
+
+function watchViewport() {
+  observer?.disconnect()
+  observer = undefined
+  const el = element()
+  if (near || !el || typeof IntersectionObserver === 'undefined') {
+    near = true
+    void load()
+    return
+  }
+  observer = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return
+      observer?.disconnect()
+      observer = undefined
+      near = true
+      void load()
+    },
+    { rootMargin: '400px 0px' },
+  )
+  observer.observe(el)
+}
+
+watch(src, () => {
+  clearTimeout(retryTimer)
+  generation++
+  imageUrl.value = ''
+  failed.value = false
+  focus.value = 'center'
+  void load()
+})
+onMounted(() => {
+  // The reader's cover is in view as soon as it opens.
+  if (props.variant === 'hero') near = true
+  watchViewport()
+})
+onBeforeUnmount(() => {
+  clearTimeout(retryTimer)
+  observer?.disconnect()
+  generation++
+})
+
 function onError() {
   failed.value = true
-  const delay = coverRetryDelay(src.value, attempt.value)
-  if (delay == null) return
-  retryTimer = setTimeout(() => {
-    attempt.value++
-    failed.value = false
-  }, delay + Math.random() * 2_000)
 }
 
 function onLoad(event: Event) {
@@ -51,6 +122,7 @@ function onLoad(event: Event) {
   <!-- with an href the whole cover opens that page in a new tab; the reader's button is the keyboard way there -->
   <component
     :is="href ? 'a' : 'div'"
+    ref="root"
     v-if="showImage || variant !== 'hero'"
     class="item-cover"
     :class="{
@@ -67,9 +139,8 @@ function onLoad(event: Event) {
     :aria-hidden="href ? 'true' : undefined"
   >
     <img
-      v-if="showImage"
-      :key="attempt"
-      :src="src"
+      v-if="showImage && imageUrl"
+      :src="imageUrl"
       :class="{ 'item-cover__top': focus === 'top' }"
       alt=""
       loading="lazy"
@@ -79,7 +150,7 @@ function onLoad(event: Event) {
       @load="onLoad"
       @error="onError"
     />
-    <div v-else class="item-cover__fallback" aria-hidden="true">
+    <div v-else-if="!showImage" class="item-cover__fallback" aria-hidden="true">
       <KindIcon :kind="itemKind(item)" />
       <span v-if="variant !== 'thumb'">{{ sourceName(item) }}</span>
     </div>
