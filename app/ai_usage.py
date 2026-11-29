@@ -12,6 +12,7 @@ from contextlib import closing
 from datetime import date, datetime
 from typing import Any, Dict, Optional
 
+from app import analysis_trace
 from app.database import get_db_connection
 
 logger = logging.getLogger("omnikeep.ai_usage")
@@ -58,6 +59,7 @@ def _tokens(usage: Any, name: str) -> int:
 
 
 def _add(status_key: str, ok: bool, prompt: int = 0, completion: int = 0) -> None:
+    analysis_trace.note_http(ok, prompt, completion)
     connection_id = _connection_id(status_key)
     if connection_id is None:
         return  # the settings that predate connections have no row to show it on

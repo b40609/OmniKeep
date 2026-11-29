@@ -23,6 +23,7 @@ scratch/
 backups/
 snapshots/
 cover_cache/
+traces/
 .zcode/
 tests/.tmp/
 node_modules/

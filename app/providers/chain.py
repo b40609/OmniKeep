@@ -37,9 +37,10 @@ limited, that rate-limit error is raised, so the queue worker backs off
 instead of failing the item.
 """
 import logging
+import time
 from typing import Any, List, Optional, Tuple
 
-from app import ai_status
+from app import ai_status, analysis_trace
 from app.error_translate import classify
 from app.providers.base import BaseLLMProvider, EmptyResponseError
 
@@ -124,16 +125,24 @@ class ChainProvider(BaseLLMProvider):
             raise AttributeError(f"No connection in the {self.slot} slot supports {method}")
         last: Optional[BaseException] = None
         rate_limited: Optional[BaseException] = None
+        preferred = self.members[0].status_key
         for index, member in enumerate(order):
+            started = time.monotonic()
+            model = member.model or str(getattr(member.provider, "model", "") or "")
             try:
                 result = await getattr(member.provider, method)(*args, **kwargs)
                 if result is None:
                     # No method has None as an answer; taken for one, the chain stopped here.
                     raise EmptyResponseError(member.label)
                 ai_status.clear_streak(member.status_key)
+                analysis_trace.note_attempt(self.slot, preferred, member.status_key, member.label, model,
+                                            (time.monotonic() - started) * 1000)
                 return result
             except Exception as exc:
                 info = classify(exc)
+                analysis_trace.note_attempt(self.slot, preferred, member.status_key, member.label, model,
+                                            (time.monotonic() - started) * 1000, exc, info.get("kind"),
+                                            info.get("status"))
                 last = exc
                 if method == "describe_image" and info["kind"] not in ("rate_limit", "server", "connection", "blocked"):
                     # a model that cannot read this image may still analyse text well: no pause

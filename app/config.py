@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     SNAPSHOT_DIR: str = str(BASE_DIR / "snapshots")
     # Item covers fetched by the server (app/cover_proxy.py); safe to delete, refilled on demand.
     COVER_CACHE_DIR: str = str(BASE_DIR / "cover_cache")
+    # One JSON line per analysis: which model answered, fallbacks, tokens (app/analysis_trace.py).
+    TRACE_DIR: str = str(BASE_DIR / "traces")
+    TRACE_KEEP_DAYS: int = 90
     # 0 = each model's full width (app.embedding_profiles); a number fixes it for every model.
     EMBEDDING_DIM: int = 0
     EMBEDDING_MODEL: str = "embeddinggemma-2"

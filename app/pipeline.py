@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import re
@@ -29,6 +30,7 @@ from app.parsers.transcript import TRANSCRIPT_MISSING, get_transcript
 from app.parsers.threads import is_threads_url, parse_threads_page
 from app.providers import get_primary_provider, get_gemini_provider, has_video_provider
 from app.providers.base import UnconfiguredProvider
+from app import analysis_trace
 from app.arch_block import arch_body, check_arch, drop_arch, replace_arch, tidy_arch
 from app.config import settings
 from app.error_translate import mark_ai_failure
@@ -763,12 +765,36 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
     return parsed
 
 
+def prompt_version() -> str:
+    """Hash of the analysis instructions in force (template and depth rule, not the owner's own
+    background text), written into every analysis trace so a prompt change can be told apart."""
+    depth_rule = ANALYSIS_DEPTH_RULES.get((settings.ANALYSIS_DEPTH or "").strip(), "")
+    return hashlib.sha256(f"{_ANALYSIS_PROMPT_TEMPLATE}\n{depth_rule}".encode("utf-8")).hexdigest()[:12]
+
+
 async def run_pipeline(content_input: str, manual_category: Optional[str] = None,
                        is_sub_task: bool = False, origin: str = "manual",
                        page_title: str = "", page_description: str = "",
                        as_note: bool = False, saved: Optional[Dict[str, Any]] = None,
                        user_note: str = "", intent: str = "read",
                        target_project: str = "") -> Dict[str, Any]:
+    """_run_pipeline, with one line per analysis written to the analysis trace (app/analysis_trace.py)."""
+    with analysis_trace.trace(content_input, origin, is_sub_task, prompt_version(),
+                              (settings.ANALYSIS_DEPTH or "").strip() or "standard") as current:
+        item = await _run_pipeline(content_input, manual_category=manual_category, is_sub_task=is_sub_task,
+                                   origin=origin, page_title=page_title, page_description=page_description,
+                                   as_note=as_note, saved=saved, user_note=user_note, intent=intent,
+                                   target_project=target_project)
+        current.item_id = item.get("id") if isinstance(item, dict) else None
+        return item
+
+
+async def _run_pipeline(content_input: str, manual_category: Optional[str] = None,
+                        is_sub_task: bool = False, origin: str = "manual",
+                        page_title: str = "", page_description: str = "",
+                        as_note: bool = False, saved: Optional[Dict[str, Any]] = None,
+                        user_note: str = "", intent: str = "read",
+                        target_project: str = "") -> Dict[str, Any]:
     """Fetch, analyse and save one link or note.
 
     With no AI connected (a fresh install) nothing is sent to any AI: the item is saved with
