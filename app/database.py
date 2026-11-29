@@ -597,11 +597,12 @@ def _ensure_archive_columns(cursor) -> None:
 def get_all_categories() -> List[Dict[str, Any]]:
     conn = get_db_connection()
     cursor = conn.cursor()
-    # Also fetch count of items for each category
+    # Also fetch count of items for each category: what the category lists, so 封存 items are left out
     cursor.execute("""
         SELECT c.id, c.name, c.icon, c.sort_order, COUNT(i.id) AS item_count
         FROM categories c
         LEFT JOIN items i ON i.category_name = c.name AND (i.merged_into_id IS NULL OR i.merged_into_id = '')
+            AND i.archived_at IS NULL
         GROUP BY c.id
         ORDER BY c.sort_order ASC, c.name ASC
     """)

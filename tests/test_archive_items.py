@@ -146,6 +146,16 @@ def test_counts_leave_archived_items_out_and_report_them_on_their_own():
     assert stats == {"inbox": 2, "starred": 1, "archived": 2, "radar": 0, "total": 2}
 
 
+def test_category_counts_match_what_the_category_lists():
+    from app.database import add_category, get_all_categories
+    add_category("讀書")
+    _item("kept", category_name="讀書")
+    gone = _item("gone", category_name="讀書")
+    set_items_archived([gone], True)
+    counts = {c["name"]: c["item_count"] for c in get_all_categories()}
+    assert counts["讀書"] == 1 == count_items(category="讀書")
+
+
 def test_archiving_keeps_the_first_time_marks_it_read_and_leaves_the_row_otherwise_alone():
     item_id = _item("once")
     before = _row(item_id)
