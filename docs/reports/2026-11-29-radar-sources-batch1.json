@@ -1,0 +1,22 @@
+[
+ {"name": "Claude Code（GitHub Releases）", "source_type": "rss", "url": "https://github.com/anthropics/claude-code/releases.atom", "tier": 1, "check_interval_minutes": 360},
+ {"name": "Codex（GitHub Releases）", "source_type": "rss", "url": "https://github.com/openai/codex/releases.atom", "tier": 1, "check_interval_minutes": 360},
+ {"name": "Gemini CLI（GitHub Releases）", "source_type": "rss", "url": "https://github.com/google-gemini/gemini-cli/releases.atom", "tier": 1, "check_interval_minutes": 360},
+ {"name": "Antigravity CLI（GitHub Releases）", "source_type": "rss", "url": "https://github.com/google-antigravity/antigravity-cli/releases.atom", "tier": 1, "check_interval_minutes": 360},
+ {"name": "Cursor Changelog", "source_type": "rss", "url": "https://cursor.com/changelog/rss.xml", "tier": 1, "check_interval_minutes": 360},
+ {"name": "GitHub Changelog", "source_type": "rss", "url": "https://github.blog/changelog/feed/", "tier": 1, "check_interval_minutes": 360},
+ {"name": "OpenAI News", "source_type": "rss", "url": "https://openai.com/news/rss.xml", "tier": 1, "check_interval_minutes": 360},
+ {"name": "Simon Willison", "source_type": "rss", "url": "https://simonwillison.net/atom/everything/", "tier": 2, "check_interval_minutes": 360},
+ {"name": "Latent Space", "source_type": "rss", "url": "https://www.latent.space/feed", "tier": 2, "check_interval_minutes": 720},
+ {"name": "Interconnects（Nathan Lambert）", "source_type": "rss", "url": "https://www.interconnects.ai/feed", "tier": 2, "check_interval_minutes": 720},
+ {"name": "Hamel Husain", "source_type": "rss", "url": "https://hamel.dev/index.xml", "tier": 2, "check_interval_minutes": 720},
+ {"name": "Andrej Karpathy", "source_type": "rss", "url": "https://karpathy.bearblog.dev/feed/", "tier": 2, "check_interval_minutes": 720},
+ {"name": "Addy Osmani", "source_type": "rss", "url": "https://addyo.substack.com/feed", "tier": 2, "check_interval_minutes": 720},
+ {"name": "YouTube：AI Engineer", "source_type": "youtube", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCLKPca3kwwd-B59HNr-_lvA", "tier": 2, "check_interval_minutes": 360},
+ {"name": "YouTube：Stanford Online", "source_type": "youtube", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCBa5G_ESCn8Yd4vw5U-gIcg", "tier": 2, "check_interval_minutes": 720},
+ {"name": "aihot.news 精選", "source_type": "rss", "url": "https://aihot.news/feed.xml", "tier": 2, "check_interval_minutes": 180},
+ {"name": "Hacker News：claude code（50 分以上）", "source_type": "rss", "url": "https://hnrss.org/newest?q=%22claude+code%22&points=50", "tier": 2, "check_interval_minutes": 180},
+ {"name": "Hugging Face Daily Papers", "source_type": "rss", "url": "https://papers.takara.ai/api/feed", "tier": 2, "check_interval_minutes": 720},
+ {"name": "KKKKhazix/AIHOT（GitHub Releases）", "source_type": "rss", "url": "https://github.com/KKKKhazix/AIHOT/releases.atom", "tier": 2, "check_interval_minutes": 720},
+ {"name": "KKKKhazix/agent-autoloop（GitHub Releases）", "source_type": "rss", "url": "https://github.com/KKKKhazix/agent-autoloop/releases.atom", "tier": 2, "check_interval_minutes": 720}
+]

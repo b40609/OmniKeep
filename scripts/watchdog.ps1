@@ -50,6 +50,11 @@ $startupGraceSec = Get-EnvInt 'OMNIKEEP_WATCHDOG_STARTUP_GRACE_SECONDS' 120 0
 $healthTimeoutSec = Get-EnvInt 'OMNIKEEP_WATCHDOG_HEALTH_TIMEOUT_SECONDS' 4 1
 $startupWaitAttempts = Get-EnvInt 'OMNIKEEP_WATCHDOG_STARTUP_WAIT_ATTEMPTS' 30 1
 $skipOllama = (Get-EnvString 'OMNIKEEP_WATCHDOG_SKIP_OLLAMA' '0') -eq '1'
+$skipYtDlp = (Get-EnvString 'OMNIKEEP_WATCHDOG_SKIP_YTDLP' '0') -eq '1'
+$ytdlpEveryDays = Get-EnvInt 'OMNIKEEP_WATCHDOG_YTDLP_EVERY_DAYS' 7 1
+# Local hour the weekly yt-dlp check runs in (a quiet hour: an upgrade restarts the service); -1 = any.
+$ytdlpHour = Get-EnvInt 'OMNIKEEP_WATCHDOG_YTDLP_HOUR' 4 -1
+if ($ytdlpHour -gt 23) { $ytdlpHour = 4 }
 
 # Guard against inheriting a short-lived agent runner TEMP/TMP directory (e.g. antigravity-tmp)
 # when watchdog.ps1 is invoked manually from an AI coding agent shell instead of Task Scheduler.
@@ -373,6 +378,74 @@ function Ensure-Gateway {
     }
 }
 
+# yt-dlp: YouTube changes often, and an old yt-dlp fails quietly (F9, 2026-11-29). Once every
+# $ytdlpEveryDays days, in the $ytdlpHour o'clock hour (or at any hour once a day overdue, for a
+# machine that is off then), scripts\upgrade_ytdlp.py --check asks PyPI. When this Python is
+# behind, run.py is stopped first (it has yt_dlp imported; files swapped under it could mix two
+# versions), --install installs the new yt-dlp with its pinned solver, and the usual start below
+# brings the service back. A failed check is tried again a day later.
+function Invoke-YtDlpScript([string]$script, [string]$mode, [int]$timeoutSec) {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
+    $out = Join-Path $logDir "ytdlp-$stamp.stdout.log"
+    $err = Join-Path $logDir "ytdlp-$stamp.stderr.log"
+    $proc = Start-Process -FilePath $pythonExe -ArgumentList @('-B', ('"' + $script + '"'), $mode) `
+        -WorkingDirectory $projectRoot -WindowStyle Hidden `
+        -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+    $null = $proc.Handle   # keeps ExitCode readable after the process exits (PowerShell 5.1)
+    if (-not $proc.WaitForExit($timeoutSec * 1000)) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        Write-WatchdogEvent "yt-dlp $mode timed out after $timeoutSec s; logs: ytdlp-$stamp.*.log"
+        return -1
+    }
+    $last = ''
+    if (Test-Path $out -PathType Leaf) {
+        $lines = @(Get-Content -Encoding UTF8 $out | Where-Object { $_.Trim() })
+        if ($lines.Count -gt 0) { $last = $lines[-1] }
+    }
+    Write-WatchdogEvent "yt-dlp $mode exit $($proc.ExitCode): $last"
+    return [int]$proc.ExitCode
+}
+
+function Set-YtDlpChecked([datetime]$when) {
+    $state = Read-WatchdogState
+    $state['ytdlp'] = @{ checked_at = $when.ToString('o') }
+    Write-WatchdogState $state
+}
+
+function Update-YtDlp {
+    if ($skipYtDlp) { return }
+    $script = Join-Path $projectRoot 'scripts\upgrade_ytdlp.py'
+    if (-not (Test-Path $script -PathType Leaf)) { return }
+    if (-not (Test-Path $pythonExe -PathType Leaf)) { return }
+    $now = Get-Date
+    $inHour = ($ytdlpHour -lt 0) -or ($now.Hour -eq $ytdlpHour)
+    $state = Read-WatchdogState
+    $last = $null
+    if ($state.ContainsKey('ytdlp') -and $state['ytdlp'].ContainsKey('checked_at')) {
+        try { $last = [datetime]$state['ytdlp']['checked_at'] } catch { $last = $null }
+    }
+    if ($null -ne $last) {
+        $ageDays = ($now - $last).TotalDays
+        if ($ageDays -lt $ytdlpEveryDays) { return }
+        if (-not $inHour -and $ageDays -lt ($ytdlpEveryDays + 1)) { return }
+    } elseif (-not $inHour) {
+        return
+    }
+    $retryTomorrow = $now.AddDays(1 - $ytdlpEveryDays)
+    $code = Invoke-YtDlpScript $script '--check' 120
+    if ($code -eq 0) { Set-YtDlpChecked $now; return }
+    if ($code -ne 10) { Set-YtDlpChecked $retryTomorrow; return }
+    $escapedRunScript = [regex]::Escape($runScript)
+    $appProcess = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" |
+        Where-Object { $_.CommandLine -match $escapedRunScript })
+    if ($appProcess.Count -gt 0) {
+        $oldPids = Stop-HungProcesses $appProcess $port
+        Write-WatchdogEvent "yt-dlp upgrade: stopped OmniKeep (PID(s) $oldPids); it is started again below."
+    }
+    $code = Invoke-YtDlpScript $script '--install' 900
+    if ($code -eq 0) { Set-YtDlpChecked $now } else { Set-YtDlpChecked $retryTomorrow }
+}
+
 $mutex = [System.Threading.Mutex]::new($false, $mutexName)
 $ownsMutex = $false
 try {
@@ -393,6 +466,12 @@ try {
         Ensure-Gateway
     } catch {
         Write-WatchdogEvent "Gateway check failed ($($_.Exception.GetType().Name))."
+    }
+
+    try {
+        Update-YtDlp
+    } catch {
+        Write-WatchdogEvent "yt-dlp upgrade check failed ($($_.Exception.GetType().Name))."
     }
 
     try {
