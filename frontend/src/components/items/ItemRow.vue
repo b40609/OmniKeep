@@ -24,7 +24,7 @@ function select() {
 <template>
   <article
     class="list-row cover-host"
-    :class="{ 'is-read': !!item.is_read, 'is-active': active }"
+    :class="{ 'is-read': !!item.archived_at, 'is-active': active }"
     @click="select"
   >
     <ItemCover :item="item" variant="thumb" class="list-row__thumb" />
@@ -32,7 +32,7 @@ function select() {
       <h3 class="list-row__title">
         <button type="button" class="block w-full text-left" :aria-pressed="active" @click.stop="select">
           <span class="title-clamp">
-            <span v-if="!item.is_read" class="unread-dot" aria-hidden="true" /><span v-if="!item.is_read" class="sr-only">未封存：</span>{{ title.name }}
+            <span v-if="!item.archived_at" class="unread-dot" aria-hidden="true" /><span v-if="!item.archived_at" class="sr-only">未封存：</span>{{ title.name }}
           </span>
         </button>
       </h3>
@@ -49,6 +49,10 @@ function select() {
         <template v-if="isNotAnalysed(item)">
           <span class="item-meta__sep" aria-hidden="true" />
           <span class="item-meta__state">尚未分析</span>
+        </template>
+        <template v-if="item.archived_at">
+          <span class="item-meta__sep" aria-hidden="true" />
+          <span class="item-meta__state">已封存</span>
         </template>
       </div>
       <p v-if="plainSummary(item.summary_l1)" class="list-row__summary">{{ plainSummary(item.summary_l1) }}</p>

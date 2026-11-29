@@ -86,6 +86,9 @@ export interface Item {
   eval_track?: 'tool' | 'rule' | 'project' | string | null
   agent_status?: string | null
   community_counterpoints?: CommunityCounterpoint[] | null
+  /** When the item was archived (封存, ISO); null when it is not. An archived item is kept,
+   *  but out of every list except 封存, and found by a search only with 含封存. */
+  archived_at?: string | null
   latest_evaluation?: EvaluationRecord | null
   citations?: Citation[]
   sub_entities?: SubEntity[]
@@ -186,6 +189,7 @@ export interface Category {
 export interface Stats {
   inbox: number
   starred: number
+  /** Archived items: kept, but out of every other count and list. */
   archived: number
   radar: number
   total: number
@@ -299,6 +303,8 @@ export interface ItemFilters {
   /** Page size (the server allows 1 to 100) and how many items to skip. */
   limit?: number
   offset?: number
+  /** Archived items: left out unless asked for, too (include, 含封存) or alone (only, the 封存 view). */
+  archived?: 'include' | 'only'
 }
 
 function itemsQuery(filters: ItemFilters): string {
@@ -312,6 +318,7 @@ function itemsQuery(filters: ItemFilters): string {
   if (filters.sort && filters.sort !== 'newest') params.append('sort', filters.sort)
   if (filters.limit) params.append('limit', String(filters.limit))
   if (filters.offset) params.append('offset', String(filters.offset))
+  if (filters.archived) params.append('archived', filters.archived)
   // Lists only render title/summary/cover/meta; omit multi-MB raw/deep_analysis bodies until ReaderPane opens.
   params.append('include_body', 'false')
   const qs = params.toString()
@@ -326,14 +333,31 @@ export interface ItemsPage {
   items: Item[]
   /** Items in the whole result, every page counted; null if the server did not say. */
   total: number | null
+  /** How many archived items a search matches (asked for or not), from X-Archived-Count; null without a search. */
+  archived: number | null
+}
+
+function headerCount(res: Response, name: string): number | null {
+  const count = Number.parseInt(res.headers.get(name) ?? '', 10)
+  return Number.isFinite(count) ? count : null
 }
 
 /** One page of the list, with the size of the whole result (the X-Total-Count header). */
 export function getItemsPage(filters: ItemFilters = {}): Promise<ItemsPage> {
-  return request<ItemsPage>(itemsQuery(filters), undefined, async (res) => {
-    const count = Number.parseInt(res.headers.get('X-Total-Count') ?? '', 10)
-    return { items: (await res.json()) as Item[], total: Number.isFinite(count) ? count : null }
-  })
+  return request<ItemsPage>(itemsQuery(filters), undefined, async (res) => ({
+    items: (await res.json()) as Item[],
+    total: headerCount(res, 'X-Total-Count'),
+    archived: headerCount(res, 'X-Archived-Count'),
+  }))
+}
+
+/** What to archive or bring back: these ids, or every item the list filters hold. */
+export type ArchiveTarget = { ids: Array<number | string> } | (Pick<ItemFilters, 'category' | 'q' | 'kind'> & { starred?: boolean; origin?: string })
+
+/** Archive items (archived = true) or bring them back; answers with how many changed, and
+ *  the ids it looked at, so that the reverse call undoes it. */
+export function setArchived(target: ArchiveTarget, archived: boolean): Promise<{ success: boolean; count: number; ids: string[] }> {
+  return request(`/api/items/${archived ? 'archive' : 'unarchive'}`, { method: 'POST', body: JSON.stringify(target) })
 }
 
 /** Analyse an item that was kept while no AI was connected; answers with the rewritten item. */
@@ -761,10 +785,11 @@ export function seedDemoItems(): Promise<{ success: boolean; count: number; mess
   })
 }
 
-export function searchSemantic(q: string, limit: number = 20): Promise<Item[]> {
+export function searchSemantic(q: string, limit: number = 20, archived?: 'include' | 'only'): Promise<Item[]> {
   const params = new URLSearchParams()
   params.append('q', q)
   params.append('limit', String(limit))
+  if (archived) params.append('archived', archived)
   return request<Item[]>(`/api/items/search/semantic?${params.toString()}`)
 }
 

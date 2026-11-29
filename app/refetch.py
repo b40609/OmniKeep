@@ -50,13 +50,14 @@ def incomplete(content: str, http_status: Optional[int] = None) -> bool:
 
 
 def candidates(now: datetime) -> List[Dict[str, Any]]:
-    """Items collected in the last RETRY_FOR whose stored content is an error page or lacks its replies / transcript."""
+    """Items collected in the last RETRY_FOR whose stored content is an error page or lacks its replies / transcript.
+    An archived item is left alone: fetching and analysing it again would spend quota on what was put away."""
     marks = ",".join("?" * len(SOURCE_TYPES))
     conn = get_db_connection()
     try:
         rows = conn.execute(
             f"SELECT id, url, origin, content_raw, created_at, updated_at FROM items "
-            f"WHERE created_at >= ? AND ((source_type IN ({marks}) AND length(coalesce(content_raw, '')) <= ?) "
+            f"WHERE created_at >= ? AND archived_at IS NULL AND ((source_type IN ({marks}) AND length(coalesce(content_raw, '')) <= ?) "
             f"OR instr(content_raw, ?) > 0 OR instr(content_raw, ?) > 0) "
             f"ORDER BY created_at DESC",
             ((now - RETRY_FOR).isoformat(), *SOURCE_TYPES, MAX_CHARS, REPLIES_MISSING, TRANSCRIPT_MISSING)).fetchall()
@@ -126,11 +127,12 @@ async def run_once(now: Optional[datetime] = None) -> Dict[str, int]:
 
 
 def waiting_for_analysis(limit: int = 50) -> List[Dict[str, Any]]:
-    """Items kept while no AI was connected, oldest first (radar stubs have their own backfill)."""
+    """Items kept while no AI was connected, oldest first (radar stubs have their own backfill).
+    Archived items wait: archiving said they are not wanted now."""
     conn = get_db_connection()
     try:
         rows = conn.execute(
-            "SELECT * FROM items WHERE analysis_status = 'pending' AND origin != 'radar' "
+            "SELECT * FROM items WHERE analysis_status = 'pending' AND origin != 'radar' AND archived_at IS NULL "
             "ORDER BY created_at ASC LIMIT ?", (limit,)).fetchall()
     finally:
         conn.close()

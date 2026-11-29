@@ -40,6 +40,17 @@ export const useItemsStore = defineStore('items', () => {
   const sortOrder = ref<SortOrder>('newest')
   /** Search results arrive ranked by relevance, so they are neither re-sorted nor split by date. */
   const ranked = computed(() => !!searchQuery.value.trim())
+  /**
+   * 含封存: a search may also find archived items. Archived items are out of every list but
+   * 封存; a search finds them only with this on, and clearing the search turns it off again.
+   */
+  const includeArchived = ref(false)
+  const showingArchived = computed(() => ranked.value && includeArchived.value && triageView.value !== 'archived')
+  /**
+   * How many archived items the current search matches in all, shown or not (null with no
+   * search, or a semantic one): the "封存裡還有 N 張" hint, and what 全部取消封存 brings back.
+   */
+  const archivedMatches = ref<number | null>(null)
   /** Semantic search has no pages and no server-side kind filter: one result set, narrowed here. */
   const semantic = computed(() => ranked.value && searchMode.value === 'semantic')
   /** What the list and the wall show, and what J/K move through. */
@@ -49,27 +60,41 @@ export const useItemsStore = defineStore('items', () => {
     return total.value != null ? items.value.length < total.value : lastPageFull.value
   })
 
+  /** Which archived items a request asks for: alone in 封存, too with 含封存, else none. */
+  function archivedScope(): 'only' | 'include' | undefined {
+    if (triageView.value === 'archived') return 'only'
+    return showingArchived.value ? 'include' : undefined
+  }
+
   function pageFilters(offset: number): api.ItemFilters {
     const view = triageView.value
+    const archived = archivedScope()
     return {
       category: currentCategory.value !== '全部' ? currentCategory.value : undefined,
       q: searchQuery.value.trim() || undefined,
-      read: view === 'inbox' || view === 'radar' ? 'false' : view === 'archived' ? 'true' : undefined,
+      // An item archived by hand is read as well: with archived items asked for, "unread"
+      // would leave them out again.
+      read: !archived && (view === 'inbox' || view === 'radar') ? 'false' : undefined,
       starred: view === 'starred' ? 'true' : undefined,
       origin: view === 'radar' ? 'radar' : view === 'inbox' ? 'curated' : undefined,
       kind: kindFilter.value === 'all' ? undefined : kindFilter.value,
       sort: sortOrder.value,
       limit: PAGE_SIZE,
       offset,
+      archived,
     }
   }
 
   /** Does this item still belong in the view being shown? (The kind and search filters do not change by editing.) */
   function belongs(item: Item): boolean {
     const view = triageView.value
+    if (view === 'archived') return !!item.archived_at
+    if (item.archived_at) {
+      // Out of every list; a search with 含封存 shows it in any view (unstarred, it leaves 加星).
+      return showingArchived.value && (view !== 'starred' || !!item.is_starred)
+    }
     if (view === 'inbox') return !item.is_read && (item.origin !== 'radar' || !!item.is_starred)
     if (view === 'radar') return item.origin === 'radar' && !item.is_read && !item.is_starred
-    if (view === 'archived') return !!item.is_read
     if (view === 'starred') return !!item.is_starred
     return true
   }
@@ -78,7 +103,6 @@ export const useItemsStore = defineStore('items', () => {
   async function loadItems() {
     const request = ++requestId
     const category = currentCategory.value
-    const view = triageView.value
     loading.value = true
     loadingMore.value = false
     error.value = null
@@ -87,18 +111,23 @@ export const useItemsStore = defineStore('items', () => {
       const q = searchQuery.value.trim()
       let result: Item[]
       let count: number | null
+      let archivedCount: number | null = null
       if (q && searchMode.value === 'semantic') {
-        const results = await api.searchSemantic(q, 30)
-        result = results.filter((item) => (category === '全部' || item.category_name === category) && (view === 'all' || belongs(item)))
+        const results = await api.searchSemantic(q, 30, archivedScope())
+        result = results.filter((item) => (category === '全部' || item.category_name === category) && belongs(item))
         count = null
+        // Top hits only: a count is known for the archived ones shown, not for those left out.
+        if (archivedScope()) archivedCount = result.filter((item) => !!item.archived_at).length
       } else {
         const page = await api.getItemsPage(pageFilters(0))
         result = page.items
         count = page.total
+        archivedCount = page.archived
       }
       if (request !== requestId) return
       items.value = result
       total.value = count
+      archivedMatches.value = q ? archivedCount : null
       lastPageFull.value = result.length >= PAGE_SIZE
     } catch {
       if (request === requestId) error.value = '無法載入收藏，請確認連線後重試。'
@@ -120,6 +149,7 @@ export const useItemsStore = defineStore('items', () => {
       const loaded = new Set(items.value.map((item) => item.id))
       items.value.push(...page.items.filter((item) => !loaded.has(item.id)))
       if (page.total != null) total.value = page.total
+      if (page.archived != null) archivedMatches.value = page.archived
       lastPageFull.value = page.items.length >= PAGE_SIZE
       // A short page is the end, whatever the count said a moment ago.
       if (!lastPageFull.value && total.value != null) total.value = items.value.length
@@ -152,6 +182,46 @@ export const useItemsStore = defineStore('items', () => {
     if (!semantic.value) void loadItems()
   })
 
+  // 含封存 belongs to a search: with the search cleared it is off again.
+  watch(ranked, (searching) => {
+    if (!searching) includeArchived.value = false
+  })
+
+  function setIncludeArchived(on: boolean) {
+    if (includeArchived.value === on) return
+    includeArchived.value = on
+    if (ranked.value) void loadItems()
+  }
+
+  /** One loaded item was archived or brought back: keep the search's archived count in step. */
+  function noteArchived(archived: boolean) {
+    if (archivedMatches.value != null) archivedMatches.value = Math.max(0, archivedMatches.value + (archived ? 1 : -1))
+  }
+
+  /**
+   * Bring back every archived item the current search matches, every page and not just the
+   * loaded ones. Answers with the ids brought back, for an undo (archiveAgain).
+   */
+  async function unarchiveMatches(): Promise<string[]> {
+    const filters = pageFilters(0)
+    const { ids } = await api.setArchived({
+      q: filters.q,
+      category: filters.category,
+      kind: filters.kind,
+      starred: filters.starred ? true : undefined,
+      origin: filters.origin,
+    }, false)
+    archivedMatches.value = 0
+    await Promise.all([loadItems(), loadStats()])
+    return ids
+  }
+
+  /** Undo unarchiveMatches: archive those items again. */
+  async function archiveAgain(ids: string[]) {
+    await api.setArchived({ ids }, true)
+    await Promise.all([loadItems(), loadStats()])
+  }
+
   function toggleSearchMode() {
     searchMode.value = searchMode.value === 'keyword' ? 'semantic' : 'keyword'
     if (searchQuery.value.trim()) {
@@ -183,7 +253,8 @@ export const useItemsStore = defineStore('items', () => {
     items, total, categories, stats, loading, error, loadingMore, moreError, hasMore,
     triageView, currentCategory, searchQuery, searchMode, viewMode,
     kindFilter, sortOrder, ranked, visibleItems,
-    toggleSearchMode,
+    includeArchived, showingArchived, archivedMatches,
+    toggleSearchMode, setIncludeArchived, noteArchived, unarchiveMatches, archiveAgain,
     loadItems, loadMore, reconcile, loadStats, loadCategories, refreshAll,
   }
 })

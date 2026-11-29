@@ -154,7 +154,7 @@ function changeTab(event: KeyboardEvent) {
             @update:model-value="updateCategory(ui.activeItem!, $event)"
           />
         </div>
-        <span class="mr-2 text-xs text-muted-foreground">{{ ui.activeItem.is_read ? '已封存' : '未封存' }}</span>
+        <span class="mr-2 text-xs text-muted-foreground">{{ ui.activeItem.archived_at ? '已封存' : '未封存' }}</span>
         <template v-if="ui.sidesFit">
         <span class="mx-1 h-5 w-px bg-hairline" aria-hidden="true" />
         <button class="item-action" :aria-pressed="ui.outlineOpen" :aria-label="ui.outlineOpen ? '收起左邊目錄' : '打開左邊目錄'" :title="(ui.outlineOpen ? '收起目錄' : '打開目錄') + '（[）'" @click="ui.outlineOpen = !ui.outlineOpen">

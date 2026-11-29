@@ -112,7 +112,7 @@ def create_item_flex_bubble(item: Dict[str, Any]) -> Dict[str, Any]:
     item_id = item.get("id", "")
     url = item.get("url", "")
     is_starred = item.get("is_starred", 0)
-    is_read = item.get("is_read", 0)
+    is_read = item.get("is_read", 0) or item.get("archived_at")
 
     tags = item.get("tech_tags", [])
     tag_str = " ".join([f"#{t}" for t in tags[:4]]) if tags else "#收藏"
@@ -296,7 +296,7 @@ async def process_line_event(event: Dict[str, Any]):
                 await reply_line_messages(reply_token, [{"type": "text", "text": f"[{item.get('title_l1')[:20]}] {msg_text}"}])
 
         elif action == "archive":
-            next_read = 0 if item.get("is_read") else 1
+            next_read = 0 if item.get("is_read") or item.get("archived_at") else 1
             update_item_field(item_id, {"is_read": next_read})
             msg_text = "已封存" if next_read else "已移回待讀"
             if reply_token:

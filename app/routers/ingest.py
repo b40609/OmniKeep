@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -6,7 +7,7 @@ from app.error_translate import classify, failure_message, is_ai_failure
 from app.network import validate_url, UnsafeURL
 from app.parsers.dead_link import DeadLinkError
 from app.pipeline import run_pipeline
-from app.database import create_ingest_task
+from app.database import bring_back_resent_item, create_ingest_task, find_item_by_canonical_or_url
 
 logger = logging.getLogger("omnikeep.ingest")
 
@@ -87,6 +88,14 @@ async def ingest_url(
             "intent": intent,
             "message": "Content enqueued in persistent queue for two-stage analysis"
         }
+
+    if not as_note and clean_input.lower().startswith(("http://", "https://")):
+        # An archived item sent again comes back as it is: no fetch, no new analysis.
+        existing = await asyncio.to_thread(find_item_by_canonical_or_url, clean_input)
+        if existing and existing.get("archived_at"):
+            item = await asyncio.to_thread(bring_back_resent_item, existing)
+            return {"success": True, "status": "completed", "item": item, "unarchived": True,
+                    "message": "這個連結之前收過、已封存，已取消封存。"}
 
     if not as_note and not req.page_title and not req.page_description:
         long_video = await _long_video(clean_input)

@@ -161,7 +161,7 @@ async def get_item_architecture(item_id: str) -> str:
         return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
 
     tags = ", ".join(item.get("tech_tags", []))
-    status = "已封存" if item.get("is_read") else "待讀 (Inbox)"
+    status = "已封存" if item.get("archived_at") or item.get("is_read") else "待讀 (Inbox)"
     star = "已加星" if item.get("is_starred") else "未加星"
     agent_st = item.get("agent_status") or "none"
 
@@ -1056,6 +1056,8 @@ async def get_schema_resource() -> str:
                     "published_date": "TEXT - 原文發布日期",
                     "is_starred": "INTEGER - 1: ⭐ 星標收藏, 0: 一般未加星",
                     "is_read": "INTEGER - 1: 已封存/已讀 (Archive), 0: 待讀 (Inbox)",
+                    "archived_at": "TEXT - 封存時間（ISO，UTC）；NULL 表示沒封存。封存的卡留著，但列表、搜尋、摘要與推播預設不列出；查詢一般收藏請加 archived_at IS NULL",
+                    "last_accessed_at": "TEXT - 最後被打開或被搜尋命中的時間（ISO，UTC）",
                     "origin": "TEXT - 'manual': 手動收錄, 'radar': 情報雷達主動捕獲, 'fanout': 收藏內提到的 GitHub／Hugging Face 專案自動開的子卡",
                     "analysis_status": "TEXT - 'done': 解析完成, 'processing', 'failed'",
                     "user_note": "TEXT - 使用者收錄時的備註或提問",

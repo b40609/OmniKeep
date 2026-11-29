@@ -681,7 +681,7 @@ class TelegramBot:
     def build_item_keyboard(self, item: Dict[str, Any], mode: str = "summary") -> Dict[str, Any]:
         item_id = item.get("id")
         is_starred = item.get("is_starred", 0)
-        is_read = item.get("is_read", 0)
+        is_read = item.get("is_read", 0) or item.get("archived_at")
 
         star_btn = {
             "text": "★ 已加星" if is_starred else "☆ 加星",
@@ -1238,9 +1238,11 @@ class TelegramBot:
             await self.answer_callback_query(query_id, "已加入收藏" if next_star else "已取消收藏")
 
         elif action == "archive":
-            next_read = 0 if item.get("is_read") else 1
+            next_read = 0 if item.get("is_read") or item.get("archived_at") else 1
             update_item_field(item_id, {"is_read": next_read})
             item["is_read"] = next_read
+            if not next_read:
+                item["archived_at"] = None
             kb = self.build_item_keyboard(item)
             await self.send_api("editMessageReplyMarkup", {
                 "chat_id": chat_id,

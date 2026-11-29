@@ -544,6 +544,12 @@ def init_db():
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_item_evaluations_status ON item_evaluations(status)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_items_agent_status ON items(agent_status)")
 
+    # 32. Archive (2026-11-29). An archived item is kept but left out of the lists, the
+    #     search box, digests and pushes until asked for ("含封存"); archived_at is when.
+    #     last_accessed_at is when it was last opened or turned up in a search, so that
+    #     archived items nobody came back to can be listed later. Both stay NULL until set.
+    _ensure_archive_columns(cursor)
+
     conn.commit()
     conn.close()
 
@@ -560,6 +566,31 @@ def init_db():
         import logging
         logging.getLogger("omnikeep.database").error(
             "Could not apply settings saved in the app (%s); using .env values", type(exc).__name__)
+
+ARCHIVE_COLUMNS = (("archived_at", "TEXT DEFAULT NULL"), ("last_accessed_at", "TEXT DEFAULT NULL"))
+
+
+def _ensure_archive_columns(cursor) -> None:
+    """Add the archive columns and their index; safe to run again on any database.
+
+    封存 used to be is_read = 1 alone, and such an item stayed in the lists and the search.
+    When archived_at is added, the items archived that way get it (their last change is the
+    best time known), so that one word keeps one meaning: archived means out of the lists.
+    A starred one is left out: it was in 加星 all along, and archiving it now would empty
+    that view behind the user's back."""
+    cursor.execute("PRAGMA table_info(items)")
+    have = {row[1] for row in cursor.fetchall()}
+    for col_name, col_ddl in ARCHIVE_COLUMNS:
+        if col_name not in have:
+            cursor.execute(f"ALTER TABLE items ADD COLUMN {col_name} {col_ddl}")
+    if "archived_at" not in have and "is_read" in have:
+        not_starred = " AND COALESCE(is_starred, 0) = 0" if "is_starred" in have else ""
+        cursor.execute(f"""
+            UPDATE items SET archived_at = COALESCE(NULLIF(updated_at, ''), NULLIF(created_at, ''), ?)
+            WHERE is_read = 1{not_starred}
+        """, (datetime.now(timezone.utc).isoformat(),))
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_items_archived ON items(archived_at)")
+
 
 # ── Categories DAO ──────────────────────────────────────────────
 
@@ -641,8 +672,8 @@ def _save_item(conn, item_data: Dict[str, Any]) -> str:
             tech_tags, deep_analysis, content_raw, author, published_date,
             cover_image, is_starred, is_read, analysis_status, origin,
             user_note, intent, eval_track, agent_status, merged_into_id, community_counterpoints,
-            created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_at, updated_at, archived_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(url) DO UPDATE SET
             category_name = excluded.category_name,
             title_l1 = excluded.title_l1,
@@ -688,7 +719,10 @@ def _save_item(conn, item_data: Dict[str, Any]) -> str:
         item_data.get("merged_into_id", "") or "",
         counterpoints_str,
         now,
-        now
+        now,
+        # A new item saved as 封存 (a rule that archives) is out of the lists from the start.
+        # An existing row keeps its own archived_at: the update above leaves it alone.
+        item_data.get("archived_at") or (now if item_data.get("is_read") else None),
     ))
     return item_id
 
@@ -925,10 +959,28 @@ def item_kind(url, source_type) -> str:
     return "article"
 
 
-def _item_filters(category, is_starred, is_read, origin, kind=None):
+ARCHIVE_SCOPES = ("exclude", "include", "only")
+
+
+def _archive_condition(archived: str, alias: str = "i.") -> Optional[str]:
+    """SQL for an archive scope: "exclude" (the default everywhere), "include" or "only"."""
+    if archived not in ARCHIVE_SCOPES:
+        raise ValueError(f"unknown archive scope: {archived!r}")
+    if archived == "exclude":
+        return f"{alias}archived_at IS NULL"
+    if archived == "only":
+        return f"{alias}archived_at IS NOT NULL"
+    return None
+
+
+def _item_filters(category, is_starred, is_read, origin, kind=None, archived="exclude"):
     """The list filters of get_items as SQL conditions on `items i`, with named parameters.
-    A `kind` condition calls item_kind(), which the connection must have registered."""
+    A `kind` condition calls item_kind(), which the connection must have registered.
+    Archived items are left out unless `archived` is "include" or "only"."""
     conditions, params = ["(i.merged_into_id IS NULL OR i.merged_into_id = '')"], {}
+    archive_condition = _archive_condition(archived)
+    if archive_condition:
+        conditions.append(archive_condition)
     if kind:
         if kind not in ITEM_KINDS:
             raise ValueError(f"unknown item kind: {kind!r}")
@@ -958,7 +1010,8 @@ _ITEM_SUMMARY_SELECT = (
     "i.id, i.url, i.source_type, i.category_name, i.title_l1, i.summary_l1, "
     "i.tech_tags, i.author, i.published_date, i.cover_image, i.is_starred, i.is_read, "
     "i.created_at, i.updated_at, i.origin, i.analysis_status, "
-    "i.user_note, i.intent, i.eval_track, i.agent_status, i.merged_into_id, i.community_counterpoints"
+    "i.user_note, i.intent, i.eval_track, i.agent_status, i.merged_into_id, i.community_counterpoints, "
+    "i.archived_at, i.last_accessed_at"
 )
 
 
@@ -1145,10 +1198,12 @@ def _hydrate_item_row(row) -> Dict[str, Any]:
     d.setdefault("eval_track", "")
     d.setdefault("agent_status", "none")
     d.setdefault("merged_into_id", "")
+    d.setdefault("archived_at", None)
+    d.setdefault("last_accessed_at", None)
     return d
 
 
-def search_candidates(query: Optional[str], limit: int = 20) -> List[Dict[str, Any]]:
+def search_candidates(query: Optional[str], limit: int = 20, archived: str = "exclude") -> List[Dict[str, Any]]:
     """Items for the lexical side of hybrid search and of a question, best first.
 
     The search box stops at the first stage that finds anything. A question needs more
@@ -1158,7 +1213,7 @@ def search_candidates(query: Optional[str], limit: int = 20) -> List[Dict[str, A
     words = search_words(query)
     if not words:
         return []
-    filters = _item_filters(None, None, None, None)
+    filters = _item_filters(None, None, None, None, archived=archived)
     stages = sorted(_search_stages(words, loose=True),
                     key=lambda stage: (_ALL_WORDS, _SENTENCE_TERMS, _ANY_WORD).index(stage[1]))
     with closing(get_db_connection()) as conn:
@@ -1192,9 +1247,10 @@ def count_items(
     is_read: Optional[bool] = None,
     origin: Optional[str] = None,
     kind: Optional[str] = None,
+    archived: str = "exclude",
 ) -> int:
     """How many items get_items would list in all under the same filters, pages aside."""
-    filters = _item_filters(category, is_starred, is_read, origin, kind)
+    filters = _item_filters(category, is_starred, is_read, origin, kind, archived)
     with closing(get_db_connection()) as conn:
         conn.create_function("item_kind", 2, item_kind, deterministic=True)
         cursor = conn.cursor()
@@ -1217,13 +1273,15 @@ def get_items(
     kind: Optional[str] = None,
     sort: str = "newest",
     include_body: bool = True,
+    archived: str = "exclude",
 ) -> List[Dict[str, Any]]:
     """One page of the item list. `kind` narrows it to one of ITEM_KINDS; `sort` is
     "newest" or "oldest" by the time an item was saved. A search is ranked by
-    relevance, whatever `sort` says."""
+    relevance, whatever `sort` says. Archived items are left out unless `archived`
+    is "include" (the search box's 含封存) or "only"."""
     if sort not in ITEM_SORTS:
         raise ValueError(f"unknown sort order: {sort!r}")
-    filters = _item_filters(category, is_starred, is_read, origin, kind)
+    filters = _item_filters(category, is_starred, is_read, origin, kind, archived)
     conn = get_db_connection()
     conn.create_function("item_kind", 2, item_kind, deterministic=True)
     cursor = conn.cursor()
@@ -1292,12 +1350,20 @@ def update_item_field(item_id: str, updates: Dict[str, Any]) -> bool:
     for json_col in ("tech_tags", "community_counterpoints"):
         if json_col in clean_updates and isinstance(clean_updates[json_col], list):
             clean_updates[json_col] = json.dumps(clean_updates[json_col], ensure_ascii=False)
-    updates = {**clean_updates, "updated_at": datetime.now(timezone.utc).isoformat()}
+    now = datetime.now(timezone.utc).isoformat()
+    updates = {**clean_updates, "updated_at": now}
     fields = ", ".join(f"{k} = ?" for k in updates.keys())
     values = list(updates.values()) + [item_id]
     cursor.execute(f"UPDATE items SET {fields} WHERE id = ?", values)
-    conn.commit()
     ok = cursor.rowcount > 0
+    if ok and "is_read" in clean_updates:
+        # 封存 (is_read = 1, from the bots, MCP or an older client) takes the item out of the
+        # lists like every other archive; moving it back to 待讀 brings it back.
+        cursor.execute("""
+            UPDATE items SET archived_at = CASE WHEN is_read = 1 THEN COALESCE(archived_at, ?) ELSE NULL END
+            WHERE id = ?
+        """, (now, item_id))
+    conn.commit()
     conn.close()
     return ok
 
@@ -1314,20 +1380,121 @@ def delete_item(item_id: str) -> bool:
         conn.execute("UPDATE ingest_tasks SET item_id = NULL WHERE item_id = ?", (item_id,))
         return conn.execute("DELETE FROM items WHERE id = ?", (item_id,)).rowcount > 0
 
+# ── Archive ─────────────────────────────────────────────────────
+
+_ID_CHUNK = 500  # well under SQLite's bound-parameter limit
+
+
+def _chunks(ids: List[str]):
+    clean = list(dict.fromkeys(str(i) for i in ids if i))
+    for start in range(0, len(clean), _ID_CHUNK):
+        yield clean[start:start + _ID_CHUNK]
+
+
+def set_items_archived(item_ids: List[str], archived: bool, now: Optional[str] = None,
+                       sync_read: bool = True) -> int:
+    """Archive (封存) or bring back items; returns how many changed state.
+
+    Archiving keeps an item archived already at its first archived_at. With sync_read
+    (the 封存 button, the bots) is_read follows: archived is read, brought back is 待讀
+    again. updated_at stays, so an archived item does not look newly analysed to the
+    digest. The bulk 大整理 passes sync_read=False and touches archived_at only."""
+    stamp = now or datetime.now(timezone.utc).isoformat()
+    changed = 0
+    with closing(get_db_connection()) as conn, conn:
+        for chunk in _chunks(item_ids):
+            marks = ",".join("?" for _ in chunk)
+            if archived:
+                if sync_read:
+                    conn.execute(f"UPDATE items SET is_read = 1 WHERE is_read != 1 AND id IN ({marks})", chunk)
+                cur = conn.execute(
+                    f"UPDATE items SET archived_at = ? WHERE archived_at IS NULL AND id IN ({marks})",
+                    [stamp, *chunk])
+            else:
+                if sync_read:
+                    conn.execute(
+                        f"UPDATE items SET is_read = 0 WHERE archived_at IS NOT NULL AND id IN ({marks})", chunk)
+                cur = conn.execute(
+                    f"UPDATE items SET archived_at = NULL WHERE archived_at IS NOT NULL AND id IN ({marks})",
+                    chunk)
+            changed += cur.rowcount
+    return changed
+
+
+def matching_item_ids(
+    category: Optional[str] = None,
+    query: Optional[str] = None,
+    is_starred: Optional[bool] = None,
+    is_read: Optional[bool] = None,
+    origin: Optional[str] = None,
+    kind: Optional[str] = None,
+    archived: str = "only",
+) -> List[str]:
+    """The ids of every item get_items would list under these filters (all pages)."""
+    rows = get_items(category=category, query=query, is_starred=is_starred, is_read=is_read,
+                     origin=origin, kind=kind, archived=archived, limit=-1, offset=0, include_body=False)
+    return [r["id"] for r in rows]
+
+
+def touch_items(item_ids: List[str], now: Optional[str] = None) -> int:
+    """Record that these items were opened or turned up in a search (last_accessed_at)."""
+    stamp = now or datetime.now(timezone.utc).isoformat()
+    changed = 0
+    with closing(get_db_connection()) as conn, conn:
+        for chunk in _chunks(item_ids):
+            marks = ",".join("?" for _ in chunk)
+            changed += conn.execute(
+                f"UPDATE items SET last_accessed_at = ? WHERE id IN ({marks})", [stamp, *chunk]).rowcount
+    return changed
+
+
+def archived_ids_among(item_ids: List[str]) -> set:
+    """Which of these ids are archived."""
+    found: set = set()
+    with closing(get_db_connection()) as conn:
+        for chunk in _chunks(item_ids):
+            marks = ",".join("?" for _ in chunk)
+            found.update(r[0] for r in conn.execute(
+                f"SELECT id FROM items WHERE archived_at IS NOT NULL AND id IN ({marks})", chunk))
+    return found
+
+
+def drop_archived(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The items that are not archived, in their order (for pushes and digests)."""
+    archived = archived_ids_among([str(it.get("id")) for it in items if it.get("id")])
+    return [it for it in items if str(it.get("id")) not in archived]
+
+
+def bring_back_resent_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """A link the owner sent again lands on the item already kept for it. If that item
+    was archived it comes back (nothing is analysed again), and the visit is recorded."""
+    item_id = str(item.get("id") or "")
+    if not item_id:
+        return item
+    if item.get("archived_at"):
+        set_items_archived([item_id], False)
+        item = {**item, "archived_at": None, "unarchived": True}
+    touch_items([item_id])
+    return item
+
+
 def get_status_counts() -> Dict[str, int]:
+    """Counts for the sidebar and the bots. Every count but `archived` leaves archived
+    items out, as the lists do."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    visible = "(merged_into_id IS NULL OR merged_into_id = '')"
+    unmerged = "(merged_into_id IS NULL OR merged_into_id = '')"
+    visible = f"{unmerged} AND archived_at IS NULL"
     cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_read = 0 AND (origin != 'radar' OR is_starred = 1)")
     inbox = cursor.fetchone()[0]
     cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_starred = 1")
     starred = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_read = 1")
-    archived = cursor.fetchone()[0]
     cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND origin = 'radar' AND is_read = 0 AND is_starred = 0")
     radar = cursor.fetchone()[0]
     cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible}")
     total = cursor.fetchone()[0]
+    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {unmerged} AND archived_at IS NOT NULL")
+    archived = cursor.fetchone()[0]
     conn.close()
     return {"inbox": inbox, "starred": starred, "archived": archived, "radar": radar, "total": total}
 
@@ -1725,6 +1892,7 @@ def get_radar_items_updated_since(since_iso: str, limit: int = 200) -> List[Dict
         rows = conn.execute("""
             SELECT * FROM items
             WHERE origin = 'radar' AND analysis_status = 'done' AND updated_at > ?
+              AND archived_at IS NULL
             ORDER BY updated_at DESC LIMIT ?
         """, (since_iso, limit)).fetchall()
     items = []
@@ -1956,7 +2124,7 @@ def get_related_items(item_id: str, limit: int = 4) -> List[Dict[str, Any]]:
                 if str(c_id) == str(item_id):
                     continue
                 it = get_item_by_id(c_id)
-                if it:
+                if it and not it.get("archived_at"):
                     candidates.append({
                         "id": it["id"],
                         "title_l1": it["title_l1"],
@@ -1969,7 +2137,7 @@ def get_related_items(item_id: str, limit: int = 4) -> List[Dict[str, Any]]:
                     })
                 if len(candidates) >= limit:
                     break
-    except Exception as e:
+    except Exception:
         pass
 
     # Fallback / supplement with tag overlap
@@ -2399,12 +2567,13 @@ def set_interest_profile(text: str) -> bool:
     return True
 
 def get_pending_analysis_items(limit: int = 10) -> List[Dict[str, Any]]:
-    """Radar stubs saved past the analysis cap, oldest first (backfill queue)."""
+    """Radar stubs saved past the analysis cap, oldest first (backfill queue). An archived
+    stub is not analysed: archiving it said it is not wanted."""
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
         SELECT * FROM items
-        WHERE origin = 'radar' AND analysis_status = 'pending'
+        WHERE origin = 'radar' AND analysis_status = 'pending' AND archived_at IS NULL
         ORDER BY created_at ASC LIMIT ?
     """, (limit,))
     rows = []
@@ -2907,6 +3076,7 @@ def get_daily_review_deck(limit: int = 10) -> List[Dict[str, Any]]:
         SELECT i.* FROM items i
         WHERE i.is_read = 0
           AND i.analysis_status != 'pending'
+          AND i.archived_at IS NULL
           AND NOT EXISTS (
               SELECT 1 FROM behavior_events e
               WHERE e.item_id = i.id AND e.event_type IN ('swipe_up','swipe_down','swipe_star'))
@@ -2938,7 +3108,7 @@ def get_daily_review_deck(limit: int = 10) -> List[Dict[str, Any]]:
                END as age_bucket,
                ROUND(julianday('now') - julianday(i.created_at), 1) as age_days
         FROM items i
-        WHERE (i.is_starred = 1 OR i.is_read = 1)
+        WHERE (i.is_read = 1 OR (i.is_starred = 1 AND i.archived_at IS NULL))
           AND julianday('now') - julianday(i.created_at) >= 5
           AND NOT EXISTS (
               SELECT 1 FROM behavior_events e
@@ -2994,6 +3164,7 @@ def get_swipe_deck(limit: int = 10) -> List[Dict[str, Any]]:
         SELECT i.* FROM items i
         WHERE i.origin = 'radar' AND i.is_read = 0
           AND i.analysis_status != 'pending'
+          AND i.archived_at IS NULL
           AND NOT EXISTS (
               SELECT 1 FROM behavior_events e
               WHERE e.item_id = i.id AND e.event_type IN ('swipe_up','swipe_down','swipe_star'))
@@ -3129,7 +3300,8 @@ def seed_demo_items() -> List[Dict[str, Any]]:
             "published_date": "2024-08-01",
             "cover_image": "",
             "is_starred": 1,
-            "is_read": 1,
+            # Not 封存: an archived demo would be out of the list it is there to fill.
+            "is_read": 0,
             "origin": "manual",
         }
     ]

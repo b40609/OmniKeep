@@ -30,14 +30,14 @@ function open() {
 <template>
   <article
     class="cover-card cover-host"
-    :class="{ 'is-read': !!item.is_read, 'is-cursor': selected }"
+    :class="{ 'is-read': !!item.archived_at, 'is-cursor': selected }"
     :data-item-id="item.id"
   >
     <ItemCover :item="item" variant="card" />
     <h3 class="cover-card__title">
       <button type="button" class="cover-card__open" :aria-pressed="ui.activeItem?.id === item.id" @click="open">
         <span class="title-clamp">
-          <span v-if="!item.is_read" class="unread-dot" aria-hidden="true" /><span v-if="!item.is_read" class="sr-only">未封存：</span>{{ title.name }}
+          <span v-if="!item.archived_at" class="unread-dot" aria-hidden="true" /><span v-if="!item.archived_at" class="sr-only">未封存：</span>{{ title.name }}
         </span>
       </button>
     </h3>
@@ -50,6 +50,10 @@ function open() {
       <template v-if="isNotAnalysed(item)">
         <span class="item-meta__sep" aria-hidden="true" />
         <span class="item-meta__state">尚未分析</span>
+      </template>
+      <template v-if="item.archived_at">
+        <span class="item-meta__sep" aria-hidden="true" />
+        <span class="item-meta__state">已封存</span>
       </template>
       <!-- Starred shows at rest; the buttons take its place on hover, focus and touch screens -->
       <Star v-if="item.is_starred" class="cover-card__flag fill-current" role="img" aria-label="已加星" />

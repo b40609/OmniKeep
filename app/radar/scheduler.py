@@ -18,6 +18,7 @@ from app.database import (
     get_latest_radar_digests,
     get_radar_items_updated_since,
     find_item_by_same_page,
+    drop_archived,
 )
 from app.url_canon import canonical_url
 from app.radar.adapters import get_adapter
@@ -321,8 +322,8 @@ async def _push_digest_to_line(digest_info: Dict[str, Any], ranked_items: List[D
 
 
 async def _announce_autostar(items: List[Dict[str, Any]]) -> None:
-    """Auto-collected items only (legacy auto_star_push)."""
-    starred = [it for it in items if it.get("auto_starred")]
+    """Auto-collected items only (legacy auto_star_push). Archived items are never pushed."""
+    starred = drop_archived([it for it in items if it.get("auto_starred")])
     await _push_items_to_telegram(starred, "探索自動加星")
     await _push_items_to_web(starred, "探索自動加星", "radar-autostar", "⭐")
     await _push_items_to_line(starred, "探索自動加星", "⭐")
@@ -330,12 +331,14 @@ async def _announce_autostar(items: List[Dict[str, Any]]) -> None:
 
 async def _announce_vip(items: List[Dict[str, Any]]) -> None:
     """vip_alert: every item that reached the threshold, whether or not auto-star collected it."""
+    items = drop_archived(items)
     await _push_items_to_telegram(items, "探索的重要內容")
     await _push_items_to_web(items, "探索的重要內容", "radar-vip", "•")
     await _push_items_to_line(items, "探索的重要內容", "•")
 
 
 async def _announce_digest(digest_info: Dict[str, Any], ranked_items: List[Dict[str, Any]]) -> None:
+    ranked_items = drop_archived(ranked_items)
     await _push_digest_to_telegram(digest_info, ranked_items)
     await _push_digest_to_web(digest_info, ranked_items)
     await _push_digest_to_line(digest_info, ranked_items)
@@ -459,8 +462,8 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
             # Same page under another link (tracking parameters, youtu.be vs watch?v=) counts too;
             # another page of a known repository (a new release) does not.
             row = find_item_by_same_page(raw.url)
-            if row and row["analysis_status"] != "pending":
-                continue  # already ingested; pending stubs wait for backfill
+            if row and (row["analysis_status"] != "pending" or row.get("archived_at")):
+                continue  # already ingested (or archived); pending stubs wait for backfill
             if row and row["url"] != raw.url:
                 raw = raw.model_copy(update={"url": row["url"]})  # keep to the stub already saved
             pg_score, blocked = pregate_item(raw.title, raw.url, raw.content or "", weight_index)

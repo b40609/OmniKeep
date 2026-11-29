@@ -664,10 +664,12 @@ def _merge_hybrid_results(
     vector_weight: float = 0.5,
     model: Optional[str] = None,
     usable_only: bool = False,
+    include_archived: bool = False,
 ) -> List[Dict[str, Any]]:
     """Reciprocal Rank Fusion of FTS ranks and vector ranks. An all-zero query
     vector (empty text) carries no meaning, so ranking then falls back to FTS.
-    usable_only leaves out items with nothing to cite (unusable_for_answers)."""
+    usable_only leaves out items with nothing to cite (unusable_for_answers);
+    archived items are left out unless include_archived."""
     fts_ranks = {item["id"]: idx + 1 for idx, item in enumerate(fts_items)}
     has_valid_vector = any(v != 0.0 for v in q_vec)
 
@@ -690,6 +692,8 @@ def _merge_hybrid_results(
         item = get_item_by_id(i_id)
         if not item or (usable_only and unusable_for_answers(item)):
             continue
+        if item.get("archived_at") and not include_archived:
+            continue
         rank_fts = fts_ranks.get(i_id, 9999)
         rank_vec = vec_ranks.get(i_id, 9999)
 
@@ -710,19 +714,20 @@ def _merge_hybrid_results(
 
 
 async def search_hybrid(query: str, limit: int = 10, vector_weight: float = 0.5,
-                        usable_only: bool = False) -> HybridResults:
+                        usable_only: bool = False, include_archived: bool = False) -> HybridResults:
     """
     Hybrid Search combining keyword search (FTS) and vector semantic search via Reciprocal Rank Fusion (RRF).
     The result is a list of items; its `semantic` attribute says what the vector side
     did (semantic_state), so a caller can tell the person when it was left out.
     usable_only: for answers and citations, leave out items with nothing to cite.
+    include_archived: also find archived items (left out by default, as in the item list).
     """
     from app.database import search_candidates
 
     # 1. Lexical search. search_candidates returns matches best first (every word, then the
     #    terms of a query typed as a sentence, then any word), and that order is the lexical
     #    rank fused below.
-    fts_items = search_candidates(query, limit=limit * 2)
+    fts_items = search_candidates(query, limit=limit * 2, archived="include" if include_archived else "exclude")
 
     # 2. Vector search: same embedding path as indexing (app.pipeline), so the
     #    query vector is in the same space as the stored item vectors; only
@@ -735,6 +740,6 @@ async def search_hybrid(query: str, limit: int = 10, vector_weight: float = 0.5,
         q_vec = [0.0] * len(q_vec)  # an all-zero query vector ranks by the lexical side alone
     results = HybridResults(
         _merge_hybrid_results(fts_items, q_vec, limit=limit, vector_weight=vector_weight, model=q_model,
-                              usable_only=usable_only))
+                              usable_only=usable_only, include_archived=include_archived))
     results.semantic = semantic
     return results

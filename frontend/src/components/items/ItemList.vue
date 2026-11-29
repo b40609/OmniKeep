@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { VList } from 'virtua/vue'
-import { Inbox, Sparkles, Bookmark, Copy, Check, ChevronDown, ArrowUpDown, LayoutGrid, List, Loader2, ListChecks, SlidersHorizontal } from 'lucide-vue-next'
+import { Inbox, Sparkles, Bookmark, Copy, Check, ChevronDown, ArrowUpDown, LayoutGrid, List, Loader2, ListChecks, SlidersHorizontal, ArchiveRestore } from 'lucide-vue-next'
 import {
   DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuItemIndicator,
@@ -40,12 +40,22 @@ watch(
 
 const activeId = computed(() => ui.activeItem?.id ?? -1)
 const firstUse = computed(() => !items.error && !items.searchQuery.trim() && items.currentCategory === '全部' && items.stats.total === 0 && ['inbox', 'all'].includes(items.triageView))
+/**
+ * A search leaves archived items out unless 含封存 is on. What it would find there is
+ * counted (keyword search), so a search that "finds nothing" can say where the rest is.
+ */
+const archivedLeftOut = computed(() => (items.ranked && !items.showingArchived && items.triageView !== 'archived' ? items.archivedMatches ?? 0 : 0))
+/** 全部取消封存: every archived item a keyword search matches, shown in the list (含封存 or the 封存 view). */
+const archivedShown = computed(() =>
+  items.ranked && items.searchMode === 'keyword' && (items.showingArchived || items.triageView === 'archived') ? items.archivedMatches ?? 0 : 0,
+)
 const emptyState = computed(() => {
   if (items.error) return { title: '無法載入收藏', body: items.error, action: '重新載入' }
+  if (archivedLeftOut.value) return { title: '找不到符合的收藏', body: `封存裡有 ${archivedLeftOut.value} 張符合。`, action: '一起顯示封存的' }
   if (items.searchQuery.trim()) return { title: '找不到符合的收藏', body: '換個關鍵字，或清除搜尋條件。', action: '清除搜尋條件' }
   if (items.currentCategory !== '全部') return { title: '這個分類沒有項目', body: '可以改看所有分類的收藏。', action: '顯示所有分類' }
   if (firstUse.value) return { title: '還沒有任何收藏', body: '按「新增」貼上連結或寫筆記', wide: '，也可以把書籤檔拖進來', action: '新增' }
-  if (items.triageView === 'inbox') return { title: '收件匣已清空', body: '封存的項目可以在「封存」或「全部」找到。', action: '查看全部' }
+  if (items.triageView === 'inbox') return { title: '收件匣已清空', body: '封存的項目在「封存」；搜尋時勾「含封存」也找得到。', action: '查看全部' }
   if (items.triageView === 'starred') return { title: '還沒有加星的項目', body: '在項目上按星號，就會出現在這裡。', action: '查看全部' }
   if (items.triageView === 'archived') return { title: '還沒有封存的項目', body: '在項目上按封存，就會收到這裡。', action: '查看全部' }
   return { title: '目前沒有收藏', body: '按「新增」貼上連結或寫筆記', wide: '，也可以把書籤檔拖進來', action: '新增' }
@@ -56,6 +66,7 @@ function openTelegramSetup() {
 }
 function recoverEmpty() {
   if (items.error) return void items.loadItems()
+  if (archivedLeftOut.value) return items.setIncludeArchived(true)
   if (firstUse.value || (!items.searchQuery.trim() && items.triageView === 'all' && items.currentCategory === '全部')) {
     ui.openAdd()
     return
@@ -188,6 +199,25 @@ async function handleSeedDemos() {
   }
 }
 
+const bringingBack = ref(false)
+/** Bring back every archived item the search matches; the toast's 復原 archives them again. */
+async function bringBackAll() {
+  bringingBack.value = true
+  try {
+    const ids = await items.unarchiveMatches()
+    toast.success(`已取消封存 ${ids.length} 張`, {
+      action: {
+        label: '復原',
+        onClick: () => void items.archiveAgain(ids).catch((e: Error) => toast.error('復原失敗', { description: e.message })),
+      },
+    })
+  } catch (e) {
+    toast.error('取消封存失敗', { description: (e as Error).message })
+  } finally {
+    bringingBack.value = false
+  }
+}
+
 defineExpose({ scrollToIndex, scrollToItem })
 </script>
 
@@ -244,6 +274,22 @@ defineExpose({ scrollToIndex, scrollToItem })
       <span class="mr-auto">探索找到、還沒處理的內容。</span>
       <button type="button" class="top-button" title="逐則篩選　D" @click="ui.showDeckModal = true"><ListChecks /><strong>逐則篩選</strong></button>
       <button type="button" class="top-button" title="探索設定　R" @click="openRadarSettings"><SlidersHorizontal /><strong>探索設定</strong></button>
+    </div>
+
+    <!-- A search: archived items are left out unless 含封存 is on; the 封存 view holds nothing else -->
+    <div v-if="items.ranked && (items.triageView !== 'archived' || archivedShown)" class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 pb-3 text-sm text-muted-foreground sm:px-6" :class="{ 'wall-column': items.viewMode === 'list' }">
+      <button
+        v-if="items.triageView !== 'archived'"
+        type="button"
+        class="kind-chip"
+        :aria-pressed="items.includeArchived"
+        title="搜尋結果也列出封存的收藏"
+        @click="items.setIncludeArchived(!items.includeArchived)"
+      >含封存</button>
+      <span v-if="archivedLeftOut && items.items.length" aria-live="polite">封存裡還有 {{ archivedLeftOut }} 張符合</span>
+      <button v-if="archivedShown" type="button" class="top-button" :disabled="bringingBack" @click="bringBackAll">
+        <Loader2 v-if="bringingBack" class="animate-spin" aria-hidden="true" /><ArchiveRestore v-else aria-hidden="true" /><strong>全部取消封存（{{ archivedShown }} 張）</strong>
+      </button>
     </div>
 
     <div v-if="items.error && items.items.length" class="flex flex-wrap items-center gap-2 border-b border-hairline px-4 py-2 text-sm sm:px-6" role="alert">

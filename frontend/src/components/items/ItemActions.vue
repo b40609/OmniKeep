@@ -63,11 +63,11 @@ async function copyTakeaway() {
     <button
       type="button"
       class="item-action"
-      :aria-label="item.is_read ? '取消封存' : '封存'"
-      :title="item.is_read ? '取消封存　E' : '封存　E'"
+      :aria-label="item.archived_at ? '取消封存' : '封存'"
+      :title="item.archived_at ? '取消封存　E' : '封存　E'"
       @click="toggleRead(item)"
     >
-      <ArchiveRestore v-if="item.is_read" />
+      <ArchiveRestore v-if="item.archived_at" />
       <Archive v-else />
     </button>
     <DropdownMenuRoot v-if="!compact">

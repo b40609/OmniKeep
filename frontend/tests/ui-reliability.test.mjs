@@ -47,7 +47,7 @@ async function loadSource(path) {
       const bindings = statement.importClause?.namedBindings
       const names = bindings && ts.isNamedImports(bindings)
         ? bindings.elements.map(binding => (binding.propertyName || binding.name).text)
-        : ['getItems', 'getItemsPage', 'searchSemantic', 'getItem', 'getStats', 'getCategories', 'ingest']
+        : ['getItems', 'getItemsPage', 'searchSemantic', 'getItem', 'getStats', 'getCategories', 'ingest', 'setArchived', 'patchItem', 'logBehaviorEvent']
       for (const name of names) {
         let value = '() => undefined'
         if (specifier.endsWith('/api')) value = `(...args) => globalThis.__uiTest.api.${name}(...args)`
@@ -805,4 +805,135 @@ test('an archived item leaves the inbox in place, and undo puts it back where it
   item.is_starred = 0
   store.reconcile(item)
   assert.deepEqual(store.items.map(i => i.id), [1, 3])
+})
+
+test('archived items stay out of every list but 封存; a search finds them with 含封存, which clearing the search turns off', async () => {
+  const ctx = reset()
+  setActivePinia(createPinia())
+  const store = (await loadSource('stores/items.ts')).useItemsStore()
+  const asked = []
+  ctx.api.getItemsPage = async filters => { asked.push(filters); return { items: [], total: 0, archived: filters.q ? 3 : null } }
+  await store.loadItems()
+  assert.equal(asked.at(-1).archived, undefined)        // the inbox lists no archived item
+  assert.equal(asked.at(-1).read, 'false')
+  assert.equal(store.archivedMatches, null)
+  store.searchQuery = 'sqlite'
+  await store.loadItems()
+  assert.equal(asked.at(-1).archived, undefined)        // a search leaves them out too...
+  assert.equal(store.archivedMatches, 3)                // ...and says how many it left out
+  store.setIncludeArchived(true)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(asked.at(-1).archived, 'include')
+  assert.equal(asked.at(-1).read, undefined)            // an item archived by hand is read: "unread" would drop it again
+  store.searchQuery = ''
+  await nextTick()
+  assert.equal(store.includeArchived, false)
+  store.triageView = 'archived'
+  await store.loadItems()
+  assert.equal(asked.at(-1).archived, 'only')
+  assert.equal(asked.at(-1).read, undefined)            // archived by the 大整理, an item may still be unread
+})
+
+test('an archived item leaves the list in place, stays with 含封存, and in 封存 only archived items stay', async () => {
+  const ctx = reset()
+  setActivePinia(createPinia())
+  const store = (await loadSource('stores/items.ts')).useItemsStore()
+  ctx.api.getItemsPage = async () => ({ items: [{ id: 1, is_read: 0, archived_at: null }, { id: 2, is_read: 0, archived_at: null }], total: 2, archived: null })
+  await store.loadItems()
+  const item = store.items[0]
+  Object.assign(item, { is_read: 1, archived_at: '2026-11-29T00:00:00Z' })
+  store.reconcile(item)
+  assert.deepEqual(store.items.map(i => i.id), [2])
+  store.triageView = 'all'
+  store.reconcile(item, 0)                              // 全部 leaves archived items out as well
+  assert.deepEqual(store.items.map(i => i.id), [2])
+  store.searchQuery = '找'
+  store.includeArchived = true
+  store.reconcile(item, 0)
+  assert.deepEqual(store.items.map(i => i.id), [1, 2])
+  store.triageView = 'archived'
+  const back = store.items[1]
+  store.reconcile(back)                                 // never archived: not in 封存
+  assert.deepEqual(store.items.map(i => i.id), [1])
+  // Archived by the 大整理 (still unread), an item belongs in 封存 all the same.
+  Object.assign(back, { is_read: 0, archived_at: '2026-11-29T00:00:00Z' })
+  store.reconcile(back, 1)
+  assert.deepEqual(store.items.map(i => i.id), [1, 2])
+})
+
+test('全部取消封存 brings back every archived match, not just the loaded page, and 復原 archives them again', async () => {
+  const ctx = reset()
+  setActivePinia(createPinia())
+  const store = (await loadSource('stores/items.ts')).useItemsStore()
+  const calls = []
+  let archivedLeft = 2
+  ctx.api.getItemsPage = async () => ({ items: [], total: 0, archived: archivedLeft })
+  ctx.api.getStats = async () => ({ inbox: 0, starred: 0, archived: archivedLeft, radar: 0, total: 0 })
+  ctx.api.setArchived = async (target, archived) => {
+    calls.push([target, archived])
+    archivedLeft = archived ? 2 : 0
+    return { success: true, count: 2, ids: target.ids ?? ['a', 'b'] }
+  }
+  store.searchQuery = 'agent'
+  store.includeArchived = true
+  await store.loadItems()
+  assert.equal(store.archivedMatches, 2)
+  const ids = await store.unarchiveMatches()
+  assert.deepEqual(ids, ['a', 'b'])
+  // The search, not the loaded ids, and no "unread" filter (archived by hand means read).
+  assert.deepEqual(calls[0], [{ q: 'agent', category: undefined, kind: undefined, starred: undefined, origin: 'curated' }, false])
+  assert.equal(store.archivedMatches, 0)
+  await store.archiveAgain(ids)
+  assert.deepEqual(calls[1], [{ ids: ['a', 'b'] }, true])
+  assert.equal(store.archivedMatches, 2)
+  assert.equal(store.stats.archived, 2)
+})
+
+test('a search that finds nothing outside 封存 says how many archived items match and offers to show them', async () => {
+  const ctx = reset()
+  const turnedOn = []
+  Object.assign(ctx.items, {
+    error: null, searchQuery: 'sqlite', ranked: true, searchMode: 'keyword', triageView: 'inbox', currentCategory: '全部',
+    stats: { total: 9 }, includeArchived: false, showingArchived: false, archivedMatches: 4,
+    setIncludeArchived(on) { turnedOn.push(on) },
+  })
+  const view = mount((await loadSource('components/items/ItemList.vue')).default)
+  try {
+    assert.equal(view.state.archivedLeftOut, 4)
+    assert.equal(view.state.emptyState.body, '封存裡有 4 張符合。')
+    assert.equal(view.state.archivedShown, 0)           // nothing archived is listed: nothing to bring back here
+    view.state.recoverEmpty()
+    assert.deepEqual(turnedOn, [true])
+    Object.assign(ctx.items, { includeArchived: true, showingArchived: true })
+    assert.equal(view.state.archivedLeftOut, 0)
+    assert.equal(view.state.archivedShown, 4)           // 全部取消封存（4 張）
+    ctx.items.searchMode = 'semantic'                   // top hits only: no "every match" to bring back
+    assert.equal(view.state.archivedShown, 0)
+    Object.assign(ctx.items, { searchMode: 'keyword', triageView: 'archived', showingArchived: false })
+    assert.equal(view.state.archivedShown, 4)
+    assert.equal(view.state.archivedLeftOut, 0)
+  } finally { view.unmount() }
+})
+
+test('封存 (E, a swipe, the button) stamps archived_at at once and sends is_read; an item archived unread comes back in one press', async () => {
+  const ctx = reset()
+  const sent = []
+  const noted = []
+  ctx.api.patchItem = async (id, patch) => { sent.push([id, patch]); return {} }
+  ctx.api.logBehaviorEvent = async () => {}
+  Object.assign(ctx.items, { items: [], reconcile() {}, loadStats() {}, loadItems() {}, noteArchived: archived => noted.push(archived) })
+  const { useMutations } = await loadSource('composables/useMutations.ts')
+  const mutations = useMutations()
+  const item = { id: 5, is_read: 0, archived_at: null }
+  mutations.toggleRead(item)
+  assert.equal(item.is_read, 1)
+  assert.ok(item.archived_at)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(sent[0], [5, { is_read: 1 }])
+  const bulk = { id: 6, is_read: 0, archived_at: '2026-11-29T00:00:00Z' }
+  mutations.toggleRead(bulk)
+  assert.equal(bulk.archived_at, null)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(sent.at(-1), [6, { is_read: 0 }])
+  assert.deepEqual(noted, [true, false])
 })

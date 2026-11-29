@@ -33,9 +33,13 @@ export function useMutations() {
     patch: Partial<Pick<Item, 'is_read' | 'is_starred' | 'category_name'>>,
     opts: { undoMsg: string; doneMsg: string; undo?: () => void },
   ) {
-    const prev = { is_read: item.is_read, is_starred: item.is_starred, category_name: item.category_name }
-    Object.assign(item, patch)
-    syncPatch(item, patch)
+    const prev = { is_read: item.is_read, is_starred: item.is_starred, category_name: item.category_name, archived_at: item.archived_at ?? null }
+    // 封存 is is_read on the wire; the server stamps archived_at with it, and so does this copy.
+    const local: Partial<Item> = 'is_read' in patch
+      ? { ...patch, archived_at: patch.is_read ? (item.archived_at || new Date().toISOString()) : null }
+      : patch
+    Object.assign(item, local)
+    syncPatch(item, local)
     try {
       await api.patchItem(item.id, patch)
       toast.success(opts.doneMsg, {
@@ -86,15 +90,21 @@ export function useMutations() {
     track(next ? 'star' : 'unstar', item)
   }
 
-  /** Archive/unarchive — optimistic; undo flips it back. */
+  /**
+   * Archive/unarchive (封存) — optimistic; undo flips it back. An archived item leaves every
+   * list but 封存; a search finds it with 含封存.
+   */
   function toggleRead(item: Item) {
-    const next = item.is_read ? 0 : 1
+    const next = item.archived_at ? 0 : 1
     const restore = settleAfter(item)
+    itemsStore.noteArchived(!!next)
     void optimisticPatch(item, { is_read: next }, {
       undoMsg: '',
       doneMsg: next ? '已封存' : '已取消封存',
       undo: () => {
-        void optimisticPatch(item, { is_read: item.is_read ? 0 : 1 }, { undoMsg: '', doneMsg: '已復原' })
+        const back = item.archived_at ? 0 : 1
+        itemsStore.noteArchived(!!back)
+        void optimisticPatch(item, { is_read: back }, { undoMsg: '', doneMsg: '已復原' })
         restore()
       },
     })

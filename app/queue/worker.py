@@ -16,7 +16,8 @@ from app.database import (
     get_user_setting,
     find_item_by_canonical_or_url,
     get_item_by_id,
-    get_db_connection
+    get_db_connection,
+    bring_back_resent_item,
 )
 from app.pipeline import run_pipeline
 from app.parsers.dead_link import DeadLinkError
@@ -368,6 +369,10 @@ class TaskWorker:
         existing_item = find_item_by_canonical_or_url(url)
         if existing_item and not is_empty_reel_metadata(existing_item):
             logger.info(f"[Queue Worker] Idempotency Hit: URL already indexed as item {existing_item.get('id')}")
+            # Sent again by hand: an archived item comes back, without a new analysis.
+            # A bookmark import is not "sent again" and leaves it archived.
+            if source != "import":
+                existing_item = bring_back_resent_item(existing_item)
             if intent == "agent_eval":
                 from app.eval.runner import enqueue_evaluation_for_item
                 enqueue_evaluation_for_item(

@@ -1,11 +1,14 @@
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
+import asyncio
 import io
 import json
+import logging
+import sqlite3
 import zipfile
 import re
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Dict, Any, Literal, Optional
 from app.database import (
     get_items,
@@ -18,8 +21,13 @@ from app.database import (
     get_sub_entities_for_parent,
     get_related_items,
     get_item_knowledge_graph,
-    seed_demo_items
+    matching_item_ids,
+    seed_demo_items,
+    set_items_archived,
+    touch_items,
 )
+
+logger = logging.getLogger("omnikeep.items")
 
 router = APIRouter(prefix="/api/items", tags=["Items"])
 
@@ -29,6 +37,30 @@ class ItemUpdate(BaseModel):
     is_read: Optional[int] = None
     title_l1: Optional[str] = None
     summary_l1: Optional[str] = None
+    archived: Optional[bool] = None
+
+
+ArchivedScope = Literal["exclude", "include", "only"]
+
+
+class ArchiveRequest(BaseModel):
+    """Archive (封存) or bring back items: the listed `ids`, or else every item the list
+    filters (the same query parameters as GET /api/items) hold."""
+    ids: Optional[List[str]] = Field(default=None, max_length=10000)
+    category: Optional[str] = None
+    q: Optional[str] = None
+    starred: Optional[bool] = None
+    read: Optional[bool] = None
+    origin: Optional[str] = None
+    kind: Optional[Literal["project", "post", "video", "article"]] = None
+
+
+def _touch_quietly(item_ids: List[str]) -> None:
+    """last_accessed_at is bookkeeping: a locked database must not fail the request."""
+    try:
+        touch_items(item_ids)
+    except sqlite3.Error as exc:
+        logger.warning("Could not record access to %d items: %s", len(item_ids), exc)
 
 @router.post("/seed-demo")
 async def seed_demo():
@@ -47,10 +79,15 @@ async def get_stats():
 @router.get("/search/semantic")
 async def search_semantic(
     q: str = Query(..., description="Semantic search query"),
-    limit: int = Query(10, ge=1, le=50)
+    limit: int = Query(10, ge=1, le=50),
+    archived: ArchivedScope = Query("exclude", description="exclude: leave archived items out; include: find them too; only: find nothing else"),
 ):
     from app.vector import search_hybrid
-    return await search_hybrid(q, limit=limit)
+    results = await search_hybrid(q, limit=limit, include_archived=archived != "exclude")
+    if archived == "only":
+        results = [it for it in results if it.get("archived_at")]
+    await asyncio.to_thread(_touch_quietly, [str(it.get("id")) for it in results if it.get("id")])
+    return results
 
 @router.get("", response_model=List[Dict[str, Any]])
 async def list_items(
@@ -66,13 +103,47 @@ async def list_items(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     include_body: bool = Query(True, description="Include deep_analysis and content_raw; pass false for compact list views"),
+    archived: ArchivedScope = Query("exclude", description="exclude: leave archived items out (the default); include: list them too; only: list nothing else (the 封存 view)"),
     response: Response = None,
 ):
     filters = dict(category=category, query=q, is_starred=starred, is_read=read, origin=origin, kind=kind)
     # The body stays a plain list for existing clients; the size of the whole result
     # (every page, same filters) travels in a header.
-    response.headers["X-Total-Count"] = str(count_items(**filters))
-    return get_items(**filters, sort=sort, limit=limit, offset=offset, include_body=include_body)
+    response.headers["X-Total-Count"] = str(count_items(**filters, archived=archived))
+    searching = bool(q and q.strip())
+    if searching:
+        # How many archived items the search matches, whatever `read` says (an item archived
+        # by hand is read too): the "封存裡還有 N 張符合" hint, and what 全部取消封存 brings back.
+        response.headers["X-Archived-Count"] = str(count_items(**{**filters, "is_read": None}, archived="only"))
+    rows = get_items(**filters, sort=sort, limit=limit, offset=offset, include_body=include_body, archived=archived)
+    if searching and rows:
+        await asyncio.to_thread(_touch_quietly, [r["id"] for r in rows])
+    return rows
+
+
+async def _set_archived(req: ArchiveRequest, archived: bool) -> Dict[str, Any]:
+    if req.ids is not None:
+        ids = req.ids
+    else:
+        ids = await asyncio.to_thread(
+            matching_item_ids, category=req.category, query=req.q, is_starred=req.starred,
+            is_read=req.read, origin=req.origin, kind=req.kind,
+            archived="exclude" if archived else "only")
+    changed = await asyncio.to_thread(set_items_archived, ids, archived)
+    # The ids let a client undo it: archive what it just brought back, or the reverse.
+    return {"success": True, "count": changed, "ids": ids}
+
+
+@router.post("/archive")
+async def archive_items(req: ArchiveRequest):
+    """Archive (封存) items: kept, but out of the lists, search, digests and pushes."""
+    return await _set_archived(req, True)
+
+
+@router.post("/unarchive")
+async def unarchive_items(req: ArchiveRequest):
+    """Bring archived items back: the listed ids, or every archived item the filters hold."""
+    return await _set_archived(req, False)
 
 @router.get("/export")
 async def export_items(
@@ -84,7 +155,8 @@ async def export_items(
         category=category,
         is_starred=True if starred_only else None,
         limit=100000,
-        offset=0
+        offset=0,
+        archived="include",  # an export is a copy of everything kept, archived items too
     )
     now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -232,6 +304,7 @@ async def get_item(item_id: str):
     item = get_item_by_id(item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
+    await asyncio.to_thread(_touch_quietly, [item_id])
 
     # Enrich with citations, sub_entities, semantic related items & knowledge graph
     item["citations"] = get_citations_for_target(item_id)
@@ -249,10 +322,14 @@ async def get_item_graph_endpoint(item_id: str):
 @router.patch("/{item_id}")
 async def update_item(item_id: str, payload: ItemUpdate):
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
-    if not updates:
+    archived = updates.pop("archived", None)
+    if not updates and archived is None:
         raise HTTPException(status_code=400, detail="No fields to update")
-    ok = update_item_field(item_id, updates)
-    if not ok:
+    if archived is not None:
+        if not get_item_by_id(item_id):
+            raise HTTPException(status_code=404, detail="Item not found")
+        set_items_archived([item_id], archived)
+    if updates and not update_item_field(item_id, updates):
         raise HTTPException(status_code=404, detail="Item not found")
     return {"success": True, "item_id": item_id}
 
