@@ -288,14 +288,14 @@ async def test_failed_digest_is_not_announced(radar_outlets):
     assert pushed == [] and bot.sent == []
 
 
-async def test_autostar_announces_only_starred_items(radar_outlets):
+async def test_autostar_announces_only_high_scorers(radar_outlets):
     scheduler, pushed, bot = radar_outlets
-    items = [{"title_l1": "收藏一", "auto_starred": True}, {"title_l1": "沒收藏"},
-             {"title_l1": "收藏二", "auto_starred": True}]
+    items = [{"title_l1": "高分一", "high_score": True}, {"title_l1": "普通"},
+             {"title_l1": "高分二", "high_score": True}]
     await scheduler._announce_autostar(items)
-    assert pushed == [{"title": "探索自動加星", "body": "⭐ 收藏一\n⭐ 收藏二", "tag": "radar-autostar"}]
+    assert pushed == [{"title": "探索高分內容", "body": "⭐ 高分一\n⭐ 高分二", "tag": "radar-autostar"}]
     assert len(bot.sent) == 1
-    await scheduler._announce_autostar([{"title_l1": "沒收藏"}])
+    await scheduler._announce_autostar([{"title_l1": "普通"}])
     assert len(pushed) == 1
 
 

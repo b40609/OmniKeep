@@ -226,6 +226,6 @@ async def test_line_stays_silent_until_it_is_set_up(outlets, monkeypatch):
     monkeypatch.setattr(settings, "LINE_CHANNEL_ACCESS_TOKEN", "")
 
     await scheduler._announce_digest({"success": True, "title": "每日探索精選"}, [{"title_l1": "a"}])
-    await scheduler._announce_autostar([{"title_l1": "收藏", "auto_starred": True}])
+    await scheduler._announce_autostar([{"title_l1": "高分", "high_score": True}])
 
     assert line == []

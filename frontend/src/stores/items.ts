@@ -67,8 +67,10 @@ export const useItemsStore = defineStore('items', () => {
   /** Does this item still belong in the view being shown? (The kind and search filters do not change by editing.) */
   function belongs(item: Item): boolean {
     const view = triageView.value
-    if (view === 'inbox') return !item.is_read && (item.origin !== 'radar' || !!item.is_starred)
-    if (view === 'radar') return item.origin === 'radar' && !item.is_read && !item.is_starred
+    // A radar card enters the inbox only when the owner keeps it (star, or 想看 in the deck): kept_by_owner.
+    const kept = !!item.is_starred || !!item.kept_by_owner
+    if (view === 'inbox') return !item.is_read && (item.origin !== 'radar' || kept)
+    if (view === 'radar') return item.origin === 'radar' && !item.is_read && !kept
     if (view === 'archived') return !!item.is_read
     if (view === 'starred') return !!item.is_starred
     return true

@@ -100,9 +100,10 @@ class Settings(BaseSettings):
     # Radar cost gate (A-minimal): analyze only the best candidates per cycle;
     # the rest are stored as pending stubs and backfilled in later cycles.
     RADAR_MAX_ANALYZE_PER_CYCLE: int = 3
-    # Auto-star tiering: analyzed items scoring at/above the threshold are
-    # bookmarked, behavior-logged and announced on Telegram. Conservative
-    # default — needs multiple explicitly boosted topics to reach 2.5.
+    # Analyzed radar items scoring at/above the threshold are flagged as high scorers for the legacy
+    # auto_star_push. They are no longer starred (2026-11-29): only the owner's star or 想看 in the
+    # deck brings a radar card into the main inbox. RADAR_AUTOSTAR_ENABLED is read by nothing now and
+    # stays only so an older .env that sets it still loads.
     RADAR_AUTOSTAR_ENABLED: bool = True
     RADAR_AUTOSTAR_THRESHOLD: float = 2.5
 

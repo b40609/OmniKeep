@@ -20,7 +20,7 @@ from app.radar.scheduler import (
     build_weight_index,
     pregate_item,
     _save_deferred_stub,
-    _maybe_autostar,
+    _mark_high_score,
     _backfill_pending
 )
 from app.pipeline import interest_profile_block
@@ -131,10 +131,11 @@ async def test_deferred_stubs_and_pending_backfill():
         mock_analyze.assert_called_once_with(DummyRaw.url, tier=2)
 
 
-# ── 4. Auto-Star Tiering ──────────────────────────────────────
+# ── 4. High-score flag (no auto-star since 2026-11-29) ────────
 
-def test_autostar_tiering():
-    # Save a test item
+def test_high_score_is_flagged_never_starred():
+    """A high scorer is flagged for the legacy push only; the owner alone stars or keeps a radar card
+    (tests/test_radar_stays_in_radar.py has the inbox side)."""
     item_id = save_item({
         "url": "https://example.com/high-score-item",
         "title_l1": "Critical Breakthrough in Local AI",
@@ -144,40 +145,18 @@ def test_autostar_tiering():
         "analysis_status": "done"
     })
     item = get_item_by_id(item_id)
-    assert item["is_starred"] == 0
+    assert item is not None and item["is_starred"] == 0
 
-    # Item with score >= 2.5 triggers autostar
-    detail_high = {
-        "score": 2.8,
-        "reasons": ["🏷️ 你對「LocalAI」的權重 2.5", "📡 Tier 1 官方來源 ×1.25"]
-    }
-    _maybe_autostar(item, detail_high)
-    assert item.get("auto_starred") is True
-
+    _mark_high_score(item, {"score": 2.8, "reasons": ["🏷️ 你對「LocalAI」的權重 2.5", "📡 Tier 1 官方來源 ×1.25"]})
+    assert item.get("high_score") is True
     reloaded = get_item_by_id(item_id)
-    assert reloaded["is_starred"] == 1
-
-    # Check behavior event logged
+    assert reloaded is not None and reloaded["is_starred"] == 0
     with closing(get_db_connection()) as conn:
-        auto_star_event = conn.execute(
-            "SELECT * FROM behavior_events WHERE item_id = ? AND event_type = 'auto_star'",
-            (item_id,)
-        ).fetchone()
-    assert auto_star_event is not None
-    assert auto_star_event["source"] == "radar"
+        assert conn.execute("SELECT COUNT(*) FROM behavior_events WHERE item_id = ?", (item_id,)).fetchone()[0] == 0
 
-    # Item below threshold does not trigger
-    item_low_id = save_item({
-        "url": "https://example.com/low-score-item",
-        "title_l1": "Average tech blog post",
-        "category_name": "General",
-        "tech_tags": ["Tech"],
-        "origin": "radar"
-    })
-    item_low = get_item_by_id(item_low_id)
-    _maybe_autostar(item_low, {"score": 1.5, "reasons": []})
-    assert item_low.get("auto_starred") is None
-    assert get_item_by_id(item_low_id)["is_starred"] == 0
+    low = {"id": "x"}
+    _mark_high_score(low, {"score": 1.5, "reasons": []})
+    assert low.get("high_score") is None
 
 
 # ── 5. Interest Profile DAO, Prompt Block & REST API ─────────

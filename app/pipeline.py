@@ -1350,8 +1350,10 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                     "target_name": raw_name,
                     "mention_context": reason
                 })
-                # A GitHub or Hugging Face repository that is not an unconfirmed candidate gets its own card
-                if canon_url and opens_own_card(canon_url):
+                # A GitHub or Hugging Face repository that is not an unconfirmed candidate gets its own card,
+                # except under a radar card: what the radar found stays in the radar until the owner keeps
+                # it (star, or 想看 in the deck), and a child card would land in the main inbox on its own.
+                if canon_url and opens_own_card(canon_url) and origin != "radar":
                     if sub.get("status") != "candidate":
                         try:
                             from app.background import follow_up_pool
