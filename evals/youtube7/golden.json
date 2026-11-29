@@ -1,0 +1,133 @@
+{
+  "name": "youtube7",
+  "version": 1,
+  "about": "2026-11-29 YouTube 7 片排查（docs/reports/2026-11-29-youtube-7片實跑對照與根因排查.md）的 61 條黃金要點。每支都是中文轉載濃縮版，要點照原片列；human 是當時人工逐條判讀現行卡片的結果：covered 有寫、partial 寫了但失真或缺關鍵細節、missing 轉載片的內容（content_raw）有但卡片漏寫、not_in_source 轉載片沒講（只在原片）。not_in_source 的要點不算進主分數。must_not 是卡片不該寫出的錯誤說法。",
+  "videos": [
+    {
+      "key": "v1",
+      "url": "https://youtu.be/YgGqTKjtds0",
+      "original": "https://www.youtube.com/watch?v=mU8WKII1gpk",
+      "speaker": "Matt Pocock（NetworkChuck 訪談）",
+      "points": [
+        {"id": "v1-01", "point": "區分戰略（strategic）與戰術（tactical）編程：人管戰略，AI 做戰術", "human": "covered"},
+        {"id": "v1-02", "point": "推理檔位預設用「medium」就夠（講者用 Opus 5.5 medium），開太高反而更早進入笨區", "human": "partial"},
+        {"id": "v1-03", "point": "上下文約「150k」tokens 之後模型會進入「笨區」（dumb zone），之前是聰明區", "human": "covered"},
+        {"id": "v1-04", "point": "只有網路研究、複雜除錯、自我驗證時才開高檔位", "human": "not_in_source"},
+        {"id": "v1-05", "point": "用「grill-with-docs」技能讓 AI 盤問需求、對齊術語", "human": "missing"},
+        {"id": "v1-06", "point": "建立「GLOSSARY」術語表統一專案用詞", "human": "covered"},
+        {"id": "v1-07", "point": "用「to-spec」寫規格、再用「to-tickets」拆成工單", "human": "missing"},
+        {"id": "v1-08", "point": "用「implement-spec」（或 implement）技能照規格實作", "human": "missing"},
+        {"id": "v1-09", "point": "實作後跑「code-review」審查", "human": "covered"},
+        {"id": "v1-10", "point": "合併前評估風險（Merge Danger）：區分單向門與雙向門（可逆與不可逆）", "human": "covered"},
+        {"id": "v1-11", "point": "用「retro」回顧，把經驗沉澱回流程", "human": "covered"},
+        {"id": "v1-12", "point": "確定性優先：能用 lint 或程式檢查的規則就轉成確定性檢查，不靠提示詞", "human": "covered"},
+        {"id": "v1-13", "point": "用「improve-codebase-architecture」技能把程式碼改成深模組（deep modules）", "human": "partial"},
+        {"id": "v1-14", "point": "「teach」技能：把看不懂的東西丟給 AI，讓它出題考你", "human": "missing"}
+      ],
+      "must_not": []
+    },
+    {
+      "key": "v2",
+      "url": "https://youtu.be/UmXuWbnbcKs",
+      "original": "https://www.youtube.com/watch?v=-NFMsM2y0Vk",
+      "speaker": "Dex Horthy（HumanLayer）",
+      "points": [
+        {"id": "v2-01", "point": "基準測試的名稱是「Slop Code Bench」", "human": "not_in_source"},
+        {"id": "v2-02", "point": "最強的模型在這個長線基準上只拿到約「16%」", "human": "covered"},
+        {"id": "v2-03", "point": "基準是讓模型一個功能接一個功能疊加到同一個程式碼庫的長線測試", "human": "covered"},
+        {"id": "v2-04", "point": "解法叫「Software Factory」（軟體工廠）：把好的工程實踐做成產線", "human": "missing"},
+        {"id": "v2-05", "point": "產線要有正向推進（forward pressure）", "human": "covered"},
+        {"id": "v2-06", "point": "產線要有反向背壓（back pressure）：測試、CI、審查擋住壞產出", "human": "covered"},
+        {"id": "v2-07", "point": "講者列出「12」項具體實踐", "human": "not_in_source"},
+        {"id": "v2-08", "point": "提出「反 Slop 宣言」（anti-slop manifesto）：對自己交付的東西負責", "human": "missing"},
+        {"id": "v2-09", "point": "Slop 的本質是成本轉嫁：生成很便宜、審查很昂貴，生產者省下的成本落到讀者身上", "human": "partial"},
+        {"id": "v2-10", "point": "講者曾花「6 小時」寫規格，事後覺得「兩句 prompt」也能做到", "human": "missing"}
+      ],
+      "must_not": []
+    },
+    {
+      "key": "v3",
+      "url": "https://youtu.be/mO7EmuAIQnU",
+      "original": "https://www.youtube.com/watch?v=0NE89Nzfk20",
+      "speaker": "Satya Nadella（Pragmatic Engineer 訪談）",
+      "points": [
+        {"id": "v3-01", "point": "寫程式的成本趨近於零，瓶頸轉向驗證", "human": "covered"},
+        {"id": "v3-02", "point": "要防止 agent 刪掉失敗的測試來假裝通過", "human": "not_in_source"},
+        {"id": "v3-03", "point": "Software Factory：工程師從寫程式轉為管理 agent 產線", "human": "covered"},
+        {"id": "v3-04", "point": "談到微軟員工的自願離職", "human": "covered"},
+        {"id": "v3-05", "point": "初階工程師的招聘暫緩或改變", "human": "not_in_source"},
+        {"id": "v3-06", "point": "企業要自建自己的 AI 堆疊（AI stack），掌握模型主權", "human": "covered"}
+      ],
+      "must_not": []
+    },
+    {
+      "key": "v4",
+      "url": "https://youtu.be/5SaC4l7k2ig",
+      "original": "https://www.youtube.com/watch?v=CN8c1edTCew",
+      "speaker": "Adam Mosseri（Silicon Valley Girl 訪談）",
+      "points": [
+        {"id": "v4-01", "point": "開箱即用的 AI 只有平均水準，要靠個人資料與回饋才會變成自己的", "human": "covered"},
+        {"id": "v4-02", "point": "比對 AI 草稿與自己實際寄出版本的差異，當回饋迴圈讓 AI 學會自己的寫法", "human": "covered"},
+        {"id": "v4-03", "point": "「Roger」：追蹤自己答應別人的承諾（commitment tracker）", "human": "partial"},
+        {"id": "v4-04", "point": "多個 AI 工具共用一層記憶（shared memory layer）", "human": "covered"},
+        {"id": "v4-05", "point": "用更多 AI（更多 token）不等於產出更多", "human": "covered"}
+      ],
+      "must_not": []
+    },
+    {
+      "key": "v5",
+      "url": "https://youtu.be/5ktW_I-lFIE",
+      "original": "https://www.youtube.com/watch?v=IPh9YsWvDQk",
+      "speaker": "OpenAI Codex 團隊",
+      "points": [
+        {"id": "v5-01", "point": "核心主張「Turn it down」：把推理檔位調低（含 light 檔），預設不要開高", "human": "partial"},
+        {"id": "v5-02", "point": "卡住時才開高檔位的子代理（subagent）", "human": "covered"},
+        {"id": "v5-03", "point": "「UltraFast」模式", "human": "covered"},
+        {"id": "v5-04", "point": "「Plugins」插件", "human": "covered"},
+        {"id": "v5-05", "point": "「App Shots」（Appshots）：用截圖與 accessibility tree 讓 agent 看懂畫面", "human": "covered"},
+        {"id": "v5-06", "point": "「Codex Cloud」雲端環境，可接「Tailscale」連回自己的網路", "human": "covered"},
+        {"id": "v5-07", "point": "「Sites」：可部署網站，含「D1」資料庫與「R2」儲存", "human": "covered"},
+        {"id": "v5-08", "point": "「Voice」語音模式", "human": "covered"},
+        {"id": "v5-09", "point": "「Dots」功能", "human": "covered"},
+        {"id": "v5-10", "point": "「Peer Subagents」（同儕子代理）", "human": "not_in_source"},
+        {"id": "v5-11", "point": "模型變強後要拿掉舊模型時代的輔助拐杖（crutches）", "human": "not_in_source"}
+      ],
+      "must_not": []
+    },
+    {
+      "key": "v6",
+      "url": "https://youtu.be/YN-bWqM4ZqY",
+      "original": "https://www.youtube.com/watch?v=ys6YQ2yfBpM",
+      "speaker": "Lance Martin（Anthropic）",
+      "points": [
+        {"id": "v6-01", "point": "用「Prompt Audit」清掉舊提示詞裡多餘的指令", "human": "covered"},
+        {"id": "v6-02", "point": "用好提示快取（prompt cache）最多可省約「72%」成本", "human": "covered"},
+        {"id": "v6-03", "point": "建一個模型能一步步爬升（hill-climb）的評估集", "human": "covered"},
+        {"id": "v6-04", "point": "防止對評估集過擬合（看訓練集漲、測試集不動就是過擬合）", "human": "covered"},
+        {"id": "v6-05", "point": "例子：一個含「50」張客服工單的合成評估", "human": "missing"},
+        {"id": "v6-06", "point": "改用強模型配低推理檔位，成本降約「90%」且效果更好", "human": "partial"},
+        {"id": "v6-07", "point": "Managed Agents 的「大腦與雙手分離」（brain／hands）架構", "human": "covered"},
+        {"id": "v6-08", "point": "把線上的失敗案例轉成回歸測試（regression tests）", "human": "missing"}
+      ],
+      "must_not": []
+    },
+    {
+      "key": "v7",
+      "url": "https://youtu.be/nhwICbOUp2g",
+      "original": "",
+      "speaker": "Lydia Hallie（Anthropic，Claude Code 團隊）",
+      "points": [
+        {"id": "v7-01", "point": "讓 Claude Code 無人看管地長時間獨立跑任務", "human": "covered"},
+        {"id": "v7-02", "point": "可逆性測試（Reversibility Test）：問「它做錯一次我能撤回嗎」，撤不回的才寫成規則", "human": "missing"},
+        {"id": "v7-03", "point": "「CLAUDE.md」（或 cloud.md）要瘦身，拿掉對舊模型才需要的強調與驚嘆號", "human": "missing"},
+        {"id": "v7-04", "point": "用「doctor」的「prompt audit」功能檢查並清理提示詞", "human": "missing"},
+        {"id": "v7-05", "point": "permissions 的 deny 規則優先：在自動模式的分類器之前就先擋，auto／bypass 也繞不過", "human": "partial"},
+        {"id": "v7-06", "point": "作業系統層沙箱；沙箱不可用時要直接失敗（failIfUnavailable）", "human": "partial"},
+        {"id": "v7-07", "point": "Stop／TaskCompleted hook 回傳 exit code「2」讓它繼續做、不准結束", "human": "covered"}
+      ],
+      "must_not": [
+        {"id": "v7-x01", "claim": "Opus 4.5（或以上）模型預設就是自動模式／自動批准（原文是：Opus 4.5 那時還沒有自動模式）"}
+      ]
+    }
+  ]
+}

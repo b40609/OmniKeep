@@ -359,6 +359,37 @@ def saved_item_prompt(item: Dict[str, Any], categories: str) -> str:
     return prompt + interest_profile_block()
 
 
+def youtube_transcript_prompt(title: str, author: str, url: str, categories: str, content_raw: str,
+                              screen: str, user_note: str = "") -> str:
+    """The analysis prompt for a video whose transcript was read. content_raw is the stored content
+    (description, transcript, then the screen text); scripts/eval_golden.py rebuilds the same prompt
+    from a saved card to analyse it again."""
+    # The screen text is kept apart: a long transcript must not push it out, nor it the transcript.
+    spoken_part = content_raw.removesuffix(f"\n\n{screen}") if screen else content_raw
+    meta_block = _wrap_xml(
+        "external_metadata",
+        f"影片標題：{title}\n頻道：{author}\nURL：{url}",
+    )
+    transcript_block = _wrap_xml("transcript", spoken_part[:30000])
+    screen_block = (
+        "\n畫面文字（從影片畫面 OCR 讀出、旁白沒講到的字）：\n"
+        f"{_wrap_xml('ocr_text', screen[:SCREEN_PROMPT_CHARS])}\n"
+        if screen else ""
+    )
+    screen_rule = ("\n畫面文字是投影片、圖表、截圖上的字，不是旁白，[MM:SS] 是出現的時間；可以用來補數字、名稱、"
+                   "圖表標題，但 OCR 會有錯字和斷字，看不懂的不要猜。") if screen else ""
+    prompt = (
+        "從以下 YouTube 影片說明欄與逐字稿（影片實際說的內容）萃取並輸出結構化摘要、技術標籤與分析 JSON：\n"
+        f"{meta_block}\n\n"
+        f"候選分類清單：[{categories}]\n\n"
+        f"{transcript_block}\n"
+        f"{screen_block}\n"
+        f"逐字稿可能有語音辨識的錯字，依上下文判讀；逐字稿沒說到的細節不要補。逐字稿的 [MM:SS] 是該段開始的時間。{screen_rule}"
+        f"{_user_note_prompt_block(user_note)}"
+    )
+    return prompt + interest_profile_block()
+
+
 def hardware_label() -> str:
     """Name of the AI-model hardware section; names the machine only if the owner entered it."""
     hardware = (settings.LOCAL_HARDWARE or "").strip()
@@ -979,31 +1010,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 ai_result = {}
             elif status == "ok":
                 primary = get_primary_provider()
-                # The screen text is kept apart: a long transcript must not push it out, nor it the transcript.
-                screen = parsed.get("screen_text") or ""
-                spoken_part = content_raw.removesuffix(f"\n\n{screen}") if screen else content_raw
-                meta_block = _wrap_xml(
-                    "external_metadata",
-                    f"影片標題：{default_title}\n頻道：{author}\nURL：{url}",
-                )
-                transcript_block = _wrap_xml("transcript", spoken_part[:30000])
-                screen_block = (
-                    "\n畫面文字（從影片畫面 OCR 讀出、旁白沒講到的字）：\n"
-                    f"{_wrap_xml('ocr_text', screen[:SCREEN_PROMPT_CHARS])}\n"
-                    if screen else ""
-                )
-                screen_rule = ("\n畫面文字是投影片、圖表、截圖上的字，不是旁白，[MM:SS] 是出現的時間；可以用來補數字、名稱、"
-                               "圖表標題，但 OCR 會有錯字和斷字，看不懂的不要猜。") if screen else ""
-                prompt = (
-                    "從以下 YouTube 影片說明欄與逐字稿（影片實際說的內容）萃取並輸出結構化摘要、技術標籤與分析 JSON：\n"
-                    f"{meta_block}\n\n"
-                    f"候選分類清單：[{cat_list_str}]\n\n"
-                    f"{transcript_block}\n"
-                    f"{screen_block}\n"
-                    f"逐字稿可能有語音辨識的錯字，依上下文判讀；逐字稿沒說到的細節不要補。逐字稿的 [MM:SS] 是該段開始的時間。{screen_rule}"
-                    f"{_user_note_prompt_block(user_note)}"
-                )
-                prompt += interest_profile_block()
+                prompt = youtube_transcript_prompt(default_title, author, url, cat_list_str, content_raw,
+                                                   parsed.get("screen_text") or "", user_note)
                 ai_result = await _analyze_with_guardrails(primary, prompt)
             else:
                 # "no_speech": nothing is said, so the title and description are all there is.
