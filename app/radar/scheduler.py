@@ -10,8 +10,6 @@ from app.database import (
     delete_item,
     save_item,
     get_pending_analysis_items,
-    update_item_field,
-    log_behavior_event,
     get_all_topic_weights,
     get_radar_settings,
     get_last_radar_digest_at,
@@ -192,19 +190,16 @@ async def _backfill_pending(budget: int, handled: Optional[set] = None) -> List[
             logger.warning(f"[Radar:Scheduler] Backfill failed for {stub['url']}: {e}")
     return analyzed
 
-def _maybe_autostar(item: Dict[str, Any], detail: Dict[str, Any]) -> None:
-    """Gate tiering: high-scoring items are bookmarked + behavior-logged."""
-    if not settings.RADAR_AUTOSTAR_ENABLED:
-        return
-    if detail["score"] < settings.RADAR_AUTOSTAR_THRESHOLD:
-        return
-    update_item_field(item["id"], {"is_starred": 1})
-    log_behavior_event("auto_star", item_id=item["id"], source="radar",
-                       meta={"score": detail["score"], "reasons": detail["reasons"]})
-    item["auto_starred"] = True
+def _mark_high_score(item: Dict[str, Any], detail: Dict[str, Any]) -> None:
+    """Flag a high scorer for the legacy push (auto_star_push). It is not starred: the main inbox is
+    "not radar, or starred, or kept in the deck" (app/database.py curated_sql), so a star written here
+    put the radar's own picks into the inbox past the owner's swipes (535bf77 on top of 02c093a).
+    The radar's choice shows as its rank in the radar page and the digest, and as this push."""
+    if detail["score"] >= settings.RADAR_AUTOSTAR_THRESHOLD:
+        item["high_score"] = True
 
 async def _analyze_candidate(url: str, tier: int = 2) -> Optional[Dict[str, Any]]:
-    """Full two-stage analysis + post-shields + clustering + auto-star."""
+    """Full two-stage analysis + post-shields + clustering + high-score flag."""
     item = await run_pipeline(content_input=url, manual_category=None, origin="radar")
     tags = item.get("tech_tags") or []
     detail = score_item_detailed(tags, tier=tier)
@@ -216,7 +211,7 @@ async def _analyze_candidate(url: str, tier: int = 2) -> Optional[Dict[str, Any]
     item["radar_event_id"] = event_id
     item["radar_score"] = detail["score"]
     item["reasons"] = detail["reasons"]
-    _maybe_autostar(item, detail)
+    _mark_high_score(item, detail)
     return item
 
 async def _push_items_to_telegram(items: List[Dict[str, Any]], heading: str) -> None:
@@ -322,11 +317,12 @@ async def _push_digest_to_line(digest_info: Dict[str, Any], ranked_items: List[D
 
 
 async def _announce_autostar(items: List[Dict[str, Any]]) -> None:
-    """Auto-collected items only (legacy auto_star_push). Archived items are never pushed."""
-    starred = drop_archived([it for it in items if it.get("auto_starred")])
-    await _push_items_to_telegram(starred, "探索自動加星")
-    await _push_items_to_web(starred, "探索自動加星", "radar-autostar", "⭐")
-    await _push_items_to_line(starred, "探索自動加星", "⭐")
+    """High scorers only (legacy auto_star_push); they stay in the radar until the owner keeps them.
+    Archived items are never pushed."""
+    high = drop_archived([it for it in items if it.get("high_score")])
+    await _push_items_to_telegram(high, "探索高分內容")
+    await _push_items_to_web(high, "探索高分內容", "radar-autostar", "⭐")
+    await _push_items_to_line(high, "探索高分內容", "⭐")
 
 
 async def _announce_vip(items: List[Dict[str, Any]]) -> None:

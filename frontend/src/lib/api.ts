@@ -69,6 +69,8 @@ export interface Item {
   tech_tags: string[] | null
   is_read: number | boolean
   is_starred: number | boolean
+  /** The owner kept it (star, or 想看 in the deck): a radar card shows in the inbox only then. */
+  kept_by_owner?: number | boolean
   created_at: string
   published_date?: string | null
   author?: string | null

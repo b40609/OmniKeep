@@ -93,8 +93,10 @@ export const useItemsStore = defineStore('items', () => {
       // Out of every list; a search with 含封存 shows it in any view (unstarred, it leaves 加星).
       return showingArchived.value && (view !== 'starred' || !!item.is_starred)
     }
-    if (view === 'inbox') return !item.is_read && (item.origin !== 'radar' || !!item.is_starred)
-    if (view === 'radar') return item.origin === 'radar' && !item.is_read && !item.is_starred
+    // A radar card enters the inbox only when the owner keeps it (star, or 想看 in the deck): kept_by_owner.
+    const kept = !!item.is_starred || !!item.kept_by_owner
+    if (view === 'inbox') return !item.is_read && (item.origin !== 'radar' || kept)
+    if (view === 'radar') return item.origin === 'radar' && !item.is_read && !kept
     if (view === 'starred') return !!item.is_starred
     return true
   }

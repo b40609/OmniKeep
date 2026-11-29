@@ -960,6 +960,20 @@ def item_kind(url, source_type) -> str:
     return "article"
 
 
+def kept_by_owner_sql(table: str) -> str:
+    """SQL: the owner kept this item, by a star or by 想看 (swipe_up) in the deck. `table` is the
+    alias or name of `items` in the query (qualified, as behavior_events has an `id` of its own)."""
+    return (f"({table}.is_starred = 1 OR EXISTS (SELECT 1 FROM behavior_events k "
+            f"WHERE k.item_id = {table}.id AND k.event_type = 'swipe_up'))")
+
+
+def curated_sql(table: str) -> str:
+    """SQL: the item belongs in the main inbox. What the radar found stays in the radar until the
+    owner keeps it: the radar never stars on its own and opens no child cards (2026-11-29), and
+    this condition is the one place that lets a radar card through."""
+    return f"({table}.origin != 'radar' OR {kept_by_owner_sql(table)})"
+
+
 ARCHIVE_SCOPES = ("exclude", "include", "only")
 
 
@@ -997,9 +1011,9 @@ def _item_filters(category, is_starred, is_read, origin, kind=None, archived="ex
         conditions.append("i.is_read = :is_read")
         params["is_read"] = 1 if is_read else 0
     if origin == "curated":
-        conditions.append("(i.origin != 'radar' OR i.is_starred = 1)")
+        conditions.append(curated_sql("i"))
     elif origin == "radar":
-        conditions.append("i.origin = 'radar'")
+        conditions.append(f"i.origin = 'radar' AND NOT {kept_by_owner_sql('i')}")
     elif origin and origin != "all":
         conditions.append("i.origin = :origin")
         params["origin"] = origin
@@ -1017,7 +1031,8 @@ _ITEM_SUMMARY_SELECT = (
 
 
 def _item_select_expr(include_body: bool) -> str:
-    return "i.*" if include_body else _ITEM_SUMMARY_SELECT
+    """The columns of a listed item, with kept_by_owner (the app's inbox test, curated_sql)."""
+    return ("i.*" if include_body else _ITEM_SUMMARY_SELECT) + f", {kept_by_owner_sql('i')} AS kept_by_owner"
 
 
 def _search_statement(words: List[str], require_all: bool, filters, use_fts: bool = True, include_body: bool = True):
@@ -1315,8 +1330,8 @@ def get_items(
 def get_item_by_id(item_id: str) -> Optional[Dict[str, Any]]:
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT i.*,
+    cursor.execute(f"""
+        SELECT {_item_select_expr(True)},
                (SELECT COUNT(*) FROM item_citations WHERE target_item_id = i.id) AS citations_count,
                (SELECT COUNT(*) FROM item_citations WHERE source_parent_id = i.id) AS sub_entities_count
         FROM items i
@@ -1486,11 +1501,12 @@ def get_status_counts() -> Dict[str, int]:
     cursor = conn.cursor()
     unmerged = "(merged_into_id IS NULL OR merged_into_id = '')"
     visible = f"{unmerged} AND archived_at IS NULL"
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_read = 0 AND (origin != 'radar' OR is_starred = 1)")
+    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_read = 0 AND {curated_sql('items')}")
     inbox = cursor.fetchone()[0]
     cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_starred = 1")
     starred = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND origin = 'radar' AND is_read = 0 AND is_starred = 0")
+    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND origin = 'radar' AND is_read = 0 "
+                   f"AND NOT {kept_by_owner_sql('items')}")
     radar = cursor.fetchone()[0]
     cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible}")
     total = cursor.fetchone()[0]
@@ -3027,7 +3043,8 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
                 tags = []
             for tag in dict.fromkeys(str(tag).strip() for tag in (tags if isinstance(tags, list) else []) if str(tag).strip()):
                 _tune_topic_signal(conn, str(tag), "dampen" if event_type == "swipe_down" else "boost")
-            conn.execute("UPDATE items SET is_read = 1, is_starred = CASE WHEN ? = 'swipe_star' THEN 1 WHEN ? = 'swipe_down' THEN 0 ELSE is_starred END, updated_at = ? WHERE id = ?", (event_type, event_type, now, item_id))
+            # 想看 on a radar card keeps it unread: it moves from the radar to the main inbox (curated_sql).
+            conn.execute("UPDATE items SET is_read = CASE WHEN ? = 'swipe_up' AND origin = 'radar' THEN 0 ELSE 1 END, is_starred = CASE WHEN ? = 'swipe_star' THEN 1 WHEN ? = 'swipe_down' THEN 0 ELSE is_starred END, updated_at = ? WHERE id = ?", (event_type, event_type, event_type, now, item_id))
         return {"id": cursor.lastrowid, "event_type": event_type, "duplicate": False}
 
 def log_behavior_event(event_type: str, item_id: Optional[str] = None,
