@@ -1056,7 +1056,7 @@ async def get_schema_resource() -> str:
                     "published_date": "TEXT - 原文發布日期",
                     "is_starred": "INTEGER - 1: ⭐ 星標收藏, 0: 一般未加星",
                     "is_read": "INTEGER - 1: 已封存/已讀 (Archive), 0: 待讀 (Inbox)",
-                    "origin": "TEXT - 'manual': 手動收錄, 'radar': 情報雷達主動捕獲",
+                    "origin": "TEXT - 'manual': 手動收錄, 'radar': 情報雷達主動捕獲, 'fanout': 收藏內提到的 GitHub／Hugging Face 專案自動開的子卡",
                     "analysis_status": "TEXT - 'done': 解析完成, 'processing', 'failed'",
                     "user_note": "TEXT - 使用者收錄時的備註或提問",
                     "intent": "TEXT - 'read' | 'agent_eval' | 'project_ref'",

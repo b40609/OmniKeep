@@ -4,6 +4,7 @@ import re
 import uuid
 import asyncio
 from typing import Dict, Any, Optional
+from urllib.parse import urlparse
 from app.database import (
     get_all_categories,
     get_item_by_id,
@@ -520,6 +521,32 @@ def extract_target_url(text: str) -> Optional[str]:
         return urls[0]
     return None
 
+FANOUT_ORIGIN = "fanout"
+_HF_HOSTS = ("huggingface.co", "www.huggingface.co")
+_HF_NOT_REPO = {"docs", "blog", "papers", "learn", "models", "organizations", "settings", "login", "join",
+                "pricing", "collections", "tasks", "posts", "api", "enterprise", "chat"}
+
+
+def opens_own_card(url: str) -> bool:
+    """Whether a link named in a saved page gets a card of its own: only a GitHub repository or a Hugging
+    Face model, dataset or Space. A product or company site (vercel.com, cursor.sh, nixos.org) stays a
+    citation on the card that named it; it was not something the user saved."""
+    try:
+        parts = urlparse(url)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    if repo_from_url(url):
+        return True
+    if (parts.hostname or "").lower() not in _HF_HOSTS:
+        return False
+    segs = [s for s in parts.path.split("/") if s]
+    if segs and segs[0] in ("datasets", "spaces"):
+        segs = segs[1:]
+    return len(segs) >= 2 and segs[0].lower() not in _HF_NOT_REPO
+
+
 async def _spawn_child_entity_background(
     source_parent_id: str,
     cit_id: str,
@@ -545,10 +572,13 @@ async def _spawn_child_entity_background(
             })
             return
 
+        if not opens_own_card(clean_url):
+            return
         child_item = await run_pipeline(
             clean_url,
             manual_category="Github" if "github.com" in clean_url else None,
             is_sub_task=True,
+            origin=FANOUT_ORIGIN,
             user_note=user_note,
             intent=intent,
         )
@@ -1286,8 +1316,8 @@ async def run_pipeline(content_input: str, manual_category: Optional[str] = None
                     "target_name": raw_name,
                     "mention_context": reason
                 })
-                # If valid HTTP/HTTPS URL and not an unconfirmed candidate, spawn background ingestion
-                if canon_url and (canon_url.startswith("http://") or canon_url.startswith("https://")):
+                # A GitHub or Hugging Face repository that is not an unconfirmed candidate gets its own card
+                if canon_url and opens_own_card(canon_url):
                     if sub.get("status") != "candidate":
                         try:
                             from app.background import follow_up_pool
