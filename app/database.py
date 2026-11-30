@@ -2483,6 +2483,26 @@ def get_ingest_task(task_id: str) -> Optional[Dict[str, Any]]:
     conn.close()
     return dict(row) if row else None
 
+
+def find_item_id_by_telegram_message(chat_id: Any, message_id: int) -> Optional[str]:
+    """Locate the saved item_id corresponding to a Telegram card or receipt message."""
+    if chat_id is None or message_id is None:
+        return None
+    with closing(get_db_connection()) as conn:
+        row = conn.execute(
+            """
+            SELECT item_id FROM ingest_tasks
+            WHERE source = 'telegram'
+              AND CAST(chat_id AS TEXT) = ?
+              AND message_id = ?
+              AND item_id IS NOT NULL
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (str(chat_id), int(message_id)),
+        ).fetchone()
+    return str(row["item_id"]) if row and row["item_id"] else None
+
 def reset_stale_tasks(exclusive_owner: bool = False) -> int:
     """Recover interrupted work only while no other process owns this DB queue."""
     if not exclusive_owner:
@@ -2991,6 +3011,19 @@ def decide_proposal(proposal_id: str, status: str,
     conn.close()
     return get_proposal(proposal_id) if ok else None
 
+
+def reopen_proposal(proposal_id: str) -> Optional[Dict[str, Any]]:
+    """單步撤銷（Undo）：把剛決定的提案退回 pending 狀態，不改歷史分數校正外之其他資料。"""
+    with closing(get_db_connection()) as conn, conn:
+        cur = conn.execute(
+            "UPDATE proposals SET status = 'pending', decided_at = NULL WHERE id = ?",
+            (proposal_id,),
+        )
+        if cur.rowcount <= 0:
+            return None
+        row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+    return dict(row) if row else None
+
 # ── Backup Runs DAO ──────────────────────────────────────────────
 
 def log_backup_run(sink: str, status: str, file_path: str = "",
@@ -3035,7 +3068,18 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
         if prior:
             return {**dict(prior), "duplicate": True}
         now = datetime.now(timezone.utc).isoformat()
-        cursor = conn.execute("INSERT INTO behavior_events (event_type, item_id, source, meta, created_at) VALUES (?, ?, ?, ?, ?)", (event_type, item_id, source, json.dumps(meta or {}, ensure_ascii=False), now))
+        prev_state = {
+            "is_read": int(item["is_read"] or 0),
+            "is_starred": int(item["is_starred"] or 0),
+            "archived_at": item["archived_at"],
+            "intent": item["intent"] or "read",
+        }
+        stored_meta = dict(meta or {})
+        stored_meta["_undo"] = prev_state
+        cursor = conn.execute(
+            "INSERT INTO behavior_events (event_type, item_id, source, meta, created_at) VALUES (?, ?, ?, ?, ?)",
+            (event_type, item_id, source, json.dumps(stored_meta, ensure_ascii=False), now),
+        )
         if event_type in SWIPE_LABEL_EVENTS:
             try:
                 tags = json.loads(item["tech_tags"] or "[]")
@@ -3045,7 +3089,50 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
                 _tune_topic_signal(conn, str(tag), "dampen" if event_type == "swipe_down" else "boost")
             # 想看 on a radar card keeps it unread: it moves from the radar to the main inbox (curated_sql).
             conn.execute("UPDATE items SET is_read = CASE WHEN ? = 'swipe_up' AND origin = 'radar' THEN 0 ELSE 1 END, is_starred = CASE WHEN ? = 'swipe_star' THEN 1 WHEN ? = 'swipe_down' THEN 0 ELSE is_starred END, updated_at = ? WHERE id = ?", (event_type, event_type, event_type, now, item_id))
-        return {"id": cursor.lastrowid, "event_type": event_type, "duplicate": False}
+        return {"id": cursor.lastrowid, "event_type": event_type, "duplicate": False, "prev_state": prev_state}
+
+
+def undo_swipe_event(event_id: int) -> Optional[Dict[str, Any]]:
+    """單步撤銷滑卡行為：移除該筆 behavior_events、還原 items 先前狀態，並反向回復標籤權重。"""
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ev = conn.execute("SELECT * FROM behavior_events WHERE id = ?", (int(event_id),)).fetchone()
+        if not ev:
+            return None
+        ev_type = str(ev["event_type"] or "")
+        item_id = ev["item_id"]
+        if ev_type not in (*SWIPE_LABEL_EVENTS, "snooze") or not item_id:
+            return None
+        try:
+            meta = json.loads(ev["meta"] or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        prev = meta.get("_undo") if isinstance(meta, dict) else None
+        item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        conn.execute("DELETE FROM behavior_events WHERE id = ?", (int(event_id),))
+        now = datetime.now(timezone.utc).isoformat()
+        if item:
+            if ev_type in SWIPE_LABEL_EVENTS:
+                try:
+                    tags = json.loads(item["tech_tags"] or "[]")
+                except (ValueError, TypeError):
+                    tags = []
+                reverse_act = "boost" if ev_type == "swipe_down" else "dampen"
+                for tag in dict.fromkeys(str(t).strip() for t in (tags if isinstance(tags, list) else []) if str(t).strip()):
+                    _tune_topic_signal(conn, str(tag), reverse_act)
+            if isinstance(prev, dict):
+                conn.execute(
+                    "UPDATE items SET is_read = ?, is_starred = ?, archived_at = ?, intent = ?, updated_at = ? WHERE id = ?",
+                    (
+                        int(prev.get("is_read", 0)),
+                        int(prev.get("is_starred", 0)),
+                        prev.get("archived_at"),
+                        str(prev.get("intent") or "read"),
+                        now,
+                        item_id,
+                    ),
+                )
+        return {"undone": True, "event_id": int(event_id), "event_type": ev_type, "item_id": item_id}
 
 def log_behavior_event(event_type: str, item_id: Optional[str] = None,
                        proposal_id: Optional[str] = None, source: str = "api",
@@ -3203,6 +3290,75 @@ def get_swipe_deck(limit: int = 10) -> List[Dict[str, Any]]:
     conn.close()
     from app.watch.taste import rank_deck
     return rank_deck(rows)[:limit]
+
+
+def get_inbox_triage_deck(limit: int = 10) -> List[Dict[str, Any]]:
+    """手動收錄意圖分流牌組：優先取出尚未標記關注角度（lens:*）的未讀手動收錄，供快速 1-tap 意圖分流。"""
+    with closing(get_db_connection()) as conn:
+        rows = conn.execute(
+            """
+            SELECT i.* FROM items i
+            WHERE (i.origin = 'manual' OR i.origin IS NULL OR i.origin = '')
+              AND i.is_read = 0
+              AND i.archived_at IS NULL
+              AND (i.source_type IS NULL OR i.source_type != 'insight')
+              AND NOT EXISTS (
+                  SELECT 1 FROM behavior_events e
+                  WHERE e.item_id = i.id AND e.event_type = 'snooze'
+                    AND julianday(e.created_at) > julianday('now', '-1 day')
+              )
+            ORDER BY
+              CASE WHEN COALESCE(i.intent, '') LIKE '%lens:%' THEN 1 ELSE 0 END ASC,
+              i.created_at DESC
+            LIMIT ?
+            """,
+            (max(1, min(int(limit), 50)),),
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["tech_tags"] = json.loads(d["tech_tags"])
+        except Exception:
+            d["tech_tags"] = []
+        d["deck_type"] = "inbox"
+        out.append(d)
+    return out
+
+
+def get_approvals_deck(limit: int = 10) -> List[Dict[str, Any]]:
+    """Muse 式提案與 L2 審批牌組：取 pending proposals 並附帶關聯項目卡片資訊。"""
+    with closing(get_db_connection()) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                p.id AS proposal_id,
+                p.proposal_type,
+                p.impact,
+                p.confidence,
+                p.effort,
+                p.target_id,
+                p.status AS proposal_status,
+                p.created_at AS proposal_created_at,
+                i.*
+            FROM proposals p
+            JOIN items i ON p.item_id = i.id
+            WHERE p.status = 'pending'
+            ORDER BY p.impact DESC, p.created_at DESC
+            LIMIT ?
+            """,
+            (max(1, min(int(limit), 50)),),
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["tech_tags"] = json.loads(d["tech_tags"])
+        except Exception:
+            d["tech_tags"] = []
+        d["deck_type"] = "proposal"
+        out.append(d)
+    return out
 
 
 # ── Web Push Subscriptions DAO ────────────────────────────────────

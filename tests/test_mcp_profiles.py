@@ -54,11 +54,11 @@ def test_profiles_expand_cleanly_and_reject_unknown_names():
     assert set(mcp_server.SETUP_TOOL_NAMES) <= _registered_tool_names()
 
     mcp_server.configure_mcp_profile("core,review,labs")
-    assert len(_registered_tool_names()) == 13
+    assert len(_registered_tool_names()) == 15
     assert mcp_server.active_mcp_profile() == "core,review,labs"
 
     mcp_server.configure_mcp_profile("full")
-    assert len(_registered_tool_names()) == 29
+    assert len(_registered_tool_names()) == 31
     assert _registered_tool_names() == set(mcp_server.ALL_TOOL_FUNCTIONS)
 
     with pytest.raises(ValueError, match="不認得的 MCP profile"):

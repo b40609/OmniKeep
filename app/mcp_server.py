@@ -915,10 +915,43 @@ SETUP_TOOL_NAMES = (
     "omnikeep_run_radar",
     "omnikeep_import",
 )
+async def compile_topic_wiki(
+    topic: str,
+    min_items: int = 1,
+    max_items: int = 25,
+    write_file: bool = True,
+) -> str:
+    """按需把指定主題（標籤／分類）的多筆收藏編譯成含 [item_id] 溯源引用的主題維基 Markdown，並執行確定性矛盾 Lint（零付費 API 成本）。"""
+    from app.topic_wiki import compile_topic_wiki as _compile_topic_wiki
+
+    res = _compile_topic_wiki(topic, min_items=min_items, max_items=max_items, write_file=write_file)
+    if not res.get("success"):
+        return str(res.get("error") or "主題編譯未達門檻")
+    out_note = f"\n\n---\n已寫出衍生維基頁：`{res['output_path']}`" if res.get("output_path") else ""
+    return f"{res['markdown']}{out_note}"
+
+
+async def lint_topic_knowledge(
+    topic: Optional[str] = None,
+    min_items: int = 3,
+) -> str:
+    """不指定 topic 時列出達編譯門檻（預設 >= 3 筆）的主題清單；指定 topic 時執行確定性矛盾、反例與時效 Lint。"""
+    from app.topic_wiki import fetch_topic_items, lint_topic_items, list_compile_topics
+
+    if not topic or not topic.strip():
+        topics = list_compile_topics(min_items=min_items, limit=25)
+        return json.dumps({"min_items": min_items, "topics": topics}, ensure_ascii=False, indent=2)
+    items = fetch_topic_items(topic.strip(), max_items=30)
+    lint = lint_topic_items(topic.strip(), items)
+    return json.dumps(lint, ensure_ascii=False, indent=2)
+
+
 LABS_TOOL_NAMES = (
     "list_proposals",
     "decide_proposal",
     "scan_watch_target",
+    "compile_topic_wiki",
+    "lint_topic_knowledge",
 )
 LEGACY_TOOL_NAMES = (
     "search_brain",
@@ -953,6 +986,8 @@ ALL_TOOL_FUNCTIONS = {
     "list_proposals": list_proposals,
     "decide_proposal": decide_proposal,
     "scan_watch_target": scan_watch_target,
+    "compile_topic_wiki": compile_topic_wiki,
+    "lint_topic_knowledge": lint_topic_knowledge,
     "search_brain": search_brain,
     "get_item_architecture": get_item_architecture,
     "get_item_raw": get_item_raw,

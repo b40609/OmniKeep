@@ -1269,24 +1269,58 @@ export function runBackupNow(): Promise<{ success: boolean }> {
 
 /* ---------------- Behavior events & swipe deck (P1) ---------------- */
 
+export type DeckMode = 'daily' | 'inbox' | 'approvals' | 'radar'
+
 export interface DeckCard extends Item {
   deck_score?: number
   reasons?: string[]
   is_exploration?: boolean
   is_resurfaced?: boolean
   resurfaced_reason?: string
-  deck_type?: 'unread' | 'resurface'
+  deck_type?: 'unread' | 'resurface' | 'inbox' | 'proposal'
+  proposal_id?: string
+  proposal_type?: string
+  impact?: number
+  confidence?: number
+  effort?: number
 }
 
-/** Daily review deck: curated unread items plus resurfaced ones (not the radar swipe deck). */
-export function getDailyDeck(limit = 10): Promise<{ count: number; items: DeckCard[] }> {
-  return request(`/api/behavior/deck?mode=daily&limit=${limit}`)
+/** Multi-mode swipe deck: daily review (default), manual inbox triage, pending proposal approvals, or radar. */
+export function getDailyDeck(limit = 10, mode: DeckMode = 'daily'): Promise<{ mode?: DeckMode; count: number; items: DeckCard[] }> {
+  return request(`/api/behavior/deck?mode=${encodeURIComponent(mode)}&limit=${limit}`)
 }
 
-export function submitSwipeAction(itemId: string, action: 'swipe_up' | 'swipe_down' | 'swipe_star' | 'snooze'): Promise<{ success: boolean }> {
+export function submitSwipeAction(
+  itemId: string,
+  action: 'swipe_up' | 'swipe_down' | 'swipe_star' | 'snooze'
+): Promise<{ success: boolean; id?: number; duplicate?: boolean }> {
   return request('/api/behavior/event', {
     method: 'POST',
     body: JSON.stringify({ event_type: action, item_id: itemId, source: 'pwa' })
+  })
+}
+
+export type InboxTriageAction = 'lens_method' | 'lens_tool' | 'lens_ui' | 'lens_must' | 'archive' | 'snooze'
+
+export function submitInboxTriage(
+  itemId: string,
+  action: InboxTriageAction
+): Promise<{ success: boolean; action: string; event_id?: number; intent?: string; prev_state?: Record<string, unknown> }> {
+  return request('/api/behavior/inbox-triage', {
+    method: 'POST',
+    body: JSON.stringify({ item_id: itemId, action, source: 'pwa' })
+  })
+}
+
+export function undoDeckAction(payload: {
+  event_id?: number
+  proposal_id?: string
+  item_id?: string
+  prev_state?: Record<string, unknown>
+}): Promise<{ success: boolean; undone: boolean }> {
+  return request('/api/behavior/undo', {
+    method: 'POST',
+    body: JSON.stringify(payload)
   })
 }
 
