@@ -21,6 +21,8 @@ from app.bot.telegram_pairing import bind_telegram_user, redeem_pairing_code
 from app.config import settings
 from app.database import (
     get_ingest_task,
+    find_item_id_by_telegram_message,
+    append_telegram_reply_note,
     get_db_connection,
     update_task_status,
     get_items,
@@ -41,7 +43,52 @@ from app.database import (
     get_sub_entities_for_parent
 )
 
+from app.intent_lens import (
+    INTENT_LENS_OPTIONS,
+    LENS_SHORT_LABEL as _LENS_SHORT_LABEL,
+    VALID_LENS_KEYS as _VALID_LENS_KEYS,
+    parse_intent_lenses,
+    toggle_intent_lens,
+)
+
 logger = logging.getLogger("omnikeep.telegram_bot")
+
+_CARD_CALLBACK_ITEM_RE = re.compile(r"^(?:star|archive|detail|collapse|lens:[a-z]+):([A-Za-z0-9_-]+)$")
+
+
+def _extract_item_id_from_reply_message(chat_id: Any, reply_msg: Dict[str, Any]) -> Optional[str]:
+    """先看被回覆訊息的 inline_keyboard callback_data（避免批次多連結收據指錯收藏），再退回 ingest_tasks(chat_id, message_id)。"""
+    if not isinstance(reply_msg, dict):
+        return None
+    markup = reply_msg.get("reply_markup") or {}
+    for row in markup.get("inline_keyboard") or []:
+        if not isinstance(row, list):
+            continue
+        for btn in row:
+            if not isinstance(btn, dict):
+                continue
+            cb = str(btn.get("callback_data") or "")
+            m = _CARD_CALLBACK_ITEM_RE.match(cb)
+            if m:
+                return m.group(1)
+    reply_msg_id = reply_msg.get("message_id")
+    if reply_msg_id is not None:
+        by_db = find_item_id_by_telegram_message(chat_id, int(reply_msg_id))
+        if by_db:
+            return by_db
+    return None
+
+
+def _reply_markup_is_detail_mode(message: Dict[str, Any]) -> bool:
+    """以鍵盤是否含 `collapse:` 按鈕確定性判定詳情模式，避免內文剛好出現關鍵字而誤判。"""
+    markup = (message or {}).get("reply_markup") or {}
+    for row in markup.get("inline_keyboard") or []:
+        if not isinstance(row, list):
+            continue
+        for btn in row:
+            if isinstance(btn, dict) and str(btn.get("callback_data") or "").startswith("collapse:"):
+                return True
+    return False
 
 _bot_instance: Optional["TelegramBot"] = None
 
@@ -620,13 +667,20 @@ class TelegramBot:
         author = html.escape((item.get("author") or "").strip())
         summary = html.escape((item.get("summary_l1") or "").strip())
 
-        # Extract user note from content_raw if present
-        user_note = ""
-        content_raw = item.get("content_raw", "")
-        if "## 使用者隨手筆記" in content_raw:
-            m_note = re.search(r'## 使用者隨手筆記(?:/備忘)?\s*\n+(.*?)\n\n', content_raw, re.DOTALL)
-            if m_note:
-                user_note = m_note.group(1).strip()
+        # Extract user note: prefer items.user_note, fallback to content_raw section
+        user_note = (item.get("user_note") or "").strip()
+        if not user_note:
+            content_raw = item.get("content_raw", "")
+            if "## 使用者隨手筆記" in content_raw:
+                m_note = re.search(r'## 使用者隨手筆記(?:/備忘)?\s*\n+(.*?)\n\n', content_raw, re.DOTALL)
+                if m_note:
+                    user_note = m_note.group(1).strip()
+
+        active_lenses = parse_intent_lenses(item.get("intent") or "")
+        lens_section = ""
+        if active_lenses:
+            lens_text = " · ".join(_LENS_SHORT_LABEL[k] for k in active_lenses)
+            lens_section = f"\n\n🎯 <b>關注角度</b>：<code>{html.escape(lens_text)}</code>"
 
         # Metadata line: [CATEGORY] · Author · SOURCE
         meta_parts = [f"<code>{category}</code>"]
@@ -650,7 +704,8 @@ class TelegramBot:
 
         note_section = ""
         if user_note:
-            note_section = f"\n\n💡 <b>個人備忘</b>：<i>{html.escape(user_note)}</i>"
+            note_preview = user_note if len(user_note) <= 500 else (user_note[:500] + "…")
+            note_section = f"\n\n💡 <b>個人備忘</b>：<i>{html.escape(note_preview)}</i>"
 
         # Mentioned open-source tools & sub-entities
         tools_section = ""
@@ -671,6 +726,7 @@ class TelegramBot:
             f"<b>{title}</b>\n"
             f"{meta_line}\n\n"
             f"<blockquote>{summary}</blockquote>"
+            f"{lens_section}"
             f"{note_section}"
             f"{tools_section}"
             f"{tags_section}"
@@ -737,6 +793,19 @@ class TelegramBot:
                         rows.append(tool_btns[i:i + 2])
             except Exception:
                 pass
+
+        if item_id:
+            active_lenses = set(parse_intent_lenses(item.get("intent") or ""))
+            row_lenses = []
+            for key, full_lbl, short_lbl in INTENT_LENS_OPTIONS:
+                cb = f"lens:{key}:{item_id}"
+                if len(cb.encode("utf-8")) <= 64:
+                    row_lenses.append({
+                        "text": f"✓{short_lbl}" if key in active_lenses else full_lbl,
+                        "callback_data": cb,
+                    })
+            if row_lenses:
+                rows.append(row_lenses)
 
         row_actions = [star_btn, archive_btn]
         rows.append(row_actions)
@@ -974,6 +1043,68 @@ class TelegramBot:
                 clean_urls.append(u)
 
         user_msg_id = message.get("message_id")
+
+        # 0. Reply to an existing OmniKeep card without URL -> idempotently append to items.user_note in place
+        reply_to = message.get("reply_to_message")
+        if reply_to and not clean_urls and not text.startswith("/"):
+            target_item_id = _extract_item_id_from_reply_message(chat_id, reply_to)
+            if target_item_id:
+                dedupe_key = f"{chat_id}:{user_msg_id if user_msg_id is not None else update.get('update_id')}"
+                note_res = append_telegram_reply_note(
+                    target_item_id,
+                    text,
+                    dedupe_key=dedupe_key,
+                    max_len=2000,
+                )
+                if note_res.get("ok"):
+                    updated_item = note_res["item"]
+                    reply_card_msg_id = reply_to.get("message_id")
+                    if reply_card_msg_id:
+                        try:
+                            card = self.build_item_card_html(updated_item)
+                            kb = self.build_item_keyboard(updated_item, mode="summary")
+                            link_opts = None
+                            if updated_item.get("cover_image"):
+                                link_opts = {
+                                    "is_disabled": False,
+                                    "url": updated_item["cover_image"],
+                                    "prefer_large_media": True,
+                                    "show_above_text": True,
+                                }
+                            edit_res = await self.edit_message_text(
+                                chat_id, int(reply_card_msg_id), card, reply_markup=kb, link_preview_options=link_opts
+                            )
+                            if isinstance(edit_res, dict) and edit_res.get("ok") is False:
+                                logger.warning("In-place card refresh returned not-ok: %s", edit_res.get("description"))
+                        except Exception as exc:
+                            logger.warning("In-place card refresh after reply note failed: %s", exc)
+                    if user_msg_id:
+                        try:
+                            await self.set_message_reaction(chat_id, user_msg_id, "👍")
+                        except Exception:
+                            pass
+                    if not note_res.get("duplicate"):
+                        title_escaped = html.escape((updated_item.get("title_l1") or target_item_id)[:60])
+                        try:
+                            await self.send_message(
+                                chat_id,
+                                f"💡 已將備註附加至「<b>{title_escaped}</b>」，後續整理與巡檢將優先對焦此重點。",
+                                reply_to_message_id=user_msg_id,
+                            )
+                        except Exception as exc:
+                            logger.warning("Reply note confirmation send failed (note already persisted): %s", exc)
+                    return
+                if note_res.get("reason") == "too_long":
+                    try:
+                        await self.send_message(
+                            chat_id,
+                            f"⚠️ 此收藏的個人備忘已達 {note_res.get('max_len', 2000)} 字上限，未再追加；可至網頁版精簡後再補充。",
+                            reply_to_message_id=user_msg_id,
+                        )
+                    except Exception as exc:
+                        logger.warning("Reply note too_long notice failed: %s", exc)
+                    return
+
         mode = get_user_setting(chat_id)
 
         # 1. If URLs are present:
@@ -1218,6 +1349,48 @@ class TelegramBot:
             target_msg_id = int(item_id) if item_id.isdigit() else message_id
             await self.delete_message(chat_id, target_msg_id)
             await self.answer_callback_query(query_id, "已清除訊息")
+            return
+
+        if action == "lens":
+            lens_key, _, target_item_id = item_id.partition(":")
+            if lens_key not in _VALID_LENS_KEYS or not target_item_id:
+                await self.answer_callback_query(query_id, "無效的角度標記", show_alert=True)
+                return
+            item = get_item_by_id(target_item_id)
+            if not item:
+                await self.answer_callback_query(query_id, "找不到此項目", show_alert=True)
+                return
+            next_intent, enabled = toggle_intent_lens(item.get("intent") or "", lens_key)
+            update_item_field(target_item_id, {"intent": next_intent})
+            item["intent"] = next_intent
+            is_detail = _reply_markup_is_detail_mode(message)
+            kb = self.build_item_keyboard(item, mode="detail" if is_detail else "summary")
+            try:
+                if is_detail:
+                    res = await self.send_api("editMessageReplyMarkup", {
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "reply_markup": kb,
+                    })
+                else:
+                    card = self.build_item_card_html(item)
+                    link_opts = None
+                    if item.get("cover_image"):
+                        link_opts = {
+                            "is_disabled": False,
+                            "url": item["cover_image"],
+                            "prefer_large_media": True,
+                            "show_above_text": True,
+                        }
+                    res = await self.edit_message_text(
+                        chat_id, message_id, card, reply_markup=kb, link_preview_options=link_opts
+                    )
+                if isinstance(res, dict) and res.get("ok") is False:
+                    logger.warning("Lens callback UI refresh returned not-ok: %s", res.get("description"))
+            except Exception as exc:
+                logger.warning("Lens callback UI refresh failed (intent already saved): %s", exc)
+            lbl = _LENS_SHORT_LABEL[lens_key]
+            await self.answer_callback_query(query_id, f"已標記：{lbl}" if enabled else f"已取消：{lbl}")
             return
 
         item = get_item_by_id(item_id)
