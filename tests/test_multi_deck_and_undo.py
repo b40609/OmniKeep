@@ -6,7 +6,16 @@ import uuid
 from fastapi.testclient import TestClient
 
 from app.config import settings
-from app.database import get_item_by_id, get_proposal, init_db, save_item, save_proposal
+from app.database import (
+    get_db_connection,
+    get_item_by_id,
+    get_proposal,
+    init_db,
+    save_item,
+    save_proposal,
+    tune_topic_signal,
+    update_item_field,
+)
 
 
 def _mk(origin: str = "manual", *, intent: str = "read", title: str = "") -> str:
@@ -107,3 +116,67 @@ def test_approvals_deck_decide_and_undo():
         assert undo.status_code == 200 and undo.json()["undone"] is True
         assert get_proposal(pid)["status"] == "pending"
         assert any(x.get("proposal_id") == pid for x in client.get("/api/behavior/deck?mode=approvals&limit=20").json()["items"])
+
+
+def test_review_p1_undo_exact_weights_mute_snooze_idempotent_lens_and_validation():
+    """回應跨家審查 P1-1 / P1-2 / P1-3 與 P2 型別安全回歸測試。"""
+    init_db()
+    tag_new = f"NewTag_{uuid.uuid4().hex[:6]}"
+    tag_muted = f"MutedTag_{uuid.uuid4().hex[:6]}"
+    tune_topic_signal(tag_muted, "mute")
+
+    item_w = save_item({
+        "url": f"https://undo-weight.invalid/{uuid.uuid4().hex[:8]}",
+        "source_type": "web",
+        "category_name": "AI",
+        "title_l1": "權重還原與封鎖保護測試",
+        "summary_l1": "摘要",
+        "tech_tags": [tag_new, tag_muted],
+        "origin": "radar",
+        "is_read": 0,
+    })
+
+    from app.main import app
+
+    with TestClient(app, headers={"Authorization": f"Bearer {settings.API_KEY}"}) as client:
+        # P1-1: swipe_down 後撤銷，原本未建立的 tag 回到無列、已封鎖的 tag 仍維持 is_blocked=1 且 weight=-10.0
+        sw = client.post("/api/behavior/event", json={"event_type": "swipe_down", "item_id": item_w, "source": "pwa"})
+        assert sw.status_code == 200
+        ev_id = sw.json()["id"]
+
+        u = client.post("/api/behavior/undo", json={"event_id": ev_id})
+        assert u.status_code == 200 and u.json()["undone"] is True
+
+        conn = get_db_connection()
+        row_new = conn.execute("SELECT * FROM user_topic_weights WHERE topic_tag = ?", (tag_new,)).fetchone()
+        row_muted = conn.execute("SELECT * FROM user_topic_weights WHERE topic_tag = ?", (tag_muted,)).fetchone()
+        conn.close()
+        assert row_new is None, "原本不存在的標籤撤銷後應移除，不可殘留 0.5 權重列"
+        assert row_muted is not None and row_muted["is_blocked"] == 1 and row_muted["weight"] == -10.0
+
+        # P1-2: 先滑訓練標籤，再移回待讀按手動分流「稍後」，撤銷「稍後」絕不可刪掉舊訓練標籤
+        labeled_id = _mk("manual", intent="lens:must", title="已滑過訓練標籤的收藏")
+        label_res = client.post("/api/behavior/event", json={"event_type": "swipe_up", "item_id": labeled_id, "source": "pwa"}).json()
+        label_ev_id = label_res["id"]
+        update_item_field(labeled_id, {"is_read": 0})
+
+        snooze_res = client.post("/api/behavior/inbox-triage", json={"item_id": labeled_id, "action": "snooze"}).json()
+        assert snooze_res["event_id"] is not None and snooze_res["event_id"] != label_ev_id
+
+        undo_snooze = client.post("/api/behavior/undo", json={"event_id": snooze_res["event_id"]})
+        assert undo_snooze.status_code == 200
+        conn = get_db_connection()
+        still_there = conn.execute("SELECT id FROM behavior_events WHERE id = ?", (label_ev_id,)).fetchone()
+        conn.close()
+        assert still_there is not None, "撤銷稍後絕不可刪掉既有的訓練標籤事件"
+
+        # P1-3: 已有 lens:must 的收藏在手動分流再按「必深挖」必為冪等，不可反相取消
+        idem = client.post("/api/behavior/inbox-triage", json={"item_id": labeled_id, "action": "lens_must"}).json()
+        assert idem["enabled"] is True and "lens:must" in idem["intent"]
+        assert get_item_by_id(labeled_id)["is_starred"] == 1
+
+        # P2 型別安全：非法 is_read 或超長 intent 必回 422
+        bad1 = client.post("/api/behavior/undo", json={"item_id": labeled_id, "prev_state": {"is_read": "abc"}})
+        bad2 = client.post("/api/behavior/undo", json={"item_id": labeled_id, "prev_state": {"intent": "x" * 500}})
+        assert bad1.status_code == 422 and bad2.status_code == 422
+

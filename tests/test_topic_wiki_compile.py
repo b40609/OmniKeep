@@ -97,9 +97,36 @@ def test_topic_wiki_compile_contradictions_stale_and_path_safety():
     assert out_path.is_file()
     assert out_path.parent.name == "wiki"
 
-    # 路徑穿越字元必須被安全淨化在 wiki 目錄內
-    safe_res = compile_topic_wiki("../../etc/passwd", min_items=1, write_file=True)
-    assert safe_res["success"] is False  # 無符合項目且絕不寫出外部路徑
+    # 真實走到寫檔路徑驗證路徑穿越防禦（不是無項目假綠燈）
+    trav_tag = "../../etc/passwd"
+    _save_topic_item(topic_tag=trav_tag, title="路徑穿越防禦實測", summary="測試 slug 淨化")
+    safe_res = compile_topic_wiki(trav_tag, min_items=1, write_file=True)
+    assert safe_res["success"] is True
+    safe_out = Path(safe_res["output_path"]).resolve()
+    expected_wiki_dir = (Path(settings.DATABASE_PATH).resolve().parent / "wiki").resolve()
+    assert safe_out.is_file() and safe_out.is_relative_to(expected_wiki_dir)
+
+    # C++ 與 C# 不得因淨化成同一個 slug 而互覆
+    _save_topic_item(topic_tag="C++", title="C++ 指南", summary="系統語言")
+    _save_topic_item(topic_tag="C#", title="C# 指南", summary="託管語言")
+    res_cpp = compile_topic_wiki("C++", min_items=1, write_file=True)
+    res_cs = compile_topic_wiki("C#", min_items=1, write_file=True)
+    assert res_cpp["output_path"] != res_cs["output_path"]
+
+    # P1-5 回歸測試：純否定句（「不建議採用」「不穩定」「不推薦」）絕不可誤報矛盾；且全域上限嚴格 <= 12 組
+    neg_items = [
+        {"id": "n1", "title_l1": "工具甲實測", "summary_l1": "目前不建議採用且極不穩定", "url": "https://example.com/1"},
+        {"id": "n2", "title_l1": "工具甲追蹤", "summary_l1": "整體不推薦導入，踩雷風險高", "url": "https://example.com/2"},
+    ]
+    neg_lint = lint_topic_items("NegOnly", neg_items)
+    assert neg_lint["contradictions"] == [], f"純負面不應誤報矛盾: {neg_lint['contradictions']}"
+
+    many_items = []
+    for k in range(20):
+        many_items.append({"id": f"p{k}", "title_l1": f"Repo {k}", "summary_l1": "推薦採用非常穩定", "url": f"https://github.com/org/repo-{k}"})
+        many_items.append({"id": f"m{k}", "title_l1": f"Repo {k}", "summary_l1": "嚴重閃退棄用", "url": f"https://github.com/org/repo-{k}"})
+    cap_lint = lint_topic_items("CapCheck", many_items)
+    assert len(cap_lint["contradictions"]) == 12
 
 
 @pytest.mark.asyncio

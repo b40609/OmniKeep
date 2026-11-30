@@ -3064,9 +3064,14 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
         item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         if not item:
             raise ValueError("Unknown item")
-        prior = conn.execute("SELECT id, event_type FROM behavior_events WHERE item_id = ? AND event_type IN ('swipe_up','swipe_down','swipe_star') LIMIT 1", (item_id,)).fetchone()
-        if prior:
-            return {**dict(prior), "duplicate": True}
+        # 只有訓練標籤受「每項唯一決策」去重；snooze 是非標籤再排隊，絕不可誤回舊訓練標籤的 event_id
+        if event_type in SWIPE_LABEL_EVENTS:
+            prior = conn.execute(
+                "SELECT id, event_type FROM behavior_events WHERE item_id = ? AND event_type IN ('swipe_up','swipe_down','swipe_star') LIMIT 1",
+                (item_id,),
+            ).fetchone()
+            if prior:
+                return {**dict(prior), "duplicate": True}
         now = datetime.now(timezone.utc).isoformat()
         prev_state = {
             "is_read": int(item["is_read"] or 0),
@@ -3074,6 +3079,21 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
             "archived_at": item["archived_at"],
             "intent": item["intent"] or "read",
         }
+        topic_snapshots: Dict[str, Any] = {}
+        tags_clean: List[str] = []
+        if event_type in SWIPE_LABEL_EVENTS:
+            try:
+                raw_tags = json.loads(item["tech_tags"] or "[]")
+            except (ValueError, TypeError):
+                raw_tags = []
+            tags_clean = list(dict.fromkeys(str(tag).strip() for tag in (raw_tags if isinstance(raw_tags, list) else []) if str(tag).strip()))
+            for tag in tags_clean:
+                wrow = conn.execute(
+                    "SELECT weight, boost_count, dampen_count, is_blocked, last_interacted_at FROM user_topic_weights WHERE topic_tag = ?",
+                    (tag,),
+                ).fetchone()
+                topic_snapshots[tag] = dict(wrow) if wrow else None
+        prev_state["topic_weights"] = topic_snapshots
         stored_meta = dict(meta or {})
         stored_meta["_undo"] = prev_state
         cursor = conn.execute(
@@ -3081,19 +3101,18 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
             (event_type, item_id, source, json.dumps(stored_meta, ensure_ascii=False), now),
         )
         if event_type in SWIPE_LABEL_EVENTS:
-            try:
-                tags = json.loads(item["tech_tags"] or "[]")
-            except (ValueError, TypeError):
-                tags = []
-            for tag in dict.fromkeys(str(tag).strip() for tag in (tags if isinstance(tags, list) else []) if str(tag).strip()):
-                _tune_topic_signal(conn, str(tag), "dampen" if event_type == "swipe_down" else "boost")
+            for tag in tags_clean:
+                _tune_topic_signal(conn, tag, "dampen" if event_type == "swipe_down" else "boost")
             # 想看 on a radar card keeps it unread: it moves from the radar to the main inbox (curated_sql).
-            conn.execute("UPDATE items SET is_read = CASE WHEN ? = 'swipe_up' AND origin = 'radar' THEN 0 ELSE 1 END, is_starred = CASE WHEN ? = 'swipe_star' THEN 1 WHEN ? = 'swipe_down' THEN 0 ELSE is_starred END, updated_at = ? WHERE id = ?", (event_type, event_type, event_type, now, item_id))
+            conn.execute(
+                "UPDATE items SET is_read = CASE WHEN ? = 'swipe_up' AND origin = 'radar' THEN 0 ELSE 1 END, is_starred = CASE WHEN ? = 'swipe_star' THEN 1 WHEN ? = 'swipe_down' THEN 0 ELSE is_starred END, updated_at = ? WHERE id = ?",
+                (event_type, event_type, event_type, now, item_id),
+            )
         return {"id": cursor.lastrowid, "event_type": event_type, "duplicate": False, "prev_state": prev_state}
 
 
 def undo_swipe_event(event_id: int) -> Optional[Dict[str, Any]]:
-    """單步撤銷滑卡行為：移除該筆 behavior_events、還原 items 先前狀態，並反向回復標籤權重。"""
+    """單步撤銷滑卡行為：移除該筆 behavior_events、原值還原 items 與 user_topic_weights 整列（絕不破壞封鎖與不對稱權重）。"""
     with closing(get_db_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         ev = conn.execute("SELECT * FROM behavior_events WHERE id = ?", (int(event_id),)).fetchone()
@@ -3111,28 +3130,106 @@ def undo_swipe_event(event_id: int) -> Optional[Dict[str, Any]]:
         item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         conn.execute("DELETE FROM behavior_events WHERE id = ?", (int(event_id),))
         now = datetime.now(timezone.utc).isoformat()
-        if item:
-            if ev_type in SWIPE_LABEL_EVENTS:
-                try:
-                    tags = json.loads(item["tech_tags"] or "[]")
-                except (ValueError, TypeError):
-                    tags = []
-                reverse_act = "boost" if ev_type == "swipe_down" else "dampen"
-                for tag in dict.fromkeys(str(t).strip() for t in (tags if isinstance(tags, list) else []) if str(t).strip()):
-                    _tune_topic_signal(conn, str(tag), reverse_act)
-            if isinstance(prev, dict):
-                conn.execute(
-                    "UPDATE items SET is_read = ?, is_starred = ?, archived_at = ?, intent = ?, updated_at = ? WHERE id = ?",
-                    (
-                        int(prev.get("is_read", 0)),
-                        int(prev.get("is_starred", 0)),
-                        prev.get("archived_at"),
-                        str(prev.get("intent") or "read"),
-                        now,
-                        item_id,
-                    ),
-                )
+        if item and isinstance(prev, dict):
+            tw_snap = prev.get("topic_weights")
+            if isinstance(tw_snap, dict):
+                for tag, orig in tw_snap.items():
+                    if orig is None:
+                        conn.execute("DELETE FROM user_topic_weights WHERE topic_tag = ?", (tag,))
+                    elif isinstance(orig, dict):
+                        conn.execute(
+                            """
+                            INSERT INTO user_topic_weights (
+                                topic_tag, weight, boost_count, dampen_count, is_blocked, last_interacted_at
+                            ) VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(topic_tag) DO UPDATE SET
+                                weight = excluded.weight,
+                                boost_count = excluded.boost_count,
+                                dampen_count = excluded.dampen_count,
+                                is_blocked = excluded.is_blocked,
+                                last_interacted_at = excluded.last_interacted_at
+                            """,
+                            (
+                                tag,
+                                float(orig.get("weight", 1.0)),
+                                int(orig.get("boost_count", 0)),
+                                int(orig.get("dampen_count", 0)),
+                                int(orig.get("is_blocked", 0)),
+                                orig.get("last_interacted_at") or now,
+                            ),
+                        )
+            conn.execute(
+                "UPDATE items SET is_read = ?, is_starred = ?, archived_at = ?, intent = ?, updated_at = ? WHERE id = ?",
+                (
+                    int(prev.get("is_read", 0)),
+                    int(prev.get("is_starred", 0)),
+                    prev.get("archived_at"),
+                    str(prev.get("intent") or "read"),
+                    now,
+                    item_id,
+                ),
+            )
         return {"undone": True, "event_id": int(event_id), "event_type": ev_type, "item_id": item_id}
+
+
+def append_telegram_reply_note(
+    item_id: str,
+    note_text: str,
+    *,
+    dedupe_key: str,
+    max_len: int = 2000,
+) -> Dict[str, Any]:
+    """以單一 SQLite 事務冪等追加 Telegram 回覆備註（防輪詢重送重複附加、防多段覆蓋、防超限靜默丟字）。"""
+    clean_text = str(note_text or "").strip()
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        item = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not item:
+            return {"ok": False, "reason": "not_found"}
+
+        # 依 dedupe_key（chat_id:msg_id 或 update_id）去重，重送時直接冪等回傳
+        existing_ev = conn.execute(
+            """
+            SELECT 1 FROM behavior_events
+            WHERE event_type = 'telegram_reply_note'
+              AND item_id = ?
+              AND json_extract(meta, '$.dedupe_key') = ?
+            LIMIT 1
+            """,
+            (item_id, dedupe_key),
+        ).fetchone()
+        if existing_ev:
+            return {"ok": True, "duplicate": True, "item": dict(item)}
+
+        raw = str(item["content_raw"] or "")
+        prev_note = str(item["user_note"] or "").strip()
+        if not prev_note and "## 使用者隨手筆記" in raw:
+            m_old = re.search(r"## 使用者隨手筆記(?:/備忘)?\s*\n+(.*?)(?=\n## |\Z)", raw, re.DOTALL)
+            if m_old:
+                prev_note = m_old.group(1).strip()
+
+        candidate = f"{prev_note}\n{clean_text}" if prev_note else clean_text
+        if len(candidate) > max_len:
+            return {"ok": False, "reason": "too_long", "max_len": max_len, "current_len": len(prev_note)}
+
+        header_block = f"## 使用者隨手筆記\n\n{candidate}\n\n"
+        pattern = re.compile(r"## 使用者隨手筆記(?:/備忘)?\s*\n+.*?(?=\n## |\Z)", re.DOTALL)
+        if pattern.search(raw):
+            merged_raw = pattern.sub(lambda _m: header_block.rstrip("\n"), raw, count=1)
+        else:
+            merged_raw = header_block + raw
+
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE items SET user_note = ?, content_raw = ?, updated_at = ? WHERE id = ?",
+            (candidate, merged_raw, now, item_id),
+        )
+        conn.execute(
+            "INSERT INTO behavior_events (event_type, item_id, source, meta, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("telegram_reply_note", item_id, "telegram", json.dumps({"dedupe_key": dedupe_key}, ensure_ascii=False), now),
+        )
+        updated = dict(conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone())
+        return {"ok": True, "duplicate": False, "item": updated}
 
 def log_behavior_event(event_type: str, item_id: Optional[str] = None,
                        proposal_id: Optional[str] = None, source: str = "api",

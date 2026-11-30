@@ -55,6 +55,7 @@ interface UndoEntry {
 
 const lastUndo = ref<UndoEntry | null>(null)
 let undoTimer: ReturnType<typeof setTimeout> | null = null
+let fetchSeq = 0
 
 function clearUndoTimer() {
   if (undoTimer) {
@@ -71,13 +72,13 @@ function scheduleUndo(entry: UndoEntry) {
   }, 4500)
 }
 
-// ── Touch Gesture State (iOS / iPhone Experience) ───────────
+// ── Touch Gesture State (Horizontal-only swipe; vertical stays native scroll) ──
 let touchStartX = 0
 let touchStartY = 0
 const touchDeltaX = ref(0)
 const touchDeltaY = ref(0)
 const isSwiping = ref(false)
-const flyOutDirection = ref<'left' | 'right' | 'up' | 'down' | null>(null)
+const flyOutDirection = ref<'left' | 'right' | null>(null)
 
 const activeModeMeta = computed(
   () => MODE_OPTIONS.find((m) => m.id === activeMode.value) || MODE_OPTIONS[0]
@@ -100,22 +101,19 @@ const swipeIntent = computed(() => {
   const dy = touchDeltaY.value
   const absX = Math.abs(dx)
   const absY = Math.abs(dy)
-  if (absX < 30 && absY < 30) return null
-
-  if (absX > absY) {
-    return dx > 0 ? 'right' : 'left'
-  }
-  return dy < 0 ? 'up' : 'down'
+  // 只承認明確水平手勢，垂直移動永遠保留給原生捲動，防止捲動卡片誤觸核准
+  if (absX < 30 || absX <= absY * 1.5) return null
+  return dx > 0 ? 'right' : 'left'
 })
 
 const swipeLabels = computed(() => {
   if (activeMode.value === 'inbox') {
-    return { right: '必深挖（右滑）', left: '封存（左滑）', up: '看方法（上滑）', down: '稍後（下滑）' }
+    return { right: '必深挖（右滑）', left: '封存（左滑）' }
   }
   if (activeMode.value === 'approvals') {
-    return { right: '核准提案（右滑）', left: '忽略提案（左滑）', up: '核准提案（上滑）', down: '稍後（下滑）' }
+    return { right: '核准提案（右滑）', left: '忽略提案（左滑）' }
   }
-  return { right: '加星（右滑）', left: '略過（左滑）', up: '保留（上滑）', down: '稍後再看（下滑）' }
+  return { right: '加星（右滑）', left: '略過（左滑）' }
 })
 
 const cardTransformStyle = computed(() => {
@@ -133,24 +131,10 @@ const cardTransformStyle = computed(() => {
       opacity: 0,
     }
   }
-  if (flyOutDirection.value === 'up') {
-    return {
-      transform: 'translate3d(0, -90dvh, 0)',
-      transition: 'transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.25s',
-      opacity: 0,
-    }
-  }
-  if (flyOutDirection.value === 'down') {
-    return {
-      transform: 'translate3d(0, 90dvh, 0)',
-      transition: 'transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1), opacity 0.25s',
-      opacity: 0,
-    }
-  }
-  if (isSwiping.value) {
+  if (isSwiping.value && Math.abs(touchDeltaX.value) >= 12 && Math.abs(touchDeltaX.value) > Math.abs(touchDeltaY.value) * 1.5) {
     const rot = Math.min(20, Math.max(-20, touchDeltaX.value * 0.08))
     return {
-      transform: `translate3d(${touchDeltaX.value}px, ${touchDeltaY.value * 0.7}px, 0) rotate(${rot}deg)`,
+      transform: `translate3d(${touchDeltaX.value}px, 0, 0) rotate(${rot}deg)`,
       transition: 'none',
       userSelect: 'none' as const,
     }
@@ -169,8 +153,14 @@ function triggerHaptic() {
   }
 }
 
+function resetTouchState() {
+  isSwiping.value = false
+  touchDeltaX.value = 0
+  touchDeltaY.value = 0
+}
+
 function onTouchStart(e: TouchEvent) {
-  if (actionInProgress.value || completed.value || !currentCard.value) return
+  if (loading.value || actionInProgress.value || completed.value || !currentCard.value) return
   const t = e.touches[0]
   touchStartX = t.clientX
   touchStartY = t.clientY
@@ -180,7 +170,7 @@ function onTouchStart(e: TouchEvent) {
 }
 
 function onTouchMove(e: TouchEvent) {
-  if (!isSwiping.value || actionInProgress.value) return
+  if (!isSwiping.value || loading.value || actionInProgress.value) return
   const t = e.touches[0]
   const dx = t.clientX - touchStartX
   const dy = t.clientY - touchStartY
@@ -194,22 +184,21 @@ function onTouchMove(e: TouchEvent) {
 }
 
 async function onTouchEnd() {
-  if (!isSwiping.value || actionInProgress.value) return
-  isSwiping.value = false
+  if (!isSwiping.value || loading.value || actionInProgress.value) {
+    resetTouchState()
+    return
+  }
   const dx = touchDeltaX.value
   const dy = touchDeltaY.value
   const absX = Math.abs(dx)
   const absY = Math.abs(dy)
   const THRESHOLD = 65
+  isSwiping.value = false
 
-  if (absX > absY && absX > THRESHOLD) {
+  // 只由明確水平手勢觸發滑卡決策；垂直滑動永遠保留給卡片內容捲動，絕不誤核准
+  if (absX > THRESHOLD && absX > absY * 1.5) {
     triggerHaptic()
     const dir = dx > 0 ? 'right' : 'left'
-    flyOutDirection.value = dir
-    await finishDirectionGesture(dir)
-  } else if (absY >= absX && absY > THRESHOLD) {
-    triggerHaptic()
-    const dir = dy < 0 ? 'up' : 'down'
     flyOutDirection.value = dir
     await finishDirectionGesture(dir)
   } else {
@@ -218,53 +207,49 @@ async function onTouchEnd() {
   }
 }
 
-async function finishDirectionGesture(dir: 'left' | 'right' | 'up' | 'down') {
+async function finishDirectionGesture(dir: 'left' | 'right') {
+  const startedSeq = fetchSeq
   await new Promise((r) => setTimeout(r, 180))
   flyOutDirection.value = null
   touchDeltaX.value = 0
   touchDeltaY.value = 0
+  if (startedSeq !== fetchSeq) return
 
   if (activeMode.value === 'inbox') {
-    const map: Record<typeof dir, InboxTriageAction> = {
-      right: 'lens_must',
-      up: 'lens_method',
-      left: 'archive',
-      down: 'snooze',
-    }
-    await handleInboxTriage(map[dir])
+    await handleInboxTriage(dir === 'right' ? 'lens_must' : 'archive')
     return
   }
   if (activeMode.value === 'approvals') {
-    if (dir === 'right' || dir === 'up') await handleProposalDecision('approved')
-    else if (dir === 'left') await handleProposalDecision('dismissed')
-    else await handleProposalDecision('snooze')
+    await handleProposalDecision(dir === 'right' ? 'approved' : 'dismissed')
     return
   }
-  const map: Record<typeof dir, 'swipe_up' | 'swipe_down' | 'swipe_star' | 'snooze'> = {
-    right: 'swipe_star',
-    left: 'swipe_down',
-    up: 'swipe_up',
-    down: 'snooze',
-  }
-  await handleSwipeAction(map[dir])
+  await handleSwipeAction(dir === 'right' ? 'swipe_star' : 'swipe_down')
 }
 
 async function fetchDeck(mode: DeckMode = activeMode.value) {
+  if (actionInProgress.value) return
+  const seq = ++fetchSeq
   activeMode.value = mode
   loading.value = true
   completed.value = false
+  deckCards.value = []
   currentIndex.value = 0
   summaryStats.value = { kept: 0, starred: 0, skipped: 0, snoozed: 0 }
   lastUndo.value = null
   clearUndoTimer()
+  resetTouchState()
   try {
     const res = await getDailyDeck(12, mode)
+    if (seq !== fetchSeq) return
     deckCards.value = res.items || []
   } catch (err) {
+    if (seq !== fetchSeq) return
     console.error('Failed to load review deck', err)
     deckCards.value = []
   } finally {
-    loading.value = false
+    if (seq === fetchSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -290,14 +275,16 @@ watch(
 )
 
 async function handleSwipeAction(action: 'swipe_up' | 'swipe_down' | 'swipe_star' | 'snooze') {
-  if (!currentCard.value || actionInProgress.value) return
+  if (!currentCard.value || loading.value || actionInProgress.value) return
   actionInProgress.value = true
+  const seq = fetchSeq
   const item = currentCard.value
   const itemId = String(item.id)
   const prevIdx = currentIndex.value
 
   try {
     const res = await submitSwipeAction(itemId, action)
+    if (seq !== fetchSeq) return
     const statMap = {
       swipe_up: { key: 'kept' as const, label: '已保留' },
       swipe_star: { key: 'starred' as const, label: '已加星' },
@@ -323,14 +310,16 @@ async function handleSwipeAction(action: 'swipe_up' | 'swipe_down' | 'swipe_star
 }
 
 async function handleInboxTriage(action: InboxTriageAction) {
-  if (!currentCard.value || actionInProgress.value) return
+  if (!currentCard.value || loading.value || actionInProgress.value) return
   actionInProgress.value = true
+  const seq = fetchSeq
   const item = currentCard.value
   const itemId = String(item.id)
   const prevIdx = currentIndex.value
 
   try {
     const res = await submitInboxTriage(itemId, action)
+    if (seq !== fetchSeq) return
     const labels: Record<InboxTriageAction, { key: 'kept' | 'starred' | 'skipped' | 'snoozed'; text: string }> = {
       lens_method: { key: 'kept', text: '已標記：看方法' },
       lens_tool: { key: 'kept', text: '已標記：評工具' },
@@ -365,7 +354,7 @@ async function handleInboxTriage(action: InboxTriageAction) {
 }
 
 async function handleProposalDecision(decision: 'approved' | 'dismissed' | 'snooze') {
-  if (!currentCard.value || actionInProgress.value) return
+  if (!currentCard.value || loading.value || actionInProgress.value) return
   const propId = currentCard.value.proposal_id
   const prevIdx = currentIndex.value
   if (decision === 'snooze') {
@@ -375,8 +364,10 @@ async function handleProposalDecision(decision: 'approved' | 'dismissed' | 'snoo
   }
   if (!propId) return
   actionInProgress.value = true
+  const seq = fetchSeq
   try {
     await decideProposal(propId, { status: decision })
+    if (seq !== fetchSeq) return
     const key = decision === 'approved' ? 'starred' : 'skipped'
     summaryStats.value[key]++
     scheduleUndo({
@@ -395,17 +386,24 @@ async function handleProposalDecision(decision: 'approved' | 'dismissed' | 'snoo
 
 async function handleUndo() {
   const entry = lastUndo.value
-  if (!entry || actionInProgress.value) return
+  if (!entry || loading.value || actionInProgress.value) return
   actionInProgress.value = true
+  const seq = fetchSeq
   clearUndoTimer()
   try {
     await undoDeckAction(entry.payload)
+    if (seq !== fetchSeq) return
     summaryStats.value[entry.statKey] = Math.max(0, summaryStats.value[entry.statKey] - 1)
     completed.value = false
     currentIndex.value = Math.max(0, Math.min(entry.index, deckCards.value.length - 1))
     lastUndo.value = null
+    void itemsStore.refreshAll()
   } catch (err) {
     console.error('Failed to undo deck action', err)
+    // 失敗時自動重新倒數隱藏撤銷條，不永久滯留
+    if (seq === fetchSeq && lastUndo.value === entry) {
+      scheduleUndo(entry)
+    }
   } finally {
     actionInProgress.value = false
   }
@@ -417,10 +415,24 @@ function openReader(card: DeckCard) {
   ui.showDailyDeckModal = false
 }
 
+function handleTabKeydown(e: KeyboardEvent) {
+  if (loading.value || actionInProgress.value) return
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+  e.preventDefault()
+  e.stopPropagation()
+  const idx = MODE_OPTIONS.findIndex((m) => m.id === activeMode.value)
+  const delta = e.key === 'ArrowRight' ? 1 : -1
+  const next = MODE_OPTIONS[(idx + delta + MODE_OPTIONS.length) % MODE_OPTIONS.length]
+  void fetchDeck(next.id)
+}
+
 function handleKeydown(e: KeyboardEvent) {
-  if (!ui.showDailyDeckModal) return
-  const tag = (e.target as HTMLElement)?.tagName
+  if (!ui.showDailyDeckModal || loading.value || actionInProgress.value) return
+  const el = e.target as HTMLElement | null
+  const tag = el?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
+  // 焦點停在模式切換分頁列時，左右鍵只做模式切換，絕不誤觸提案核准或滑卡
+  if (el?.closest('[role="tablist"]') && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) return
 
   if ((e.key === 'z' || e.key === 'Z') && lastUndo.value) {
     e.preventDefault()
@@ -504,6 +516,7 @@ onUnmounted(() => {
           class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-1.5"
           role="tablist"
           aria-label="滑卡模式切換"
+          @keydown="handleTabKeydown"
         >
           <button
             v-for="m in MODE_OPTIONS"
@@ -512,7 +525,8 @@ onUnmounted(() => {
             role="tab"
             :aria-selected="activeMode === m.id"
             :data-deck-mode="m.id"
-            class="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs sm:text-sm font-medium transition cursor-pointer"
+            :disabled="loading || actionInProgress"
+            class="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs sm:text-sm font-medium transition cursor-pointer disabled:opacity-50"
             :class="
               activeMode === m.id
                 ? 'border-primary bg-primary/10 text-primary'
@@ -599,7 +613,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Active Card View with Touch Swipe Handlers -->
+      <!-- Active Card View with Horizontal-only Touch Swipe Handlers -->
       <div
         v-else-if="currentCard"
         class="mobile-scroll relative flex flex-1 flex-col overflow-y-auto p-4 sm:p-6 touch-pan-y"
@@ -607,8 +621,9 @@ onUnmounted(() => {
         @touchstart.passive="onTouchStart"
         @touchmove="onTouchMove"
         @touchend="onTouchEnd"
+        @touchcancel="resetTouchState"
       >
-        <!-- Floating Swipe Intent Indicator -->
+        <!-- Floating Swipe Intent Indicator (horizontal swipe only) -->
         <div
           v-if="swipeIntent"
           class="pointer-events-none absolute inset-x-6 top-8 z-20 flex justify-center transition-all duration-150"
@@ -626,20 +641,6 @@ onUnmounted(() => {
           >
             <ThumbsDown class="size-5" />
             <span class="text-sm">{{ swipeLabels.left }}</span>
-          </div>
-          <div
-            v-else-if="swipeIntent === 'up'"
-            class="flex items-center gap-1.5 rounded-2xl border-2 border-green-500 bg-green-500/25 px-4 py-2 font-bold text-green-500 backdrop-blur-md shadow-lg"
-          >
-            <ThumbsUp class="size-5" />
-            <span class="text-sm">{{ swipeLabels.up }}</span>
-          </div>
-          <div
-            v-else-if="swipeIntent === 'down'"
-            class="flex items-center gap-1.5 rounded-2xl border-2 border-muted-foreground bg-muted/90 px-4 py-2 font-bold text-foreground backdrop-blur-md shadow-lg"
-          >
-            <Clock class="size-5" />
-            <span class="text-sm">{{ swipeLabels.down }}</span>
           </div>
         </div>
 
@@ -721,7 +722,9 @@ onUnmounted(() => {
           v-if="currentCard.user_note"
           class="mt-2.5 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-foreground"
         >
-          <span class="font-semibold text-primary">個人備忘：</span>{{ currentCard.user_note }}
+          <p class="line-clamp-4">
+            <span class="font-semibold text-primary">個人備忘：</span>{{ currentCard.user_note }}
+          </p>
         </div>
 
         <!-- Reasons -->

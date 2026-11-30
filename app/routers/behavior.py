@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query, HTTPException
-from pydantic import BaseModel
-from typing import Optional, Dict, Any
+from pydantic import BaseModel, Field, StrictInt
+from typing import Optional, Dict, Any, Literal
 
 from app.database import (
     log_behavior_event,
@@ -16,7 +16,7 @@ from app.database import (
     reopen_proposal,
     SWIPE_LABEL_EVENTS,
 )
-from app.bot.telegram_bot import toggle_intent_lens
+from app.intent_lens import add_intent_lens
 
 router = APIRouter(prefix="/api/behavior", tags=["Behavior & Deck"])
 
@@ -43,11 +43,18 @@ class InboxTriageRequest(BaseModel):
     source: str = "pwa"
 
 
+class PrevItemState(BaseModel):
+    model_config = {"extra": "ignore"}
+    intent: Optional[str] = Field(default=None, max_length=120)
+    is_read: Optional[Literal[0, 1]] = None
+    is_starred: Optional[Literal[0, 1]] = None
+
+
 class UndoRequest(BaseModel):
-    event_id: Optional[int] = None
-    proposal_id: Optional[str] = None
-    item_id: Optional[str] = None
-    prev_state: Optional[Dict[str, Any]] = None
+    event_id: Optional[StrictInt] = None
+    proposal_id: Optional[str] = Field(default=None, max_length=64)
+    item_id: Optional[str] = Field(default=None, max_length=64)
+    prev_state: Optional[PrevItemState] = None
 
 
 @router.post("/event")
@@ -72,7 +79,7 @@ async def record_event(req: BehaviorEvent):
 
 @router.post("/inbox-triage")
 async def inbox_triage(req: InboxTriageRequest):
-    """手動收錄滑卡 1-tap 意圖分流（標記關注角度、封存或稍後），回傳 prev_state 支援單步 Undo。"""
+    """手動收錄滑卡 1-tap 意圖分流（冪等設定關注角度、封存或稍後），回傳 prev_state 支援單步 Undo。"""
     item = get_item_by_id(req.item_id)
     if not item:
         raise HTTPException(404, "Unknown item")
@@ -84,7 +91,8 @@ async def inbox_triage(req: InboxTriageRequest):
     act = (req.action or "").strip().lower()
     if act == "snooze":
         rec = record_swipe("snooze", req.item_id, req.source, {"mode": "inbox"})
-        return {"success": True, "action": act, "event_id": rec["id"], "prev_state": prev_state}
+        ev_id = None if rec.get("duplicate") else rec.get("id")
+        return {"success": True, "action": act, "event_id": ev_id, "prev_state": prev_state}
     if act == "archive":
         update_item_field(req.item_id, {"is_read": 1})
         log_behavior_event("inbox_triage", item_id=req.item_id, source=req.source, meta={"action": act})
@@ -92,21 +100,21 @@ async def inbox_triage(req: InboxTriageRequest):
     if act.startswith("lens_"):
         lens_key = act[5:]
         try:
-            next_intent, enabled = toggle_intent_lens(prev_state["intent"], lens_key)
+            next_intent, added = add_intent_lens(prev_state["intent"], lens_key)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         updates: Dict[str, Any] = {"intent": next_intent}
-        if lens_key == "must" and enabled:
+        if lens_key == "must":
             updates["is_starred"] = 1
         update_item_field(req.item_id, updates)
         log_behavior_event("inbox_triage", item_id=req.item_id, source=req.source, meta={"action": act, "intent": next_intent})
-        return {"success": True, "action": act, "item_id": req.item_id, "intent": next_intent, "enabled": enabled, "prev_state": prev_state}
+        return {"success": True, "action": act, "item_id": req.item_id, "intent": next_intent, "enabled": True, "added": added, "prev_state": prev_state}
     raise HTTPException(400, f"Unsupported triage action: {req.action}")
 
 
 @router.post("/undo")
 async def undo_action(req: UndoRequest):
-    """單步撤銷滑卡、手動分流或提案審批。"""
+    """單步撤銷滑卡、手動分流或提案審批（嚴格型別驗證）。"""
     if req.event_id is not None:
         res = undo_swipe_event(req.event_id)
         if not res:
@@ -117,9 +125,8 @@ async def undo_action(req: UndoRequest):
         if not prop:
             raise HTTPException(404, "Proposal not found")
         return {"success": True, "undone": True, "proposal_id": req.proposal_id, "proposal": prop}
-    if req.item_id and isinstance(req.prev_state, dict):
-        allowed_keys = {"intent", "is_read", "is_starred"}
-        updates = {k: v for k, v in req.prev_state.items() if k in allowed_keys}
+    if req.item_id and req.prev_state is not None:
+        updates = req.prev_state.model_dump(exclude_none=True)
         if not updates:
             raise HTTPException(400, "No reversible fields in prev_state")
         ok = update_item_field(req.item_id, updates)

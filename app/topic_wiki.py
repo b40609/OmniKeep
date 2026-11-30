@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from contextlib import closing
@@ -27,19 +28,34 @@ _GH_RESERVED_OWNERS = frozenset({
     "pulls", "notifications", "user-attachments", "apps", "advisories",
 })
 
-_POSITIVE_SIGNALS = (
-    "推薦", "建議採用", "首選", "優先", "值得導入", "最佳實踐", "穩定", "高效", "adopt", "recommended",
+# 正面詞使用負向回顧排除否定前綴（如「不建議採用」「不推薦」「不穩定」「not recommended」），徹底避免把負面結論誤判為正面
+_POSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("推薦", re.compile(r"(?<![不非未無勿別])推薦")),
+    ("建議採用", re.compile(r"(?<![不非未無勿別])建議採用")),
+    ("首選", re.compile(r"(?<![不非未無勿別])首選")),
+    ("值得導入", re.compile(r"(?<![不非未無勿別])值得導入")),
+    ("最佳實踐", re.compile(r"(?<![不非未無勿別])最佳實踐")),
+    ("穩定", re.compile(r"(?<![不非未無勿別])穩定")),
+    ("高效", re.compile(r"(?<![不非未無勿別])高效")),
+    ("adopt", re.compile(r"(?<!\bnot\s)(?<!\bdon't\s)(?<!\bdo\snot\s)\badopt\b")),
+    ("recommended", re.compile(r"(?<!\bnot\s)\brecommended\b")),
 )
 _NEGATIVE_SIGNALS = (
-    "不建議", "棄用", "停更", "閃退", "踩雷", "風險", "避免", "封號", "淘汰", "不穩定", "高風險",
-    "deprecated", "avoid", "broken", "archived", "rejected",
+    "不建議", "不推薦", "不值得", "棄用", "停更", "閃退", "踩雷", "風險", "避免", "封號", "淘汰", "不穩定", "高風險",
+    "not recommended", "deprecated", "avoid", "broken", "archived", "rejected", "unstable",
 )
 
 
 def _safe_slug(topic: str) -> str:
-    cleaned = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", str(topic or "").strip().lower()).strip("-_")
-    cleaned = re.sub(r"-{2,}", "-", cleaned)[:64]
-    return cleaned or "topic"
+    raw = str(topic or "").strip().lower()
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", raw).strip("-_")
+    cleaned = re.sub(r"-{2,}", "-", cleaned)[:54]
+    base = cleaned or "topic"
+    # 若原主題含符號（如 C++ vs C#、../../etc/passwd）導致淨化後不等於原文，補 6 碼短雜湊防互相覆寫
+    if base != raw:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:6]
+        return f"{base}-{digest}"
+    return base
 
 
 def _parse_json_list(raw: Any) -> List[Any]:
@@ -152,15 +168,23 @@ def fetch_topic_items(topic: str, max_items: int = 25, include_archived: bool = 
     cap = max(1, min(int(max_items), 60))
 
     where_arch = "" if include_archived else "AND archived_at IS NULL"
+    like_pat = f"%{low}%"
     with closing(get_db_connection()) as conn:
         rows = conn.execute(
             f"""
             SELECT * FROM items
             WHERE (source_type IS NULL OR source_type != 'insight')
               {where_arch}
+              AND (
+                  LOWER(COALESCE(category_name, '')) = ?
+                  OR LOWER(COALESCE(tech_tags, '')) LIKE ?
+                  OR LOWER(COALESCE(title_l1, '')) LIKE ?
+                  OR LOWER(COALESCE(summary_l1, '')) LIKE ?
+                  OR LOWER(COALESCE(user_note, '')) LIKE ?
+              )
             ORDER BY COALESCE(updated_at, created_at) DESC
-            LIMIT 500
-            """
+            """,
+            (low, like_pat, like_pat, like_pat, like_pat),
         ).fetchall()
 
     exact_matches: List[Dict[str, Any]] = []
@@ -224,28 +248,38 @@ def lint_topic_items(topic: str, items: List[Dict[str, Any]], *, now: Optional[d
                 })
 
         text_blob = f"{title} {summary} {note} {deep[:2000]}".lower()
-        pos_hits = [kw for kw in _POSITIVE_SIGNALS if kw in text_blob]
+        pos_hits = [label for label, pat in _POSITIVE_PATTERNS if pat.search(text_blob)]
         neg_hits = [kw for kw in _NEGATIVE_SIGNALS if kw in text_blob]
         if cps:
             neg_hits.append("community_counterpoints")
 
+        # 若該條目明顯以負面警示為主（負面訊號數 >= 正面訊號數且帶反例或明確勸退詞），不同時列為正面立場
         repos = _extract_repos(it)
         entities = [r.lower() for r in repos] if repos else [f"topic:{topic.lower()}"]
         for ent in entities:
-            if pos_hits:
-                entity_pos.setdefault(ent, []).append({"id": item_id, "title": title, "signals": pos_hits[:3]})
             if neg_hits:
                 entity_neg.setdefault(ent, []).append({"id": item_id, "title": title, "signals": neg_hits[:3]})
+            if pos_hits and not neg_hits:
+                entity_pos.setdefault(ent, []).append({"id": item_id, "title": title, "signals": pos_hits[:3]})
 
         dt = _parse_iso_dt(it.get("updated_at") or it.get("created_at"))
         dates.append((it, dt))
 
-    # 同一實體在不同條目間同時有正面推薦與負面警示 -> 標出矛盾待釐清
+    # 同一實體在不同條目間同時有正面推薦與負面警示 -> 標出矛盾待釐清（雙向去重且全域嚴格上限 12 組）
+    seen_pairs: set[tuple[str, str, str]] = set()
     for ent in sorted(set(entity_pos) & set(entity_neg)):
+        if len(contradictions) >= 12:
+            break
         for p_rec in entity_pos[ent]:
+            if len(contradictions) >= 12:
+                break
             for n_rec in entity_neg[ent]:
                 if p_rec["id"] == n_rec["id"]:
                     continue
+                pair_key = (ent, min(p_rec["id"], n_rec["id"]), max(p_rec["id"], n_rec["id"]))
+                if pair_key in seen_pairs:
+                    continue
+                seen_pairs.add(pair_key)
                 contradictions.append({
                     "entity": ent.removeprefix("topic:"),
                     "positive_item_id": p_rec["id"],
@@ -259,8 +293,6 @@ def lint_topic_items(topic: str, items: List[Dict[str, Any]], *, now: Optional[d
                         f"但在 [{n_rec['id']}] 出現警示／反例（{', '.join(n_rec['signals'])}），建議核對適用前提與版本。"
                     ),
                 })
-                break
-            if len(contradictions) >= 12:
                 break
 
     # 時效檢查：若同主題有 30 天內新收錄，則超過 90 天的舊收錄標為潛在過時

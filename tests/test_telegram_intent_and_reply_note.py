@@ -1,9 +1,7 @@
 """Slice 2：Telegram 回覆情報卡追加 user_note 與 1-tap 關注角度鏡頭按鈕整合測試。"""
 from __future__ import annotations
 
-import sys
 import uuid
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -172,15 +170,73 @@ async def test_telegram_lens_callback_and_reply_note_in_place(monkeypatch):
     })
     assert "example.com" not in (get_item_by_id(item_id)["user_note"] or "")
 
-    # 5. 跨專案契約確認：OmniKit competitor_watch.py 可直接讀出本次標記與備註並進快車道
-    omnikit_scripts = Path(r"C:\Users\user\Desktop\OmniKit\engine\scripts")
-    if omnikit_scripts.is_dir():
-        sys.path.insert(0, str(omnikit_scripts))
-        import competitor_watch as cw  # type: ignore
+    # 5. 契約驗證：items.intent 與 items.user_note 維持 /omnikit-watch 約定格式（不依賴外部目錄路徑）
+    final_item = get_item_by_id(item_id)
+    assert final_item["intent"] == "lens:method,lens:must"
+    assert "重點看他的分類與接續方法" in final_item["user_note"]
 
-        scanned = cw.fetch_recent_items(Path(settings.DATABASE_PATH), days=2)
-        target_row = next(r for r in scanned if r["id"] == item_id)
-        pkt = cw.build_scan_packet([target_row], {"by_id": {}, "by_repo": {}}, [], days=2, max_deep=3, verify_gh=False)
-        assert pkt["deep_candidates"][0]["id"] == item_id
-        assert pkt["deep_candidates"][0]["fast_track"] is True
-        assert set(pkt["deep_candidates"][0]["intent_lenses"]) == {"must", "method"}
+    # 6. P1-4 重送冪等與多段回覆防重複：同一 message_id 即使 send_message 失敗後被輪詢重送，user_note 只追加一次
+    bot.send_message = AsyncMock(side_effect=RuntimeError("simulated transient network error"))
+    dup_update = {
+        "update_id": 5010,
+        "message": {
+            "message_id": 880010,
+            "chat": {"id": chat_id},
+            "from": {"id": owner_id},
+            "text": "第一段重點\n\n第二段細節",
+            "reply_to_message": {
+                "message_id": card_msg_id,
+                "reply_markup": {"inline_keyboard": [[{"text": "☆ 加星", "callback_data": f"star:{item_id}"}]]},
+            },
+        },
+    }
+    await bot.handle_update(dup_update)
+    await bot.handle_update(dup_update)  # 模擬輪詢重送
+    after_dup = get_item_by_id(item_id)
+    assert after_dup["user_note"].count("第一段重點") == 1
+    assert after_dup["content_raw"].count("第二段細節") == 1
+
+    # 7. P2 批次收據防錯指：就算同 message_id 在 ingest_tasks 指向 item_b，reply_markup 內的 item_a 優先精準命中
+    item_b = _mk_item("同批次第二篇")
+    task_b = create_ingest_task(
+        url=f"https://threads.net/p/task-{item_b}",
+        source="telegram",
+        chat_id=chat_id,
+        dedupe_key=f"dedupe-{item_b}",
+    )
+    set_ingest_task_message_id(task_b["id"], card_msg_id)
+    update_task_status(task_b["id"], status="completed", item_id=item_b)
+    bot.send_message = AsyncMock(return_value={"ok": True, "result": {"message_id": 1002}})
+    await bot.handle_update({
+        "update_id": 5011,
+        "message": {
+            "message_id": 880011,
+            "chat": {"id": chat_id},
+            "from": {"id": owner_id},
+            "text": "只給第一篇的備註",
+            "reply_to_message": {
+                "message_id": card_msg_id,
+                "reply_markup": {"inline_keyboard": [[{"text": "☆ 加星", "callback_data": f"star:{item_id}"}]]},
+            },
+        },
+    })
+    assert "只給第一篇的備註" in get_item_by_id(item_id)["user_note"]
+    assert "只給第一篇的備註" not in (get_item_by_id(item_b)["user_note"] or "")
+
+    # 8. 超 2000 字上限明確告知而不靜默吞字
+    await bot.handle_update({
+        "update_id": 5012,
+        "message": {
+            "message_id": 880012,
+            "chat": {"id": chat_id},
+            "from": {"id": owner_id},
+            "text": "超長補充" * 600,
+            "reply_to_message": {
+                "message_id": card_msg_id,
+                "reply_markup": {"inline_keyboard": [[{"text": "☆ 加星", "callback_data": f"star:{item_id}"}]]},
+            },
+        },
+    })
+    assert "上限" in str(bot.send_message.await_args_list[-1])
+    assert len(get_item_by_id(item_id)["user_note"]) <= 2000
+
