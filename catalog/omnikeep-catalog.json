@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "revision": 2026112703,
+ "revision": 2026113001,
  "cards": {
   "agnes": {
    "label": "Agnes",
@@ -20,16 +20,17 @@
    "label": "Google Gemini（AI Studio）",
    "cost": "免費層",
    "limits": "免費層的每分鐘與每日次數依模型不同，以 AI Studio 的 Rate Limit 頁為準，每天太平洋時間午夜重置。gemini-3.5-flash 已自動轉到 gemini-3.6-flash。可以填多把金鑰，用逗號分隔，輪流使用。",
-   "notes": "YouTube 影片解析只有 Gemini 能做。gemini-2.5-flash 對新用戶已停用（2026-12-01 起全面導向新模型）。專案連結付款帳戶後，AI Studio 會改成預付制，要另外儲值，Google AI Pro 的抵免額不能用；要用抵免額請改用 Vertex 卡片。",
+   "notes": "YouTube 影片解析只有 Gemini 能做。gemini-4-hydrogen 已開放免費層（支援影片、context 1M，還沒實測）。2026-12-01 起 gemini-2.5-flash 自動轉到 gemini-3.5-flash-lite、gemini-2.5-pro 自動轉到 gemini-3.8-flash。專案連結付款帳戶後，AI Studio 會改成預付制，要另外儲值，Google AI Pro 的抵免額不能用；要用抵免額請改用 Vertex 卡片。",
    "model": "gemini-3.5-flash",
    "models": [
     "gemini-3.5-flash",
+    "gemini-4-hydrogen",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite"
    ],
-   "verified": "2026-11-22",
+   "verified": "2026-11-30",
    "min_interval": 12.0,
    "max_concurrency": 1
   },
@@ -61,7 +62,7 @@
     "qwen/qwen3.8-27b",
     "openai/gpt-oss-20b"
    ],
-   "verified": "2026-11-23",
+   "verified": "2026-11-30",
    "quota": {
     "requests": 1000,
     "period": "day"
@@ -87,15 +88,18 @@
    "label": "OpenRouter（:free 模型）",
    "cost": "免費（:free 模型）",
    "limits": "每分鐘 20 次；每日 50 次，累計儲值滿 10 美元後變每日 1,000 次。",
-   "notes": "免費模型常替換：按「測試」會列出目前可用的模型。",
+   "notes": "免費模型常替換：按「測試」會列出目前可用的模型。inclusionai/ling-3.2-flash:free 已下架；新列出的 openrouter/free 等免費路由還沒實測。",
    "model": "google/gemma-4-31b-it:free",
    "models": [
     "google/gemma-4-31b-it:free",
     "google/gemma-4-26b-a4b-it:free",
-    "inclusionai/ling-3.2-flash:free",
+    "openrouter/free",
+    "recursive/flint-v1.0:free",
+    "baidu/ernie-5.5-flash-preview:free",
+    "particle-ai/particle-1:free",
     "nvidia/nemotron-3.5-lightning:free"
    ],
-   "verified": "2026-11-22",
+   "verified": "2026-11-30",
    "quota": {
     "requests": 50,
     "period": "day"
@@ -154,13 +158,13 @@
    "label": "Requesty（免費模型）",
    "cost": "免費（免費模型）",
    "limits": "新組織每天 200 次、每分鐘 20 次（付費組織每天 1,000 次、每分鐘 60 次），所有免費模型共用；另有依餘額計算的同時請求數上限。2026-11-06 實測一篇約 57 秒。",
-   "notes": "有公司實體與 DPA；/v1/models 目前有 8 個免費模型（只實測過這 2 個，其餘還沒實測）。ling-3.1-flash 不支援 JSON 格式參數，會改用一般請求再解析。",
+   "notes": "有公司實體與 DPA；/v1/models 目前只剩 4 個 0 元免費模型（novita/ling-3.1-flash 已自 /v1/models 下架；只實測過 google/gemma-4-31b-it，其餘還沒實測）。",
    "model": "google/gemma-4-31b-it",
    "models": [
     "google/gemma-4-31b-it",
-    "novita/ling-3.1-flash"
+    "nvidia/nemotron-3.5-lightning-30b-a3b"
    ],
-   "verified": "2026-11-23",
+   "verified": "2026-11-30",
    "quota": {
     "requests": 200,
     "period": "day"
@@ -179,9 +183,11 @@
     "qwen/qwen3.7-flash:free",
     "deepseek/deepseek-v4-flash-0731free:free",
     "nvidia/nemotron-3.5-lightning-free:free",
-    "stealth/glyph-cluster:free"
+    "stealth/glyph-cluster:free",
+    "reflection/beam-free:free",
+    "recursive/flint-v1.0:free"
    ],
-   "verified": "2026-11-23",
+   "verified": "2026-11-30",
    "min_interval": 6.0,
    "max_concurrency": 1
   },
@@ -215,13 +221,13 @@
   "aihubmix": {
    "label": "AIHubMix（-free 模型）",
    "cost": "免費（-free 模型）",
-   "limits": "官方沒有集中的限額表。第三方整理：多數免費模型每分鐘 5 次、每天 100 次，glm-4.7-flash-free 每天 500 次與 100 萬 token。2026-11-06 實測（關閉推理）一篇約 43 秒。",
+   "limits": "官方沒有集中的限額表，各模型個別設限。官方模型頁明文：glm-4.7-flash-free 每分鐘 5 次、每天 500 次、每日 100 萬 token（context 200K）；其餘免費模型多數約每分鐘 5 次、每天 100 次（第三方整理）。2026-11-06 實測（關閉推理）一篇約 43 秒。",
    "notes": "免費模型會輪替：按「測試」會列出目前的模型。預設關閉推理（thinking disabled）。",
    "model": "glm-4.7-flash-free",
    "models": [
     "glm-4.7-flash-free"
    ],
-   "verified": "2026-11-22",
+   "verified": "2026-11-30",
    "quota": {
     "requests": 500,
     "period": "day"
@@ -244,20 +250,16 @@
   },
   "itera": {
    "label": "Itera Compute（Qwen3.8 27B）",
-   "cost": "免費（限時活動，到 2026-11-24）",
-   "limits": "每月 30M token（每月 1 日 UTC 00:00／台灣早上 8 點重置），單次 context 128K、輸出上限 8,192 token，同時限 1 個請求，超額回 429，不會自動扣款。推理型，一篇約 9,000 token（每月約 3,300 篇）；2026-11-06 實測一篇約 165 秒。",
-   "notes": "2026-11-24 00:00 太平洋時間（台灣時間 16:00）起，未曾儲值的帳號停止免費額度；此前有淨儲值的帳號保留共享免費 Auto。試過用 enable_thinking false 關閉推理，反而逾時，所以不帶。",
-   "model": "qwen/qwen3.8-27b",
+   "cost": "免費活動已於 2026-11-24 結束（僅活動前有淨儲值帳號保留每月 Auto 額度）",
+   "limits": "免費活動已結束，qwen/qwen3.8-27b 已下架。僅在 2026-11-24 活動結束前完成淨儲值（扣退款後仍為正）的既有帳號保留其對應等級的每月 Auto 額度，後續儲值無法解鎖或提高；隨用隨付 Auto 為每百萬 token 輸入 0.10 美元、快取讀取 0.010 美元、輸出 0.50 美元（錢包計費預設關閉）。",
+   "notes": "新帳號與未儲值帳號已無免費活動，建議從用途裡移除；僅適合活動前已儲值且仍有保留 Auto 額度的既有帳號使用（Auto 路由還沒實測）。",
+   "model": "Auto",
    "models": [
-    "qwen/qwen3.8-27b",
     "Auto"
    ],
    "ends": "2026-11-24",
-   "verified": "2026-11-23",
-   "quota": {
-    "tokens": 30000000,
-    "period": "month"
-   },
+   "verified": "2026-11-30",
+   "quota": null,
    "min_interval": 2.0,
    "max_concurrency": 1
   },
@@ -290,14 +292,14 @@
   "kilo": {
    "label": "Kilo Gateway（不用金鑰）",
    "cost": "免費（不用金鑰）",
-   "limits": "每個 IP 每小時 200 次。2026-11-17 實測：kilo-auto/free 一篇約 35 秒；reflection/beam-free 當天下架（回 404 model unavailable），免費路由隨時會換。",
-   "notes": "預設推理設為 low。kilo-auto/free 由 Kilo 指派模型（實測是來源不明的 stealth 模型）。Nemotron 等推理型免費模型太慢，不建議。",
+   "limits": "每個 IP 每小時 200 次。2026-11-30 實測：kilo-auto/free 一篇約 19 秒、reflection/beam-free 已恢復可用（約 14 秒）；免費路由隨時會輪替。",
+   "notes": "預設推理設為 low。2026-11-30 實測 kilo-auto/free 由 reflection/beam-free 回答；recursive/flint-v1.0:free 與 Nemotron 等推理型免費模型太慢（90 秒逾時），不建議。",
    "model": "kilo-auto/free",
    "models": [
     "kilo-auto/free",
     "reflection/beam-free"
    ],
-   "verified": "2026-11-22",
+   "verified": "2026-11-30",
    "min_interval": 18.0,
    "max_concurrency": 1
   },
