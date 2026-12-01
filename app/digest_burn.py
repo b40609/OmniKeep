@@ -357,17 +357,24 @@ def _build_receipt(
     merged_into_id: str = "",
 ) -> Dict[str, Any]:
     is_internalized = disposition == "internalized"
+    title_trim = title[:160]
+    summary_trim = summary[:200]
+    ref_trim = ref[:300]
     entry: Dict[str, Any] = {
         "ts": ts,
         "disposition": disposition,
         "item_id": item_id,
         "target_project": target_project,
-        "title": title[:160],
+        "title": title_trim,
+        "title_l1": title_trim,
         "source_url": url_raw,
+        "url": url_raw,
         "canonical_url": _safe_page_canon(url_raw),
         "repo_canonical_url": _safe_repo_root_canon(url_raw),
-        "spec_or_commit_ref": ref[:300] if is_internalized else "",
-        "summary": summary[:200],
+        "spec_or_commit_ref": ref_trim if is_internalized else "",
+        "ref": ref_trim,
+        "summary": summary_trim,
+        "summary_l1": summary_trim,
         "purged": bool(purge),
     }
     if not is_internalized:

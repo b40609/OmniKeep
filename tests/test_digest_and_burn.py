@@ -95,11 +95,16 @@ def test_bridge_contract_fields_query_search_and_concurrent_idempotency():
     rows = list_burned_ledger(limit=10, target_project="OmniKit")
     assert len(rows) == 1
     rec = rows[0]
-    # Verify exact cross-project bridge contract fields for OmniKit `/ambitious` Step 0
+    # Verify exact cross-project bridge contract fields (both canonical & prep.py consumer aliases)
     assert rec["target_project"] == "OmniKit"
     assert rec["title"] == "專案 alpha-tool"
+    assert rec["title_l1"] == "專案 alpha-tool"
     assert rec["source_url"] == raw_url
+    assert rec["url"] == raw_url
     assert rec["spec_or_commit_ref"] == "specs/S-01-alpha.md"
+    assert rec["ref"] == "specs/S-01-alpha.md"
+    assert rec["summary"] == "alpha-tool 的核心摘要"
+    assert rec["summary_l1"] == "alpha-tool 的核心摘要"
     assert rec["disposition"] == "internalized"
     assert rec["purged"] is True
 
