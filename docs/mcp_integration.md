@@ -90,18 +90,18 @@ claude mcp add --transport http omnikeep --scope user https://<主機名>.<tailn
 
 ---
 
-## 工具分層與清單（預設 `core` 7 個，完整 29 個）
+## 工具分層與清單（預設 `core` 7 個，完整 33 個）
 
-為了避免 29 個工具 schema 在每次 agent 對話一開始就吃掉大量常駐 context token，OmniKeep MCP 預設以 **`core`（7 個核心日常工具）** 啟動，並可用環境變數 `OMNIKEEP_MCP_PROFILE`（或 `.env` 的 `MCP_PROFILE`、CLI 參數 `--profile`）按需展開：
+為了避免 33 個工具 schema 在每次 agent 對話一開始就吃掉大量常駐 context token，OmniKeep MCP 預設以 **`core`（7 個核心日常工具）** 啟動，並可用環境變數 `OMNIKEEP_MCP_PROFILE`（或 `.env` 的 `MCP_PROFILE`、CLI 參數 `--profile`）按需展開：
 
 | Profile | 工具數 | 內容 |
 | :--- | :--- | :--- |
 | `core`（預設） | 7 | 日常檢索、讀詳情（含選用原文）、列近期收藏、寫入／回寫、更新狀態、唯讀 SQL |
-| `review` | 10 | `core` ＋ 工具評估閉環 3 個工具（給 `omnikeep-review`） |
+| `review` | 12 | `core` ＋ 工具評估與內化即銷毀閉環 5 個工具（給 `omnikeep-review`） |
 | `setup` | 18 | `core` ＋ 首次設定 11 個 `omnikeep_*` 工具（給 `omnikeep-setup`） |
-| `labs` | 10 | `core` ＋ 實驗功能（專案監看與提案）3 個工具 |
+| `labs` | 12 | `core` ＋ 實驗功能（專案監看、建議與主題維基）5 個工具 |
 | `legacy` | 12 | `core` ＋ 舊版相容與低頻工具 5 個（含 `attach_item_diagram`） |
-| `full` / `all` | 29 | 全部 29 個工具（含舊版相容別名 `search_brain`、`get_item_architecture`、`get_item_raw` 等） |
+| `full` / `all` | 33 | 全部 33 個工具（含舊版相容別名 `search_brain`、`get_item_architecture`、`get_item_raw` 等） |
 
 也支援逗號組合，例如 `OMNIKEEP_MCP_PROFILE=core,review` 或 `python mcp_server.py --profile setup`。在預設 `core` 模式下，`omnikeep-setup` 與 `omnikeep-review` Skill 可直接透過 `python scripts/setup_cli.py <子指令>` 完成首次設定與工具評估閉環，平日維持 0 額外常駐 token。
 
@@ -129,17 +129,19 @@ claude mcp add --transport http omnikeep --scope user https://<主機名>.<tailn
 | `ask_brain_synthesis` | `topic`、`top_k`（預設 5） | 呼叫 OmniKeep 內建 AI 寫跨篇比較 |
 | `attach_item_diagram` | `item_id`、`path` 或 `html` | 把 agent 用 Archify 畫好的架構圖 HTML 存進收藏（上限 8 MB） |
 
-### 工具評估閉環（`review` / `full`，3 個；或用 `scripts/setup_cli.py`）
+### 工具評估與內化即銷毀閉環（`review` / `full`，5 個；或用 `scripts/setup_cli.py`、`scripts/digest_burn.py`）
 
-配合 `omnikeep-review` Skill，在桌機開發對話檢視手機端核准實測的工具或按情境動態召回備案工具。
+配合 `omnikeep-review` Skill，在桌機開發對話檢視手機端核准實測的工具、按情境動態召回備案工具，並在吸收或淘汰後記錄收據並銷毀厚重原文與向量。
 
 | 工具 | 參數 | 說明 |
 | :--- | :--- | :--- |
 | `list_agent_queue` | `status`（預設 `needs_decision`）、`limit`（預設 20） | 列出待拍板（`needs_decision`）或手機已核准待桌機實測（`approved_l2`）的評估工單 |
 | `record_agent_decision` | `item_id`、`decision`、`note`、`trigger_when` | 記錄人類或桌機 Layer 2 實測後的最終判定（`adopted`、`on_demand`、`rejected` 等）並同步回寫 OmniKit |
 | `search_on_demand_tools` | `query`、`limit`（預設 5） | 漸進式揭露（Progressive Disclosure）：依觸發條件或問題關鍵字動態召回平日 0 token 常駐的情境備案工具 |
+| `mark_internalized` | `item_id`、`target_project`、`spec_or_commit_ref`、`purge`（預設 true）、`note` | 記錄收藏已內化至目標專案規格／報告／commit，寫入 `internalized_ledger.jsonl` 收據後自動清理原文、向量與快照 |
+| `dismiss_with_evidence` | `item_id`、`evidence`、`target_project`、`purge`（預設 true）、`note` | 附具體反證記錄淘汰項目，寫入防重抓墓碑收據後自動清理原文、向量與快照 |
 
-### 專案監看與建議（3 個，實驗功能）
+### 專案監看、建議與主題維基（`labs` / `full`，5 個，實驗功能）
 
 專案監看是預設關閉的實驗功能，在 設定 › 實驗功能 開啟，見 [專案監看](watch_proposals.md)。
 
@@ -148,6 +150,8 @@ claude mcp add --transport http omnikeep --scope user https://<主機名>.<tailn
 | `list_proposals` | `status`（預設 `pending`）、`limit`（預設 10） | 列出建議 |
 | `decide_proposal` | `proposal_id`、`approve`、`user_impact`、`user_confidence`、`user_effort`、`reason` | 核准或忽略建議，可以修正分數 |
 | `scan_watch_target` | `target_id`（留空掃全部） | 掃描監看的專案 |
+| `compile_topic_wiki` | `topic`、`min_items`（預設 1）、`max_items`（預設 25）、`write_file`（預設 true） | 按需把指定主題的多筆收藏編譯成含溯源引用的主題維基 Markdown，並執行確定性矛盾 Lint |
+| `lint_topic_knowledge` | `topic`、`min_items`（預設 3） | 列出達編譯門檻的主題清單，或對指定主題執行確定性矛盾、反例與時效 Lint |
 
 ### 首次設定（11 個）
 
