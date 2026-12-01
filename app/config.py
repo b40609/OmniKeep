@@ -62,8 +62,8 @@ class Settings(BaseSettings):
 
     # Storage (Always absolute path anchored to Hub root)
     DATABASE_PATH: str = str(BASE_DIR / "omnikeep.db")
-    # Append-only receipt ledger for digested/dismissed items (app/digest_burn.py; zero DB schema bloat).
-    INTERNALIZED_LEDGER_PATH: str = str(BASE_DIR / "internalized_ledger.jsonl")
+    # Append-only receipt ledger for digested/dismissed items; empty defaults to <DATABASE_PATH parent>/internalized_ledger.jsonl.
+    INTERNALIZED_LEDGER_PATH: str = ""
 
     # Free-service cards fetched from the repo twice a day (app/catalog_remote.py); only data fields,
     # never where a key is sent. False keeps the cards shipped with this version.
@@ -152,6 +152,8 @@ class Settings(BaseSettings):
     @field_validator("DATABASE_PATH", "INTERNALIZED_LEDGER_PATH")
     @classmethod
     def resolve_db_path(cls, v: str) -> str:
+        if not v:
+            return ""
         p = Path(v)
         if not p.is_absolute():
             return str((BASE_DIR / p).resolve())

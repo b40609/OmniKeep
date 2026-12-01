@@ -190,7 +190,15 @@ def test_purge_false_clears_deep_analysis_preserves_on_demand_and_skips_paid_rei
     assert len(list_burned_ledger(limit=10)) == 1
 
 
-def test_validation_rejects_empty_project_or_evidence():
+def test_validation_rejects_empty_project_or_evidence(monkeypatch, tmp_path):
+    # Verify P2-C: when INTERNALIZED_LEDGER_PATH is unset/empty, ledger_path() follows DATABASE_PATH parent
+    custom_db = tmp_path / "moved_db_dir" / "custom.db"
+    monkeypatch.setattr(settings, "INTERNALIZED_LEDGER_PATH", "")
+    orig_db = settings.DATABASE_PATH
+    monkeypatch.setattr(settings, "DATABASE_PATH", str(custom_db))
+    assert digest_burn_mod.ledger_path() == custom_db.resolve().parent / "internalized_ledger.jsonl"
+    monkeypatch.setattr(settings, "DATABASE_PATH", orig_db)
+
     iid = _create_rich_item("guard-test")
     with pytest.raises(ValueError, match="target_project"):
         mark_internalized(iid, target_project="  ", spec_or_commit_ref="specs/S-1.md")

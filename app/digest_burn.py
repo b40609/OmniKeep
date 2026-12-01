@@ -431,14 +431,14 @@ def _execute_disposition(
 
         ts = _now_iso()
         merged_children = _fetch_merged_children(clean_id)
-        receipts: List[Dict[str, Any]] = []
 
-        # 1. Execute DB mutation FIRST so a DB lock/error never leaves a false receipt in the ledger.
+        # 1. Execute DB mutation FIRST and persist each deleted row's receipt immediately
+        #    so neither a primary failure nor a child failure leaves unrecorded state.
         if purge:
             for child in merged_children:
                 cid = str(child["id"])
                 delete_item(cid)
-                receipts.append(
+                _append_ledger_entries([
                     _build_receipt(
                         ts=ts,
                         disposition=disposition,
@@ -452,7 +452,7 @@ def _execute_disposition(
                         note=clean_note,
                         merged_into_id=clean_id,
                     )
-                )
+                ])
             delete_item(clean_id)
         else:
             cur_agent = str(item.get("agent_status") or "")
@@ -478,10 +478,9 @@ def _execute_disposition(
             purge=purge,
             note=clean_note,
         )
-        receipts.append(main_entry)
 
-        # 2. Persist receipt(s) under the cross-process lock after DB state is committed.
-        path = _append_ledger_entries(receipts)
+        # 2. Persist primary receipt under the cross-process lock after DB state is committed.
+        path = _append_ledger_entries([main_entry])
 
     return {
         "ok": True,
@@ -562,7 +561,7 @@ def _is_managed_html_file(path: Path, *, is_diagram: bool) -> bool:
         return False
     if is_diagram:
         return PAGE_POLICY in head
-    return head.lstrip().startswith("<!-- omnikeep-snapshot ")
+    return "omnikeep-snapshot-banner" in head
 
 
 def iter_managed_snapshot_files(snap_root: Optional[Path] = None) -> List[Tuple[Path, str]]:
@@ -655,6 +654,8 @@ def compact_and_prune_storage(
         if prune_orphan_snapshots:
             for html_file, stem in iter_managed_snapshot_files():
                 if stem not in alive_ids:
+                    if not require_offline and get_item_by_id(stem) is not None:
+                        continue
                     try:
                         sz = html_file.stat().st_size
                         html_file.unlink()
