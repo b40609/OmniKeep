@@ -605,7 +605,8 @@ async def _spawn_child_entity_background(
             })
             return
 
-        if not opens_own_card(clean_url):
+        from app.digest_burn import is_url_burned
+        if not opens_own_card(clean_url) or is_url_burned(clean_url, repo_level=True):
             return
         child_item = await run_pipeline(
             clean_url,

@@ -354,14 +354,71 @@ async def analyze_item(item_id: str):
     return {"success": True, "item": get_item_by_id(item_id)}
 
 
+class InternalizeItemRequest(BaseModel):
+    target_project: str = Field(min_length=1, max_length=100)
+    spec_or_commit_ref: str = Field(min_length=1, max_length=300)
+    purge: bool = True
+    note: str = Field(default="", max_length=300)
+
+
+class DismissItemRequest(BaseModel):
+    evidence: str = Field(min_length=1, max_length=300)
+    target_project: str = Field(default="", max_length=100)
+    purge: bool = True
+    note: str = Field(default="", max_length=300)
+
+
 @router.delete("/{item_id}")
-async def remove_item(item_id: str):
-    ok = delete_item(item_id)
+def remove_item(item_id: str):
+    try:
+        ok = delete_item(item_id)
+    except sqlite3.OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Database is temporarily busy; please retry") from exc
     if not ok:
         raise HTTPException(status_code=404, detail="Item not found")
-    from app.deep_diagram import delete_diagram
-    delete_diagram(item_id)
     return {"success": True, "message": "Item deleted"}
+
+
+@router.post("/{item_id}/internalize")
+def internalize_item_endpoint(item_id: str, req: InternalizeItemRequest):
+    from app.digest_burn import mark_internalized
+
+    try:
+        res = mark_internalized(
+            item_id=item_id,
+            target_project=req.target_project,
+            spec_or_commit_ref=req.spec_or_commit_ref,
+            purge=req.purge,
+            note=req.note,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "找不到" in msg else 400
+        raise HTTPException(status_code=code, detail=msg) from exc
+    except sqlite3.OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Database is temporarily busy; please retry") from exc
+    return {"success": True, **res}
+
+
+@router.post("/{item_id}/dismiss")
+def dismiss_item_endpoint(item_id: str, req: DismissItemRequest):
+    from app.digest_burn import dismiss_with_evidence
+
+    try:
+        res = dismiss_with_evidence(
+            item_id=item_id,
+            evidence=req.evidence,
+            target_project=req.target_project,
+            purge=req.purge,
+            note=req.note,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "找不到" in msg else 400
+        raise HTTPException(status_code=code, detail=msg) from exc
+    except sqlite3.OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Database is temporarily busy; please retry") from exc
+    return {"success": True, **res}
 
 
 @router.post("/import/bookmarks")

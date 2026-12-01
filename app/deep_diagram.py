@@ -13,12 +13,15 @@ the page also blocks every network request, so the page runs on what it carries 
 """
 from __future__ import annotations
 
+import logging
 import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from app.config import settings
+
+logger = logging.getLogger("omnikeep.diagram")
 
 MAX_BYTES = 8 * 1024 * 1024
 _ITEM_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
@@ -116,8 +119,12 @@ def delete_diagram(item_id: Any) -> bool:
     path = _path(item_id)
     if not path or not path.is_file():
         return False
-    path.unlink()
-    return True
+    try:
+        path.unlink()
+        return True
+    except OSError as exc:
+        logger.warning("[Diagram] Failed to delete diagram for %s: %s", item_id, exc)
+        return False
 
 
 def agent_prompt(item: Dict[str, Any], base_url: str = "") -> str:

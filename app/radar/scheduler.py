@@ -457,6 +457,9 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
             seen.add(canon)
             # Same page under another link (tracking parameters, youtu.be vs watch?v=) counts too;
             # another page of a known repository (a new release) does not.
+            from app.digest_burn import is_url_burned
+            if is_url_burned(raw.url, repo_level=False):
+                continue
             row = find_item_by_same_page(raw.url)
             if row and (row["analysis_status"] != "pending" or row.get("archived_at")):
                 continue  # already ingested (or archived); pending stubs wait for backfill

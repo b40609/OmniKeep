@@ -582,6 +582,92 @@ async def search_on_demand_tools(query: str = "", limit: int = 5) -> str:
     return "\n\n".join(out)
 
 
+async def mark_internalized(
+    item_id: str,
+    target_project: str,
+    spec_or_commit_ref: str,
+    purge: bool = True,
+    note: str = "",
+) -> str:
+    """
+    Digest-and-Burn: record that an OmniKeep item has been internalized into a target project's
+    spec, decision doc, report, or commit, append a one-line receipt to internalized_ledger.jsonl,
+    and automatically burn the raw item/vectors/HTML snapshot (DB Zero when purge=True).
+    """
+    import asyncio
+    import sqlite3
+    from app.digest_burn import mark_internalized as _mark_internalized
+
+    try:
+        res = await asyncio.to_thread(
+            _mark_internalized,
+            item_id=item_id,
+            target_project=target_project,
+            spec_or_commit_ref=spec_or_commit_ref,
+            purge=purge,
+            note=note,
+        )
+    except (ValueError, sqlite3.Error) as exc:
+        return f"錯誤：{exc}"
+
+    entry = res["entry"]
+    ref_val = entry.get("spec_or_commit_ref") or entry.get("ref") or ""
+    title_val = entry.get("title") or entry.get("title_l1") or ""
+    if res.get("already_burned"):
+        return (
+            f"ℹ️ 項目 [{item_id}] 先前已記錄於吸收帳本（冪等略過）："
+            f"`{entry.get('target_project')}` → `{ref_val}`"
+        )
+    action_desc = "已銷毀原始卡片、向量與離線快照（DB Zero）" if res["purged"] else "已清空原文與向量並轉封存留殼"
+    return (
+        f"🔥 已完成內化登記並執行消化爐清理：[{item_id}] {title_val}\n"
+        f"- **目標專案**: {entry.get('target_project')}\n"
+        f"- **落點憑證**: `{ref_val}`\n"
+        f"- **清理動作**: {action_desc}"
+    )
+
+
+async def dismiss_with_evidence(
+    item_id: str,
+    evidence: str,
+    target_project: str = "",
+    purge: bool = True,
+    note: str = "",
+) -> str:
+    """
+    Digest-and-Burn: dismiss an OmniKeep item with concrete counter-evidence (e.g. license block,
+    benchmark failure, duplicate of stronger tool), append a tombstone receipt so radar/fanout
+    will not re-ingest it, and automatically burn the raw item/vectors/HTML snapshot.
+    """
+    import asyncio
+    import sqlite3
+    from app.digest_burn import dismiss_with_evidence as _dismiss_with_evidence
+
+    try:
+        res = await asyncio.to_thread(
+            _dismiss_with_evidence,
+            item_id=item_id,
+            evidence=evidence,
+            target_project=target_project,
+            purge=purge,
+            note=note,
+        )
+    except (ValueError, sqlite3.Error) as exc:
+        return f"錯誤：{exc}"
+
+    entry = res["entry"]
+    ev_val = entry.get("evidence") or entry.get("spec_or_commit_ref") or entry.get("ref") or ""
+    title_val = entry.get("title") or entry.get("title_l1") or ""
+    if res.get("already_burned"):
+        return f"ℹ️ 項目 [{item_id}] 先前已記錄淘汰於帳本（冪等略過）：`{ev_val}`"
+    action_desc = "已銷毀原始卡片、向量與離線快照（DB Zero）" if res["purged"] else "已清空原文與向量並標記 rejected"
+    return (
+        f"🗑️ 已記錄反證淘汰並清理：[{item_id}] {title_val}\n"
+        f"- **淘汰證據**: {ev_val}\n"
+        f"- **清理動作**: {action_desc}"
+    )
+
+
 # ── 9. Ask Brain Synthesis Tool (Cross-Article Report) ───────────
 
 async def ask_brain_synthesis(topic: str, top_k: int = 5) -> str:
@@ -901,6 +987,8 @@ REVIEW_TOOL_NAMES = (
     "list_agent_queue",
     "record_agent_decision",
     "search_on_demand_tools",
+    "mark_internalized",
+    "dismiss_with_evidence",
 )
 SETUP_TOOL_NAMES = (
     "omnikeep_scan",
@@ -972,6 +1060,8 @@ ALL_TOOL_FUNCTIONS = {
     "list_agent_queue": list_agent_queue,
     "record_agent_decision": record_agent_decision,
     "search_on_demand_tools": search_on_demand_tools,
+    "mark_internalized": mark_internalized,
+    "dismiss_with_evidence": dismiss_with_evidence,
     "omnikeep_scan": omnikeep_scan,
     "omnikeep_peek": omnikeep_peek,
     "omnikeep_check_sources": omnikeep_check_sources,

@@ -39,3 +39,11 @@ description: 在桌機開發對話處理 OmniKeep 手機端送出的待決／核
 ### 4. 按需召回情境備案
 
 當使用者遇到特定瓶頸（例如大檔案解析太慢、特定框架除錯）時，先呼叫 `search_on_demand_tools(query="<情境關鍵字>")` 查看是否早已收過評估通過的備案工具，命中後再調用。
+
+### 5. 內化即焚清零（Digest-and-Burn 雙向閉環）
+
+OmniKeep 定位為跨專案情報消化爐而非永久死資料倉庫。當收錄內容已完成吸收或確認淘汰時，立即執行清零：
+- **已吸收進目標專案**（寫入 `specs/S-*.md`、`decisions/D-*.md`、專案狀態報告或 commit）：呼叫 MCP `mark_internalized(item_id, target_project, spec_or_commit_ref, purge=True)`（或執行 `python scripts/digest_burn.py internalize <item_id> --project <專案> --ref <路徑或SHA>`），在 `internalized_ledger.jsonl` 留下一行含 `target_project`、`title`、`source_url` 與 `spec_or_commit_ref` 的溯源與防重抓收據後，自動銷毀原始卡片、FTS5 索引、向量與磁碟離線 HTML 快照。
+- **需保留於 `on_demand` 按需召回者**：傳入 `purge=False`（CLI 加 `--no-purge`），僅清除厚重 `content_raw`、`deep_analysis`、向量與磁碟快照／架構圖，保留輕量查詢殼（且不會觸發背景雲端重算向量）。
+- **經實證或授權檢查淘汰者**：呼叫 MCP `dismiss_with_evidence(item_id, evidence, target_project=..., purge=True)`（或執行 `python scripts/digest_burn.py dismiss <item_id> --evidence "<具體反證>"`），寫入墓碑收據防止雷達或子卡自動展開再次抓入。
+- **跨專案雙向對帳檢索**：執行 `python scripts/digest_burn.py ledger --project <專案> --query "<關鍵字>"`（或直接讀取 `internalized_ledger.jsonl`）即可反查已內化或淘汰之歷史來源。

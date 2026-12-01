@@ -277,3 +277,16 @@ def get_snapshot_info(item_id: str) -> Dict[str, Any]:
         }
     except OSError:
         return {"has_snapshot": False, "size_bytes": 0}
+
+
+def delete_html_snapshot(item_id: Any) -> bool:
+    """Removes the stored standalone HTML snapshot for an item if present."""
+    file_path = _snapshot_path(item_id)
+    if file_path is None or not file_path.is_file():
+        return False
+    try:
+        file_path.unlink()
+        return True
+    except OSError as e:
+        logger.warning(f"[Snapshot] Failed to delete snapshot for {item_id}: {e}")
+        return False
