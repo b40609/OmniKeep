@@ -115,9 +115,24 @@ def load_diagram(item_id: Any) -> Optional[str]:
     return with_policy(path.read_text(encoding="utf-8", errors="replace"))
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    return bool(callable(is_junc) and is_junc())
+
+
 def delete_diagram(item_id: Any) -> bool:
-    path = _path(item_id)
-    if not path or not path.is_file():
+    if not isinstance(item_id, (str, int)) or not _ITEM_ID.fullmatch(str(item_id)):
+        return False
+    snap_dir = Path(settings.SNAPSHOT_DIR)
+    if not snap_dir.exists() or _is_link_or_junction(snap_dir) or not snap_dir.is_dir():
+        return False
+    diag_dir = snap_dir / "diagrams"
+    if not diag_dir.exists() or _is_link_or_junction(diag_dir) or not diag_dir.is_dir():
+        return False
+    path = diag_dir / f"{item_id}.html"
+    if not path.exists() or _is_link_or_junction(path) or not path.is_file():
         return False
     try:
         path.unlink()

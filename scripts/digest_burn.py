@@ -10,7 +10,7 @@ import sys
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -21,11 +21,13 @@ from app.database import get_db_connection  # noqa: E402
 from app.digest_burn import (  # noqa: E402
     compact_and_prune_storage,
     dismiss_with_evidence,
+    fetch_merged_subtree,
     iter_managed_snapshot_files,
     ledger_path,
     list_burned_ledger,
     mark_internalized,
 )
+from app.file_lock import FileLock  # noqa: E402
 
 
 def _backup_before_write(tag: str) -> Path:
@@ -111,11 +113,26 @@ def cmd_compact(yes: bool, allow_online: bool) -> int:
     if not yes:
         print("Dry run: nothing changed. Pass --yes to back up DB/snapshots and execute compact.")
         return cmd_status()
-    bdir = _backup_before_write("compact")
-    res = compact_and_prune_storage(require_offline=not allow_online)
-    res["backup_dir"] = str(bdir)
-    print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0
+
+    worker_lock: Optional[FileLock] = None
+    if not allow_online:
+        worker_lock = FileLock(f"{settings.DATABASE_PATH}.worker.lock")
+        if not worker_lock.acquire():
+            raise RuntimeError(
+                "OmniKeep 伺服器正在運行中；請先停止服務後再執行 compact，避免線上鎖衝突與新快照競態。"
+            )
+    try:
+        bdir = _backup_before_write("compact")
+        res = compact_and_prune_storage(
+            require_offline=not allow_online,
+            _worker_lock_already_held=worker_lock is not None,
+        )
+        res["backup_dir"] = str(bdir)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        if worker_lock is not None:
+            worker_lock.release()
 
 
 def _load_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
@@ -134,6 +151,7 @@ def _load_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
     else:
         records = [json.loads(ln) for ln in raw_text.splitlines() if ln.strip()]
 
+    seen_ids: Set[str] = set()
     validated: List[Dict[str, Any]] = []
     for idx, rec in enumerate(records, 1):
         if not isinstance(rec, dict):
@@ -144,10 +162,21 @@ def _load_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
         ref = str(rec.get("spec_or_commit_ref") or rec.get("ref") or "").strip()
         evidence = str(rec.get("evidence") or "").strip()
         note = str(rec.get("note") or "").strip()
-        purge = bool(rec.get("purge", True))
+
+        if "purge" in rec:
+            raw_purge = rec["purge"]
+            if not isinstance(raw_purge, bool):
+                raise ValueError(f"第 {idx} 筆 ({iid}) purge 必須為 JSON 布林值 true 或 false，收到 {raw_purge!r}")
+            purge = raw_purge
+        else:
+            purge = True
 
         if not iid:
             raise ValueError(f"第 {idx} 筆缺少 item_id")
+        if iid in seen_ids:
+            raise ValueError(f"第 {idx} 筆 ({iid}) 於清單中重複出現")
+        seen_ids.add(iid)
+
         if disp not in ("internalized", "dismissed"):
             raise ValueError(f"第 {idx} 筆 ({iid}) disposition 必須為 'internalized' 或 'dismissed'")
         if disp == "internalized":
@@ -173,67 +202,99 @@ def _load_manifest(manifest_path: Path) -> List[Dict[str, Any]]:
 
 def cmd_batch(manifest: str, yes: bool, allow_online: bool) -> int:
     entries = _load_manifest(Path(manifest))
+    explicit_ids: Set[str] = {e["item_id"] for e in entries}
     by_proj: Dict[str, int] = {}
     by_disp: Dict[str, int] = {"internalized": 0, "dismissed": 0}
+    by_purge: Dict[str, int] = {"purge": 0, "keep_shell": 0}
     for e in entries:
         by_disp[e["disposition"]] = by_disp.get(e["disposition"], 0) + 1
         by_proj[e["target_project"]] = by_proj.get(e["target_project"], 0) + 1
+        if e["purge"]:
+            by_purge["purge"] += 1
+        else:
+            by_purge["keep_shell"] += 1
+
+    implicit_merged_ids: Set[str] = set()
+    if Path(settings.DATABASE_PATH).is_file():
+        with closing(get_db_connection()) as conn:
+            for e in entries:
+                if e["purge"]:
+                    for ch in fetch_merged_subtree(conn, e["item_id"]):
+                        cid = str(ch["id"])
+                        if cid not in explicit_ids:
+                            implicit_merged_ids.add(cid)
 
     plan: Dict[str, Any] = {
         "manifest": str(Path(manifest).resolve()),
         "dry_run": not yes,
         "manifest_entries": len(entries),
         "by_disposition": by_disp,
+        "by_purge": by_purge,
         "by_project": by_proj,
+        "implicit_merged_duplicates_count": len(implicit_merged_ids),
     }
     if not yes:
         print("Dry run: manifest validated, nothing changed. Pass --yes after owner confirmation to execute.")
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
 
-    bdir = _backup_before_write("batch-burn")
-    executed = 0
-    already_burned = 0
-    for e in entries:
-        if e["disposition"] == "internalized":
-            res = mark_internalized(
-                item_id=e["item_id"],
-                target_project=e["target_project"],
-                spec_or_commit_ref=e["spec_or_commit_ref"],
-                purge=e["purge"],
-                note=e["note"],
-            )
-        else:
-            res = dismiss_with_evidence(
-                item_id=e["item_id"],
-                evidence=e["evidence"],
-                target_project=e["target_project"],
-                purge=e["purge"],
-                note=e["note"],
-            )
-        if res.get("already_burned"):
-            already_burned += 1
-        else:
-            executed += 1
+    worker_lock: Optional[FileLock] = FileLock(f"{settings.DATABASE_PATH}.worker.lock")
+    got_offline_lock = worker_lock.acquire()
+    if not got_offline_lock:
+        worker_lock = None
 
-    compaction: Optional[Dict[str, Any]] = None
-    compact_skipped_reason = ""
     try:
-        compaction = compact_and_prune_storage(require_offline=not allow_online)
-    except RuntimeError as exc:
-        compact_skipped_reason = str(exc)
+        bdir = _backup_before_write("batch-burn")
+        executed = 0
+        already_burned = 0
+        for e in entries:
+            if e["disposition"] == "internalized":
+                res = mark_internalized(
+                    item_id=e["item_id"],
+                    target_project=e["target_project"],
+                    spec_or_commit_ref=e["spec_or_commit_ref"],
+                    purge=e["purge"],
+                    note=e["note"],
+                    skip_merged_ids=explicit_ids,
+                )
+            else:
+                res = dismiss_with_evidence(
+                    item_id=e["item_id"],
+                    evidence=e["evidence"],
+                    target_project=e["target_project"],
+                    purge=e["purge"],
+                    note=e["note"],
+                    skip_merged_ids=explicit_ids,
+                )
+            if res.get("already_burned"):
+                already_burned += 1
+            else:
+                executed += 1
 
-    out: Dict[str, Any] = {
-        **plan,
-        "backup_dir": str(bdir),
-        "burned_executed": executed,
-        "already_burned": already_burned,
-        "compaction": compaction,
-    }
-    if compact_skipped_reason:
-        out["compact_skipped"] = compact_skipped_reason
-    print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0
+        compaction: Optional[Dict[str, Any]] = None
+        compact_skipped_reason = ""
+        if got_offline_lock or allow_online:
+            compaction = compact_and_prune_storage(
+                require_offline=not allow_online,
+                _worker_lock_already_held=got_offline_lock,
+            )
+        else:
+            compact_skipped_reason = "伺服器在線中，已略過離線快照清理與 VACUUM（請於停機後執行 compact --yes）"
+
+        out: Dict[str, Any] = {
+            **plan,
+            "backup_dir": str(bdir),
+            "burned_executed": executed,
+            "already_burned": already_burned,
+            "compaction": compaction,
+        }
+        if compact_skipped_reason:
+            out["compact_skipped"] = compact_skipped_reason
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        if worker_lock is not None:
+            worker_lock.release()
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -266,12 +327,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     p_cmp = sub.add_parser("compact", help="Remove orphan snapshots/diagrams, empty digests, rebuild FTS5/vec0, VACUUM")
     p_cmp.add_argument("--yes", action="store_true", help="Execute after creating full backup")
-    p_cmp.add_argument("--allow-online", action="store_true", help="Allow running without holding offline worker lock")
+    p_cmp.add_argument("--allow-online", action="store_true", help="Run DB-only safe cleanup without offline lock")
 
     p_bat = sub.add_parser("batch", help="Execute verified Digest-and-Burn manifest (.json or .jsonl)")
     p_bat.add_argument("--manifest", required=True, help="Path to verified JSON/JSONL disposition manifest")
     p_bat.add_argument("--yes", action="store_true", help="Execute after creating full backup")
-    p_bat.add_argument("--allow-online", action="store_true", help="Allow post-batch compact without offline lock")
+    p_bat.add_argument("--allow-online", action="store_true", help="Run DB-only safe post-cleanup without offline lock")
 
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
@@ -305,7 +366,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return cmd_compact(yes=bool(args.yes), allow_online=bool(args.allow_online))
         if args.cmd == "batch":
             return cmd_batch(manifest=args.manifest, yes=bool(args.yes), allow_online=bool(args.allow_online))
-    except (ValueError, RuntimeError, sqlite3.Error) as exc:
+    except (ValueError, RuntimeError, sqlite3.Error, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     return 1

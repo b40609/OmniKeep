@@ -1,16 +1,16 @@
-"""Digest-and-Burn closed loop: record verifiable receipt to JSONL ledger, then purge DB & disk bloat.
+"""Digest-and-Burn closed loop: Transactional Outbox + JSONL ledger + zero-orphan storage purge.
 
 OmniKeep serves as a cross-project intelligence digest furnace rather than a dead archive:
 1. Extract actionable upgrades into target project specs/decisions/reports;
 2. Call `mark_internalized(item_id, target_project, spec_or_commit_ref, purge=True)` or
    `dismiss_with_evidence(item_id, evidence, target_project="", purge=True)`;
-3. After the SQLite transaction succeeds, one compact JSON line is appended under cross-process
-   file lock to `internalized_ledger.jsonl` (carrying `target_project`, `title`, `source_url`,
-   and `spec_or_commit_ref` for bidirectional reconciliation and anti-zombie deduplication),
-   while heavy `content_raw`, FTS5 trigrams, `sqlite-vec` chunks, and disk snapshots are wiped.
+3. Inside ONE SQLite `BEGIN IMMEDIATE` transaction, the target item(s) are deleted (or slimmed)
+   AND replayable receipts (preserving any `item_evaluations` such as `approve_l2`) are written
+   to `burn_outbox`, then flushed with `fsync` deduplication to `internalized_ledger.jsonl`.
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -20,11 +20,11 @@ import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from app.config import BASE_DIR, settings
-from app.database import delete_item, get_db_connection, get_item_by_id, update_item_field
+from app.database import _delete_item_rows_in_tx, get_db_connection
 from app.deep_diagram import PAGE_POLICY, delete_diagram
 from app.file_lock import FileLock
 from app.snapshot import delete_html_snapshot
@@ -36,15 +36,13 @@ _HEX12_ID = re.compile(r"^[0-9a-f]{12}$")
 _SAFE_STEM = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 _HTTP_PREFIX = re.compile(r"^https?://", re.IGNORECASE)
 
-# Cache keyed by (ledger_path_str, mtime_ns, size) ->
-#   (by_item_id, by_page_canon, by_loose_page, by_repo_root_canon)
 _LedgerIndex = Tuple[
     Dict[str, Dict[str, Any]],
     Dict[str, Dict[str, Any]],
     Dict[str, Dict[str, Any]],
     Dict[str, Dict[str, Any]],
 ]
-_LEDGER_CACHE: Optional[Tuple[Tuple[str, int, int], _LedgerIndex]] = None
+_LEDGER_CACHE: Optional[Tuple[Tuple[str, int, int, int], _LedgerIndex]] = None
 
 
 def ledger_path() -> Path:
@@ -81,8 +79,113 @@ def _acquire_ledger_lock(timeout_sec: float = 5.0) -> Iterator[None]:
         lock.release()
 
 
+def _ensure_outbox_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS burn_outbox (
+            item_id TEXT PRIMARY KEY,
+            receipt_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _read_outbox_entries() -> List[Dict[str, Any]]:
+    db_file = Path(settings.DATABASE_PATH)
+    if not db_file.is_file():
+        return []
+    try:
+        with closing(get_db_connection()) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'burn_outbox'"
+            ).fetchone()
+            if not row:
+                return []
+            rows = conn.execute(
+                "SELECT item_id, receipt_json FROM burn_outbox ORDER BY created_at ASC, rowid ASC"
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            obj = json.loads(r["receipt_json"])
+            if isinstance(obj, dict):
+                out.append(obj)
+        except ValueError:
+            continue
+    return out
+
+
+def _fsync_strict(fd: int) -> None:
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno in (errno.EINVAL, errno.EBADF, getattr(errno, "ENOTSUP", -1)):
+            return
+        raise
+
+
+def _append_dedup_to_ledger_file(entries: List[Dict[str, Any]]) -> Path:
+    p = ledger_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+
+    existing_keys: Set[Tuple[str, bool]] = set()
+    needs_leading_nl = False
+    if p.is_file():
+        raw_bytes = p.read_bytes()
+        if raw_bytes and not raw_bytes.endswith(b"\n"):
+            needs_leading_nl = True
+        for ln in raw_bytes.decode("utf-8", errors="replace").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("item_id"):
+                existing_keys.add((str(obj["item_id"]), bool(obj.get("purged", True))))
+
+    to_write = [
+        e for e in entries
+        if (str(e.get("item_id") or ""), bool(e.get("purged", True))) not in existing_keys
+    ]
+    if not to_write and not needs_leading_nl:
+        return p
+
+    prefix = "\n" if needs_leading_nl else ""
+    payload = prefix + "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in to_write)
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        _fsync_strict(fh.fileno())
+    _invalidate_cache()
+    return p
+
+
+def flush_burn_outbox(*, strict: bool = False) -> int:
+    """Replay any committed `burn_outbox` receipts to `internalized_ledger.jsonl` and clear them."""
+    pending = _read_outbox_entries()
+    if not pending:
+        return 0
+    try:
+        _append_dedup_to_ledger_file(pending)
+        ids = [str(e["item_id"]) for e in pending if e.get("item_id")]
+        if ids:
+            with closing(get_db_connection()) as conn, conn:
+                marks = ",".join("?" for _ in ids)
+                conn.execute(f"DELETE FROM burn_outbox WHERE item_id IN ({marks})", ids)
+        _invalidate_cache()
+        return len(ids)
+    except (OSError, sqlite3.Error):
+        if strict:
+            raise
+        return 0
+
+
 def _safe_page_canon(url: str) -> str:
-    """Canonicalize a page URL without extracting embedded URLs from non-HTTP internal schemes."""
     clean = (url or "").strip()
     if not clean:
         return ""
@@ -95,11 +198,6 @@ def _safe_page_canon(url: str) -> str:
 
 
 def _safe_repo_root_canon(url: str) -> str:
-    """Return repo-level canonical URL ONLY when `url` itself points to the repository root.
-
-    Dismissing a single issue/PR/discussion page (e.g. `github.com/org/repo/issues/123`) must NOT
-    block future fan-out of the entire `org/repo` project.
-    """
     clean = (url or "").strip()
     if not clean or not _HTTP_PREFIX.match(clean):
         return ""
@@ -124,7 +222,6 @@ def _safe_repo_lookup_canon(url: str) -> str:
 
 
 def _loose_http_key(canon: str) -> str:
-    """Scheme- and `www.`-insensitive key for general web URLs so http/www variants match."""
     if not canon or not _HTTP_PREFIX.match(canon):
         return ""
     try:
@@ -146,81 +243,84 @@ def _loose_http_key(canon: str) -> str:
     return f"{netloc}{path}{query}"
 
 
+def _index_entry(
+    entry: Dict[str, Any],
+    by_id: Dict[str, Dict[str, Any]],
+    by_page: Dict[str, Dict[str, Any]],
+    by_loose: Dict[str, Dict[str, Any]],
+    by_repo: Dict[str, Dict[str, Any]],
+) -> None:
+    iid = str(entry.get("item_id") or "").strip()
+    if iid:
+        by_id[iid] = entry
+    raw_u = str(entry.get("source_url") or entry.get("url") or "").strip()
+    page_c = str(entry.get("canonical_url") or "").strip() or _safe_page_canon(raw_u)
+    if page_c:
+        by_page[page_c] = entry
+        lk = _loose_http_key(page_c)
+        if lk:
+            by_loose[lk] = entry
+    repo_c = (
+        str(entry.get("repo_canonical_url") or "").strip()
+        if "repo_canonical_url" in entry
+        else _safe_repo_root_canon(raw_u)
+    )
+    if repo_c:
+        by_repo[repo_c] = entry
+
+
 def _load_ledger_index() -> _LedgerIndex:
     global _LEDGER_CACHE
+    outbox = _read_outbox_entries()
     p = ledger_path()
-    empty: _LedgerIndex = ({}, {}, {}, {})
-    if not p.is_file():
-        return empty
-    try:
-        st = p.stat()
-    except OSError:
-        return empty
+    mtime_ns, fsize = 0, -1
+    if p.is_file():
+        try:
+            st = p.stat()
+            mtime_ns, fsize = st.st_mtime_ns, st.st_size
+        except OSError:
+            pass
 
-    cache_key = (str(p.resolve()), st.st_mtime_ns, st.st_size)
-    if _LEDGER_CACHE is not None and _LEDGER_CACHE[0] == cache_key:
+    if fsize < 0 and not outbox:
+        return {}, {}, {}, {}
+
+    cache_key = (str(p), mtime_ns, fsize, len(outbox))
+    if _LEDGER_CACHE is not None and _LEDGER_CACHE[0] == cache_key and not outbox:
         return _LEDGER_CACHE[1]
 
     by_id: Dict[str, Dict[str, Any]] = {}
     by_page: Dict[str, Dict[str, Any]] = {}
     by_loose: Dict[str, Dict[str, Any]] = {}
     by_repo: Dict[str, Dict[str, Any]] = {}
-    try:
-        text = p.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return empty
 
-    for line in text.splitlines():
-        s = line.strip()
-        if not s:
-            continue
+    if p.is_file():
         try:
-            entry = json.loads(s)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict):
-            continue
-        iid = str(entry.get("item_id") or "").strip()
-        if iid:
-            by_id[iid] = entry
-        raw_u = str(entry.get("source_url") or entry.get("url") or "").strip()
-        page_c = str(entry.get("canonical_url") or "").strip() or _safe_page_canon(raw_u)
-        if page_c:
-            by_page[page_c] = entry
-            lk = _loose_http_key(page_c)
-            if lk:
-                by_loose[lk] = entry
-        repo_c = (
-            str(entry.get("repo_canonical_url") or "").strip()
-            if "repo_canonical_url" in entry
-            else _safe_repo_root_canon(raw_u)
-        )
-        if repo_c:
-            by_repo[repo_c] = entry
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        for line in text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                entry = json.loads(s)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                _index_entry(entry, by_id, by_page, by_loose, by_repo)
+
+    for ob_entry in outbox:
+        _index_entry(ob_entry, by_id, by_page, by_loose, by_repo)
 
     built: _LedgerIndex = (by_id, by_page, by_loose, by_repo)
-    _LEDGER_CACHE = (cache_key, built)
+    if not outbox:
+        _LEDGER_CACHE = (cache_key, built)
     return built
 
 
 def _invalidate_cache() -> None:
     global _LEDGER_CACHE
     _LEDGER_CACHE = None
-
-
-def _append_ledger_entries(entries: List[Dict[str, Any]]) -> Path:
-    p = ledger_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    payload = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries)
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(payload)
-        fh.flush()
-        try:
-            os.fsync(fh.fileno())
-        except OSError:
-            pass
-    _invalidate_cache()
-    return p
 
 
 def get_burned_entry_by_item_id(item_id: str) -> Optional[Dict[str, Any]]:
@@ -259,27 +359,39 @@ def list_burned_ledger(
     target_project: str = "",
     query: str = "",
 ) -> List[Dict[str, Any]]:
-    """Return newest ledger entries first, filtered by `target_project` and optional `query`."""
+    """Return newest ledger entries first (including unflushed outbox receipts), filtered by project/query."""
+    flush_burn_outbox(strict=False)
     p = ledger_path()
-    if not p.is_file():
-        return []
-    try:
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
+    combined: List[Dict[str, Any]] = []
+    seen_ids: Set[Tuple[str, bool]] = set()
+
+    if p.is_file():
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for raw in lines:
+            s = raw.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                combined.append(obj)
+                if obj.get("item_id"):
+                    seen_ids.add((str(obj["item_id"]), bool(obj.get("purged", True))))
+
+    for ob in _read_outbox_entries():
+        key = (str(ob.get("item_id") or ""), bool(ob.get("purged", True)))
+        if key not in seen_ids:
+            combined.append(ob)
+
     proj_filter = (target_project or "").strip().lower()
     terms = [t.casefold() for t in (query or "").strip().split() if t.strip()]
     out: List[Dict[str, Any]] = []
-    for raw in reversed(lines):
-        s = raw.strip()
-        if not s:
-            continue
-        try:
-            obj = json.loads(s)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict):
-            continue
+    for obj in reversed(combined):
         if proj_filter and str(obj.get("target_project") or "").strip().lower() != proj_filter:
             continue
         if terms:
@@ -307,39 +419,109 @@ def list_burned_ledger(
     return out
 
 
-def _slim_item_in_place(item_id: str, agent_status: str) -> None:
-    """Keep a minimal shell row (purge=False) while deleting raw content, deep analysis, vectors, and disk HTML."""
-    from app.vector import delete_item_embeddings, load_vec_extension
+def _slim_item_rows_in_tx(
+    conn: sqlite3.Connection,
+    item_id: str,
+    agent_status: str,
+    now: str,
+    has_vec: bool,
+    extra_user_note: str = "",
+) -> None:
+    from app.vector import delete_item_embeddings
 
-    now = _now_iso()
-    with closing(get_db_connection()) as conn, conn:
-        has_vec = load_vec_extension(conn)
-        conn.execute("BEGIN IMMEDIATE")
-        delete_item_embeddings(conn, [item_id], has_vec)
-        conn.execute(
-            """
-            UPDATE items
-            SET content_raw = '',
-                deep_analysis = '',
-                is_read = 1,
-                archived_at = COALESCE(archived_at, ?),
-                agent_status = ?,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (now, agent_status, now, item_id),
+    delete_item_embeddings(conn, [item_id], has_vec)
+    conn.execute(
+        """
+        UPDATE items
+        SET content_raw = '',
+            deep_analysis = '',
+            is_read = 1,
+            archived_at = COALESCE(archived_at, ?),
+            agent_status = ?,
+            user_note = CASE WHEN ? != '' AND COALESCE(user_note, '') = '' THEN ? ELSE user_note END,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (now, agent_status, extra_user_note, extra_user_note, now, item_id),
+    )
+
+
+def fetch_merged_subtree(conn: sqlite3.Connection, root_id: str) -> List[Dict[str, Any]]:
+    """Recursively enumerate all items merged directly or transitively (`C -> B -> A`) into `root_id`."""
+    rows = conn.execute(
+        """
+        WITH RECURSIVE merged_tree(id, url, title_l1, summary_l1, agent_status, user_note, depth) AS (
+            SELECT id, url, title_l1, summary_l1, agent_status, user_note, 1
+            FROM items
+            WHERE merged_into_id = ?
+            UNION ALL
+            SELECT i.id, i.url, i.title_l1, i.summary_l1, i.agent_status, i.user_note, mt.depth + 1
+            FROM items i
+            JOIN merged_tree mt ON i.merged_into_id = mt.id
+            WHERE mt.depth < 16
         )
-    delete_html_snapshot(item_id)
-    delete_diagram(item_id)
+        SELECT id, url, title_l1, summary_l1, agent_status, user_note
+        FROM merged_tree
+        ORDER BY depth DESC
+        """,
+        (root_id,),
+    ).fetchall()
+    seen: Set[str] = set()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        cid = str(r["id"])
+        if cid != root_id and cid not in seen:
+            seen.add(cid)
+            out.append(dict(r))
+    return out
 
 
-def _fetch_merged_children(primary_id: str) -> List[Dict[str, Any]]:
-    with closing(get_db_connection()) as conn:
-        rows = conn.execute(
-            "SELECT id, url, title_l1, summary_l1, agent_status FROM items WHERE merged_into_id = ?",
-            (primary_id,),
-        ).fetchall()
-    return [dict(r) for r in rows]
+def _fetch_item_evaluations_snapshot(conn: sqlite3.Connection, item_id: str) -> List[Dict[str, Any]]:
+    """Capture L0/L1/L2 evaluations and mobile sign-off (`approve_l2`, `trigger_when`, etc.) before hard delete."""
+    rows = conn.execute(
+        """
+        SELECT id, eval_track, adapter, status, target_repo, target_url, security_badge,
+               decision, decision_note, trigger_when, decided_at,
+               l0_json, l1_json, l2_request_json, l2_result_json, created_at, updated_at
+        FROM item_evaluations
+        WHERE item_id = ?
+        ORDER BY created_at ASC, rowid ASC
+        """,
+        (item_id,),
+    ).fetchall()
+    snapshots: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        snap: Dict[str, Any] = {
+            "id": d["id"],
+            "eval_track": d.get("eval_track") or "",
+            "adapter": d.get("adapter") or "",
+            "status": d.get("status") or "",
+            "target_repo": d.get("target_repo") or "",
+            "target_url": d.get("target_url") or "",
+            "security_badge": d.get("security_badge") or "",
+            "decision": d.get("decision") or "",
+            "decision_note": d.get("decision_note") or "",
+            "trigger_when": d.get("trigger_when") or "",
+            "decided_at": d.get("decided_at") or "",
+            "created_at": d.get("created_at") or "",
+            "updated_at": d.get("updated_at") or "",
+        }
+        for jcol, out_key in (
+            ("l0_json", "l0"),
+            ("l1_json", "l1"),
+            ("l2_request_json", "l2_request"),
+            ("l2_result_json", "l2_result"),
+        ):
+            raw_j = d.get(jcol) or "{}"
+            try:
+                parsed = json.loads(raw_j)
+            except ValueError:
+                parsed = {}
+            if parsed:
+                snap[out_key] = parsed
+        snapshots.append(snap)
+    return snapshots
 
 
 def _build_receipt(
@@ -355,6 +537,7 @@ def _build_receipt(
     purge: bool,
     note: str = "",
     merged_into_id: str = "",
+    evaluations: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     is_internalized = disposition == "internalized"
     title_trim = title[:160]
@@ -378,11 +561,13 @@ def _build_receipt(
         "purged": bool(purge),
     }
     if not is_internalized:
-        entry["evidence"] = ref[:300]
+        entry["evidence"] = ref_trim
     if note:
         entry["note"] = note[:300]
     if merged_into_id:
         entry["merged_into_id"] = merged_into_id
+    if evaluations:
+        entry["evaluations"] = evaluations
     return entry
 
 
@@ -394,7 +579,10 @@ def _execute_disposition(
     ref: str,
     purge: bool,
     note: str = "",
+    skip_merged_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
+    from app.vector import load_vec_extension
+
     clean_id = (item_id or "").strip()
     if not clean_id:
         raise ValueError("item_id 不能為空")
@@ -407,86 +595,142 @@ def _execute_disposition(
         raise ValueError("target_project 不能為空（必須指明內化至哪個目標專案）")
     effective_proj = clean_proj or "rejected"
     clean_note = (note or "").strip()
+    explicit_skip = skip_merged_ids or set()
 
     with _acquire_ledger_lock():
-        prior = get_burned_entry_by_item_id(clean_id)
-        item = get_item_by_id(clean_id)
-        if not item:
-            if prior is not None:
-                return {
-                    "ok": True,
-                    "already_burned": True,
-                    "purged": bool(prior.get("purged", True)),
-                    "entry": prior,
-                }
-            raise ValueError(f"找不到 ID 為「{clean_id}」的收藏，且吸收帳本亦無紀錄")
+        # First attempt best-effort replay of any prior outbox items
+        flush_burn_outbox(strict=False)
 
-        if prior is not None and (bool(prior.get("purged", False)) or not purge):
-            return {
-                "ok": True,
-                "already_burned": True,
-                "purged": bool(prior.get("purged", False)),
-                "entry": prior,
-            }
+        files_to_clean: List[str] = []
+        merged_burned = 0
 
-        ts = _now_iso()
-        merged_children = _fetch_merged_children(clean_id)
+        with closing(get_db_connection()) as conn:
+            has_vec = load_vec_extension(conn)
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                _ensure_outbox_table(conn)
 
-        # 1. Execute DB mutation FIRST and persist each deleted row's receipt immediately
-        #    so neither a primary failure nor a child failure leaves unrecorded state.
-        if purge:
-            for child in merged_children:
-                cid = str(child["id"])
-                delete_item(cid)
-                _append_ledger_entries([
-                    _build_receipt(
-                        ts=ts,
-                        disposition=disposition,
-                        item_id=cid,
-                        title=str(child.get("title_l1") or ""),
-                        summary=str(child.get("summary_l1") or ""),
-                        url_raw=str(child.get("url") or ""),
-                        target_project=effective_proj,
-                        ref=clean_ref,
-                        purge=True,
-                        note=clean_note,
-                        merged_into_id=clean_id,
+                row = conn.execute(
+                    "SELECT id, url, title_l1, summary_l1, agent_status, user_note FROM items WHERE id = ?",
+                    (clean_id,),
+                ).fetchone()
+                prior = get_burned_entry_by_item_id(clean_id)
+
+                if row is None:
+                    if prior is not None:
+                        flush_burn_outbox(strict=True)
+                        return {
+                            "ok": True,
+                            "already_burned": True,
+                            "purged": bool(prior.get("purged", True)),
+                            "entry": prior,
+                        }
+                    raise ValueError(f"找不到 ID 為「{clean_id}」的收藏，且吸收帳本亦無紀錄")
+
+                if prior is not None and (bool(prior.get("purged", False)) or not purge):
+                    flush_burn_outbox(strict=True)
+                    return {
+                        "ok": True,
+                        "already_burned": True,
+                        "purged": bool(prior.get("purged", False)),
+                        "entry": prior,
+                    }
+
+                item = dict(row)
+                ts = _now_iso()
+                subtree = fetch_merged_subtree(conn, clean_id)
+                cascade_children: List[Dict[str, Any]] = []
+                for ch in subtree:
+                    cid = str(ch["id"])
+                    if cid in explicit_skip:
+                        # Manifest explicitly governs `cid`; detach so it keeps its own disposition/purge
+                        conn.execute("UPDATE items SET merged_into_id = '' WHERE id = ?", (cid,))
+                    else:
+                        cascade_children.append(ch)
+
+                main_evals = _fetch_item_evaluations_snapshot(conn, clean_id) if purge else []
+                outbox_rows: List[Tuple[str, str, str]] = []
+
+                if purge:
+                    for child in cascade_children:
+                        cid = str(child["id"])
+                        ch_evals = _fetch_item_evaluations_snapshot(conn, cid)
+                        _delete_item_rows_in_tx(conn, cid, has_vec)
+                        ch_receipt = _build_receipt(
+                            ts=ts,
+                            disposition=disposition,
+                            item_id=cid,
+                            title=str(child.get("title_l1") or ""),
+                            summary=str(child.get("summary_l1") or ""),
+                            url_raw=str(child.get("url") or ""),
+                            target_project=effective_proj,
+                            ref=clean_ref,
+                            purge=True,
+                            note=clean_note,
+                            merged_into_id=clean_id,
+                            evaluations=ch_evals,
+                        )
+                        outbox_rows.append((cid, json.dumps(ch_receipt, ensure_ascii=False), ts))
+                        files_to_clean.append(cid)
+                        merged_burned += 1
+
+                    _delete_item_rows_in_tx(conn, clean_id, has_vec)
+                    files_to_clean.append(clean_id)
+                else:
+                    cur_agent = str(item.get("agent_status") or "")
+                    if disposition == "internalized":
+                        next_status = "on_demand" if cur_agent == "on_demand" else "adopted"
+                    else:
+                        next_status = "rejected"
+                    for child in cascade_children:
+                        cid = str(child["id"])
+                        _slim_item_rows_in_tx(conn, cid, next_status, ts, has_vec)
+                        files_to_clean.append(cid)
+                    _slim_item_rows_in_tx(
+                        conn,
+                        clean_id,
+                        next_status,
+                        ts,
+                        has_vec,
+                        extra_user_note=clean_note[:500] if clean_note else "",
                     )
-                ])
-            delete_item(clean_id)
-        else:
-            cur_agent = str(item.get("agent_status") or "")
-            if disposition == "internalized":
-                next_status = "on_demand" if cur_agent == "on_demand" else "adopted"
-            else:
-                next_status = "rejected"
-            for child in merged_children:
-                _slim_item_in_place(str(child["id"]), agent_status=next_status)
-            _slim_item_in_place(clean_id, agent_status=next_status)
-            if clean_note and not item.get("user_note"):
-                update_item_field(clean_id, {"user_note": clean_note[:500]})
+                    files_to_clean.append(clean_id)
 
-        main_entry = _build_receipt(
-            ts=ts,
-            disposition=disposition,
-            item_id=clean_id,
-            title=str(item.get("title_l1") or ""),
-            summary=str(item.get("summary_l1") or ""),
-            url_raw=str(item.get("url") or ""),
-            target_project=effective_proj,
-            ref=clean_ref,
-            purge=purge,
-            note=clean_note,
-        )
+                main_entry = _build_receipt(
+                    ts=ts,
+                    disposition=disposition,
+                    item_id=clean_id,
+                    title=str(item.get("title_l1") or ""),
+                    summary=str(item.get("summary_l1") or ""),
+                    url_raw=str(item.get("url") or ""),
+                    target_project=effective_proj,
+                    ref=clean_ref,
+                    purge=purge,
+                    note=clean_note,
+                    evaluations=main_evals,
+                )
+                outbox_rows.append((clean_id, json.dumps(main_entry, ensure_ascii=False), ts))
+                conn.executemany(
+                    "INSERT OR REPLACE INTO burn_outbox (item_id, receipt_json, created_at) VALUES (?, ?, ?)",
+                    outbox_rows,
+                )
 
-        # 2. Persist primary receipt under the cross-process lock after DB state is committed.
-        path = _append_ledger_entries([main_entry])
+        # Clean disk attachments after DB commit (junction-safe)
+        for fid in files_to_clean:
+            delete_html_snapshot(fid)
+            delete_diagram(fid)
+
+        _invalidate_cache()
+        # Flush durable outbox receipts to JSONL with strict fsync; if disk fails here,
+        # receipts remain safely in `burn_outbox` for immediate anti-zombie protection & retry replay!
+        flush_burn_outbox(strict=True)
+        path = ledger_path()
 
     return {
         "ok": True,
         "already_burned": False,
         "purged": bool(purge),
-        "merged_burned_count": len(merged_children) if purge else 0,
+        "merged_burned_count": merged_burned,
         "ledger_path": str(path),
         "entry": main_entry,
     }
@@ -498,6 +742,8 @@ def mark_internalized(
     spec_or_commit_ref: str,
     purge: bool = True,
     note: str = "",
+    *,
+    skip_merged_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """Record an item as internalized into `target_project` (`spec_or_commit_ref`) and burn raw data."""
     return _execute_disposition(
@@ -507,6 +753,7 @@ def mark_internalized(
         ref=spec_or_commit_ref,
         purge=purge,
         note=note,
+        skip_merged_ids=skip_merged_ids,
     )
 
 
@@ -516,6 +763,8 @@ def dismiss_with_evidence(
     target_project: str = "",
     purge: bool = True,
     note: str = "",
+    *,
+    skip_merged_ids: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """Record an item as dismissed with concrete counter-evidence and burn raw data."""
     return _execute_disposition(
@@ -525,6 +774,7 @@ def dismiss_with_evidence(
         ref=evidence,
         purge=purge,
         note=note,
+        skip_merged_ids=skip_merged_ids,
     )
 
 
@@ -588,23 +838,32 @@ def compact_and_prune_storage(
     prune_empty_digests: bool = True,
     vacuum: bool = True,
     require_offline: bool = True,
+    _worker_lock_already_held: bool = False,
 ) -> Dict[str, Any]:
     """Prune orphan snapshot/diagram HTMLs, empty shell radar_digests, rebuild FTS5/vec0, and VACUUM.
 
-    When `require_offline=True` (default), acquires the server's `.worker.lock` so `DROP TABLE vec_items`
-    and `VACUUM` never race an active OmniKeep web/worker process.
+    Disk snapshot deletion and `DROP TABLE vec_items` run ONLY when offline ownership (`.worker.lock`)
+    is held, eliminating race windows with live ingestion.
     """
     from app.vector import delete_item_embeddings, init_vector_db, load_vec_extension
 
+    flush_burn_outbox(strict=False)
+
     worker_lock: Optional[FileLock] = None
-    if require_offline:
+    has_offline_exclusivity = _worker_lock_already_held
+    if require_offline and not _worker_lock_already_held:
         worker_lock = FileLock(f"{settings.DATABASE_PATH}.worker.lock")
         if not worker_lock.acquire():
             raise RuntimeError(
                 "OmniKeep 伺服器正在運行中；請先停止服務後再執行 compact（或於受控離線視窗執行），避免向量索引重建空窗與鎖衝突。"
             )
+        has_offline_exclusivity = True
 
     try:
+        # Always validate SNAPSHOT_DIR safety upfront
+        if prune_orphan_snapshots:
+            validate_snapshot_root(Path(settings.SNAPSHOT_DIR))
+
         db_file = Path(settings.DATABASE_PATH)
         before_bytes = db_file.stat().st_size if db_file.is_file() else 0
 
@@ -641,31 +900,32 @@ def compact_and_prune_storage(
                     delete_item_embeddings(conn, orphan_emb_ids, has_vec)
                     orphan_embeddings_removed = len(orphan_emb_ids)
 
-                # Rebuild trigram FTS5 segments cleanly inside the write transaction
                 conn.execute("INSERT INTO items_fts(items_fts) VALUES('rebuild')")
-                if has_vec and (require_offline or not alive_ids):
+                if has_vec and has_offline_exclusivity:
                     conn.execute("DROP TABLE IF EXISTS vec_items")
 
-        # Recreate compact vec_items virtual table matching active embedding dimension
-        init_vector_db()
+        if has_offline_exclusivity:
+            init_vector_db()
 
         orphan_snaps_removed = 0
         orphan_snap_bytes = 0
+        snapshots_skipped_online = False
         if prune_orphan_snapshots:
-            for html_file, stem in iter_managed_snapshot_files():
-                if stem not in alive_ids:
-                    if not require_offline and get_item_by_id(stem) is not None:
-                        continue
-                    try:
-                        sz = html_file.stat().st_size
-                        html_file.unlink()
-                        orphan_snaps_removed += 1
-                        orphan_snap_bytes += sz
-                    except OSError:
-                        continue
+            if has_offline_exclusivity:
+                for html_file, stem in iter_managed_snapshot_files():
+                    if stem not in alive_ids:
+                        try:
+                            sz = html_file.stat().st_size
+                            html_file.unlink()
+                            orphan_snaps_removed += 1
+                            orphan_snap_bytes += sz
+                        except OSError:
+                            continue
+            else:
+                snapshots_skipped_online = True
 
         vacuumed = False
-        if vacuum:
+        if vacuum and has_offline_exclusivity:
             with closing(get_db_connection()) as vconn:
                 vconn.isolation_level = None
                 try:
@@ -691,6 +951,7 @@ def compact_and_prune_storage(
             "vacuumed": vacuumed,
             "orphan_snapshots_removed": orphan_snaps_removed,
             "orphan_snapshots_saved_mb": round(orphan_snap_bytes / 1048576.0, 2),
+            "snapshots_skipped_online": snapshots_skipped_online,
             "orphan_embeddings_removed": orphan_embeddings_removed,
             "empty_digests_removed": empty_digests_removed,
             "ledger_entries": len(_load_ledger_index()[0]),

@@ -550,6 +550,16 @@ def init_db():
     #     archived items nobody came back to can be listed later. Both stay NULL until set.
     _ensure_archive_columns(cursor)
 
+    # 33. Transactional outbox for Digest-and-Burn receipts so DB delete + receipt persistence
+    #     commit atomically before flushing to internalized_ledger.jsonl.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS burn_outbox (
+            item_id TEXT PRIMARY KEY,
+            receipt_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
     conn.commit()
     conn.close()
 
@@ -1454,35 +1464,42 @@ def _cleanup_radar_events_for_deleted_items(conn: sqlite3.Connection, deleted_id
     return changed
 
 
+def _delete_item_rows_in_tx(conn: sqlite3.Connection, item_id: str, has_vec: bool) -> bool:
+    """Delete an item's DB rows inside an already-open write transaction."""
+    from app.vector import delete_item_embeddings
+
+    delete_item_embeddings(conn, [item_id], has_vec)
+    # Deleting a parent removes its outgoing citations; deleting a cited child keeps the
+    # surviving parent's citation context intact while clearing the target link (SET NULL).
+    conn.execute("DELETE FROM item_citations WHERE source_parent_id = ?", (item_id,))
+    conn.execute("UPDATE item_citations SET target_item_id = NULL WHERE target_item_id = ?", (item_id,))
+    conn.execute("DELETE FROM item_evaluations WHERE item_id = ?", (item_id,))
+    conn.execute(
+        "DELETE FROM behavior_events WHERE item_id = ? OR proposal_id IN (SELECT id FROM proposals WHERE item_id = ?)",
+        (item_id, item_id),
+    )
+    conn.execute("DELETE FROM proposals WHERE item_id = ?", (item_id,))
+    conn.execute(
+        "UPDATE watch_targets SET fingerprint_item_id = NULL, fingerprint_version = NULL WHERE fingerprint_item_id = ?",
+        (item_id,),
+    )
+    conn.execute("UPDATE ingest_tasks SET item_id = NULL WHERE item_id = ?", (item_id,))
+    conn.execute("UPDATE items SET merged_into_id = '' WHERE merged_into_id = ?", (item_id,))
+    deleted = conn.execute("DELETE FROM items WHERE id = ?", (item_id,)).rowcount > 0
+    if deleted:
+        _cleanup_radar_events_for_deleted_items(conn, {item_id})
+    return deleted
+
+
 def delete_item(item_id: str) -> bool:
     from app.deep_diagram import delete_diagram
     from app.snapshot import delete_html_snapshot
-    from app.vector import delete_item_embeddings, load_vec_extension
+    from app.vector import load_vec_extension
 
     with closing(get_db_connection()) as conn, conn:
         has_vec = load_vec_extension(conn)
         conn.execute("BEGIN IMMEDIATE")
-        # The item's vectors, citations, evaluations, events and empty radar clusters go with it.
-        delete_item_embeddings(conn, [item_id], has_vec)
-        # Deleting a parent removes its outgoing citations; deleting a cited child keeps the
-        # surviving parent's citation context intact while clearing the target link (SET NULL).
-        conn.execute("DELETE FROM item_citations WHERE source_parent_id = ?", (item_id,))
-        conn.execute("UPDATE item_citations SET target_item_id = NULL WHERE target_item_id = ?", (item_id,))
-        conn.execute("DELETE FROM item_evaluations WHERE item_id = ?", (item_id,))
-        conn.execute(
-            "DELETE FROM behavior_events WHERE item_id = ? OR proposal_id IN (SELECT id FROM proposals WHERE item_id = ?)",
-            (item_id, item_id),
-        )
-        conn.execute("DELETE FROM proposals WHERE item_id = ?", (item_id,))
-        conn.execute(
-            "UPDATE watch_targets SET fingerprint_item_id = NULL, fingerprint_version = NULL WHERE fingerprint_item_id = ?",
-            (item_id,),
-        )
-        conn.execute("UPDATE ingest_tasks SET item_id = NULL WHERE item_id = ?", (item_id,))
-        conn.execute("UPDATE items SET merged_into_id = '' WHERE merged_into_id = ?", (item_id,))
-        deleted = conn.execute("DELETE FROM items WHERE id = ?", (item_id,)).rowcount > 0
-        if deleted:
-            _cleanup_radar_events_for_deleted_items(conn, {item_id})
+        deleted = _delete_item_rows_in_tx(conn, item_id, has_vec)
 
     if deleted:
         delete_html_snapshot(item_id)

@@ -279,10 +279,22 @@ def get_snapshot_info(item_id: str) -> Dict[str, Any]:
         return {"has_snapshot": False, "size_bytes": 0}
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    return bool(callable(is_junc) and is_junc())
+
+
 def delete_html_snapshot(item_id: Any) -> bool:
-    """Removes the stored standalone HTML snapshot for an item if present."""
-    file_path = _snapshot_path(item_id)
-    if file_path is None or not file_path.is_file():
+    """Removes the stored standalone HTML snapshot for an item if present (never traverses symlinks/junctions)."""
+    if not isinstance(item_id, (str, int)) or not _ITEM_ID.fullmatch(str(item_id)):
+        return False
+    snap_dir = Path(settings.SNAPSHOT_DIR)
+    if not snap_dir.exists() or _is_link_or_junction(snap_dir) or not snap_dir.is_dir():
+        return False
+    file_path = snap_dir / f"{item_id}.html"
+    if not file_path.exists() or _is_link_or_junction(file_path) or not file_path.is_file():
         return False
     try:
         file_path.unlink()
