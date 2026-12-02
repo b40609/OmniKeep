@@ -149,6 +149,10 @@ def _save_deferred_stub(raw) -> str:
     over an existing row (analyzed, or already waiting) would blank its summary, tags and
     analysis and set it back to pending.
     """
+    from app.digest_burn import is_url_burned
+
+    if is_url_burned(raw.url, repo_level=False):
+        return ""
     existing = find_item_by_same_page(raw.url)
     if existing:
         return existing["id"]
@@ -173,6 +177,8 @@ async def _backfill_pending(budget: int, handled: Optional[set] = None) -> List[
     (analyzed, dropped for a muted tag, failed), so the caller leaves it alone for the
     rest of the cycle.
     """
+    from app.digest_burn import is_url_burned
+
     if budget <= 0:
         return []
     analyzed = []
@@ -182,6 +188,9 @@ async def _backfill_pending(budget: int, handled: Optional[set] = None) -> List[
             if key in handled:
                 continue
             handled.add(key)
+        if is_url_burned(stub["url"], repo_level=False):
+            delete_item(stub["id"])
+            continue
         try:
             item = await _analyze_candidate(stub["url"], tier=2)
             if item:
@@ -201,6 +210,8 @@ def _mark_high_score(item: Dict[str, Any], detail: Dict[str, Any]) -> None:
 async def _analyze_candidate(url: str, tier: int = 2) -> Optional[Dict[str, Any]]:
     """Full two-stage analysis + post-shields + clustering + high-score flag."""
     item = await run_pipeline(content_input=url, manual_category=None, origin="radar")
+    if not item or not item.get("id"):
+        return None
     tags = item.get("tech_tags") or []
     detail = score_item_detailed(tags, tier=tier)
     if detail["blocked"]:
@@ -457,6 +468,9 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
             seen.add(canon)
             # Same page under another link (tracking parameters, youtu.be vs watch?v=) counts too;
             # another page of a known repository (a new release) does not.
+            from app.digest_burn import is_url_burned
+            if is_url_burned(raw.url, repo_level=False):
+                continue
             row = find_item_by_same_page(raw.url)
             if row and (row["analysis_status"] != "pending" or row.get("archived_at")):
                 continue  # already ingested (or archived); pending stubs wait for backfill

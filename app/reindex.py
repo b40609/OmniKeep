@@ -185,6 +185,12 @@ def pending_item_ids(limit: int = BACKFILL_BATCH) -> List[str]:
             rows = conn.execute(
                 """SELECT i.id FROM items i LEFT JOIN item_embeddings e ON e.item_id = i.id
                    WHERE COALESCE(i.analysis_status, '') != 'pending'
+                     AND NOT (
+                         COALESCE(i.content_raw, '') = ''
+                         AND COALESCE(i.deep_analysis, '') = ''
+                         AND i.archived_at IS NOT NULL
+                         AND COALESCE(i.agent_status, '') IN ('on_demand', 'adopted', 'rejected')
+                     )
                      AND (e.item_id IS NULL OR e.model = ? OR (? AND e.model != ?))
                    ORDER BY i.created_at DESC LIMIT ?""",
                 (LOCAL_EMBEDDING_MODEL, int(other_models), target, limit)).fetchall()

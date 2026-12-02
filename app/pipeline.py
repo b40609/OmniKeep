@@ -605,7 +605,8 @@ async def _spawn_child_entity_background(
             })
             return
 
-        if not opens_own_card(clean_url):
+        from app.digest_burn import is_url_burned
+        if not opens_own_card(clean_url) or is_url_burned(clean_url, repo_level=True):
             return
         child_item = await run_pipeline(
             clean_url,
@@ -1213,10 +1214,24 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         else None
     )
 
+    from app.digest_burn import is_url_burned
+
+    def _drop_pending_radar_stub(src_u: str) -> None:
+        if origin != "radar" or not src_u:
+            return
+        from app.database import delete_item, find_item_by_same_page
+
+        stub_row = find_item_by_same_page(src_u)
+        if stub_row and stub_row.get("analysis_status") == "pending":
+            delete_item(stub_row["id"])
+
     social_appendix_url = ""
     if single_repo_sub:
         target_repo_url = normalize_canonical_url(single_repo_sub["canonical_url"])
         social_url = url
+        if origin in ("radar", FANOUT_ORIGIN) and is_url_burned(target_repo_url, repo_level=True):
+            _drop_pending_radar_stub(social_url)
+            return {}
         social_appendix = (
             f"\n\n## 原社群貼文與討論附錄\n"
             f"- 來源貼文：{social_url}\n"
@@ -1225,6 +1240,13 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         )
         existing_repo = find_item_by_canonical_or_url(target_repo_url)
         if existing_repo:
+            if (
+                origin in ("radar", FANOUT_ORIGIN)
+                and not (existing_repo.get("content_raw") or "")
+                and existing_repo.get("agent_status") in ("on_demand", "adopted", "rejected")
+            ):
+                _drop_pending_radar_stub(social_url)
+                return {}
             merged_raw = existing_repo.get("content_raw") or ""
             if social_url not in merged_raw:
                 merged_raw = f"{merged_raw}{social_appendix}".strip()
@@ -1285,6 +1307,13 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         item_record = apply_rules_to_item(item_record)
     except Exception as e:
         logger.warning(f"[Pipeline] Rules engine evaluation failed: {e}")
+
+    # Final anti-zombie check before DB write for automated radar/fanout paths (covers concurrent burns & URL rewrites)
+    if origin in ("radar", FANOUT_ORIGIN):
+        check_repo = origin == FANOUT_ORIGIN or bool(single_repo_sub)
+        if is_url_burned(url, repo_level=check_repo):
+            _drop_pending_radar_stub(social_appendix_url or url)
+            return {}
 
     item_id = save_item(item_record)
     item_record["id"] = item_id

@@ -13,12 +13,15 @@ the page also blocks every network request, so the page runs on what it carries 
 """
 from __future__ import annotations
 
+import logging
 import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from app.config import settings
+
+logger = logging.getLogger("omnikeep.diagram")
 
 MAX_BYTES = 8 * 1024 * 1024
 _ITEM_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
@@ -112,12 +115,31 @@ def load_diagram(item_id: Any) -> Optional[str]:
     return with_policy(path.read_text(encoding="utf-8", errors="replace"))
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    return bool(callable(is_junc) and is_junc())
+
+
 def delete_diagram(item_id: Any) -> bool:
-    path = _path(item_id)
-    if not path or not path.is_file():
+    if not isinstance(item_id, (str, int)) or not _ITEM_ID.fullmatch(str(item_id)):
         return False
-    path.unlink()
-    return True
+    snap_dir = Path(settings.SNAPSHOT_DIR)
+    if not snap_dir.exists() or _is_link_or_junction(snap_dir) or not snap_dir.is_dir():
+        return False
+    diag_dir = snap_dir / "diagrams"
+    if not diag_dir.exists() or _is_link_or_junction(diag_dir) or not diag_dir.is_dir():
+        return False
+    path = diag_dir / f"{item_id}.html"
+    if not path.exists() or _is_link_or_junction(path) or not path.is_file():
+        return False
+    try:
+        path.unlink()
+        return True
+    except OSError as exc:
+        logger.warning("[Diagram] Failed to delete diagram for %s: %s", item_id, exc)
+        return False
 
 
 def agent_prompt(item: Dict[str, Any], base_url: str = "") -> str:

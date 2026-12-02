@@ -163,6 +163,7 @@ os.environ.update({
     "OMNIKEEP_TESTING": "1",
     "OMNIKEEP_TEST_ROOT": str(_SESSION),
     "DATABASE_PATH": str(_SESSION / "collection.db"),
+    "INTERNALIZED_LEDGER_PATH": str(_SESSION / "internalized_ledger.jsonl"),
     "BACKUP_DIR": str(_SESSION / "backups"),
     "BACKUP_SINK": "off",
     "API_KEY": "test-only-credential-never-used-in-production",
@@ -190,6 +191,7 @@ def isolated_runtime(monkeypatch, request):
 
     root = Path(tempfile.mkdtemp(prefix="case-", dir=_SESSION)).resolve()
     monkeypatch.setattr(settings, "DATABASE_PATH", str(root / "test.db"))
+    monkeypatch.setattr(settings, "INTERNALIZED_LEDGER_PATH", str(root / "internalized_ledger.jsonl"))
     monkeypatch.setattr(settings, "BACKUP_DIR", str(root / "backups"))
     monkeypatch.setattr(settings, "SNAPSHOT_DIR", str(root / "snapshots"))
     monkeypatch.setattr(settings, "COVER_CACHE_DIR", str(root / "covers"))

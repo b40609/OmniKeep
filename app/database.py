@@ -550,6 +550,16 @@ def init_db():
     #     archived items nobody came back to can be listed later. Both stay NULL until set.
     _ensure_archive_columns(cursor)
 
+    # 33. Transactional outbox for Digest-and-Burn receipts so DB delete + receipt persistence
+    #     commit atomically before flushing to internalized_ledger.jsonl.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS burn_outbox (
+            item_id TEXT PRIMARY KEY,
+            receipt_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
     conn.commit()
     conn.close()
 
@@ -1383,18 +1393,118 @@ def update_item_field(item_id: str, updates: Dict[str, Any]) -> bool:
     conn.close()
     return ok
 
+def _escape_like_literal(val: str) -> str:
+    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _cleanup_radar_events_for_deleted_items(conn: sqlite3.Connection, deleted_ids: set) -> int:
+    """Clean up empty radar_events or promote surviving related items after item deletion."""
+    clean_ids = [str(x) for x in deleted_ids if x]
+    if not clean_ids:
+        return 0
+    if len(clean_ids) <= 32:
+        id_marks = ",".join("?" for _ in clean_ids)
+        like_clauses = " OR ".join("related_item_ids LIKE ? ESCAPE '\\'" for _ in clean_ids)
+        like_params = [f'%"{_escape_like_literal(cid)}"%' for cid in clean_ids]
+        rows = conn.execute(
+            f"SELECT id, primary_item_id, related_item_ids FROM radar_events "
+            f"WHERE primary_item_id IN ({id_marks}) OR {like_clauses}",
+            [*clean_ids, *like_params],
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT id, primary_item_id, related_item_ids FROM radar_events").fetchall()
+    if not rows:
+        return 0
+    changed = 0
+    now = datetime.now(timezone.utc).isoformat()
+    for row in rows:
+        ev_id = row["id"]
+        primary_id = str(row["primary_item_id"] or "")
+        try:
+            raw_rel = json.loads(row["related_item_ids"] or "[]")
+            rel_ids = [str(x) for x in raw_rel if isinstance(x, (str, int)) and str(x)]
+        except (ValueError, TypeError):
+            rel_ids = []
+
+        touched = (primary_id in deleted_ids) or any(r in deleted_ids for r in rel_ids)
+        if not touched:
+            continue
+
+        candidates = [cid for cid in [primary_id, *rel_ids] if cid and cid not in deleted_ids]
+        # Deduplicate preserving order and verify existence in items table
+        dedup_candidates = list(dict.fromkeys(candidates))
+        if dedup_candidates:
+            marks = ",".join("?" for _ in dedup_candidates)
+            existing = {
+                r["id"]
+                for r in conn.execute(f"SELECT id FROM items WHERE id IN ({marks})", dedup_candidates).fetchall()
+            }
+            alive = [cid for cid in dedup_candidates if cid in existing]
+        else:
+            alive = []
+
+        if not alive:
+            conn.execute("DELETE FROM radar_events WHERE id = ?", (ev_id,))
+            changed += 1
+        else:
+            new_primary = alive[0]
+            new_related = alive[1:]
+            conn.execute(
+                """
+                UPDATE radar_events
+                SET primary_item_id = ?,
+                    related_item_ids = ?,
+                    unique_source_count = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (new_primary, json.dumps(new_related, ensure_ascii=False), len(alive), now, ev_id),
+            )
+            changed += 1
+    return changed
+
+
+def _delete_item_rows_in_tx(conn: sqlite3.Connection, item_id: str, has_vec: bool) -> bool:
+    """Delete an item's DB rows inside an already-open write transaction."""
+    from app.vector import delete_item_embeddings
+
+    delete_item_embeddings(conn, [item_id], has_vec)
+    # Deleting a parent removes its outgoing citations; deleting a cited child keeps the
+    # surviving parent's citation context intact while clearing the target link (SET NULL).
+    conn.execute("DELETE FROM item_citations WHERE source_parent_id = ?", (item_id,))
+    conn.execute("UPDATE item_citations SET target_item_id = NULL WHERE target_item_id = ?", (item_id,))
+    conn.execute("DELETE FROM item_evaluations WHERE item_id = ?", (item_id,))
+    conn.execute(
+        "DELETE FROM behavior_events WHERE item_id = ? OR proposal_id IN (SELECT id FROM proposals WHERE item_id = ?)",
+        (item_id, item_id),
+    )
+    conn.execute("DELETE FROM proposals WHERE item_id = ?", (item_id,))
+    conn.execute(
+        "UPDATE watch_targets SET fingerprint_item_id = NULL, fingerprint_version = NULL WHERE fingerprint_item_id = ?",
+        (item_id,),
+    )
+    conn.execute("UPDATE ingest_tasks SET item_id = NULL WHERE item_id = ?", (item_id,))
+    conn.execute("UPDATE items SET merged_into_id = '' WHERE merged_into_id = ?", (item_id,))
+    deleted = conn.execute("DELETE FROM items WHERE id = ?", (item_id,)).rowcount > 0
+    if deleted:
+        _cleanup_radar_events_for_deleted_items(conn, {item_id})
+    return deleted
+
+
 def delete_item(item_id: str) -> bool:
-    from app.vector import delete_item_embeddings, load_vec_extension
+    from app.deep_diagram import delete_diagram
+    from app.snapshot import delete_html_snapshot
+    from app.vector import load_vec_extension
+
     with closing(get_db_connection()) as conn, conn:
         has_vec = load_vec_extension(conn)
         conn.execute("BEGIN IMMEDIATE")
-        # The item's vectors go with it, or they stay behind as neighbours of nothing.
-        delete_item_embeddings(conn, [item_id], has_vec)
-        conn.execute("DELETE FROM behavior_events WHERE item_id = ? OR proposal_id IN (SELECT id FROM proposals WHERE item_id = ?)", (item_id, item_id))
-        conn.execute("DELETE FROM proposals WHERE item_id = ?", (item_id,))
-        conn.execute("UPDATE watch_targets SET fingerprint_item_id = NULL, fingerprint_version = NULL WHERE fingerprint_item_id = ?", (item_id,))
-        conn.execute("UPDATE ingest_tasks SET item_id = NULL WHERE item_id = ?", (item_id,))
-        return conn.execute("DELETE FROM items WHERE id = ?", (item_id,)).rowcount > 0
+        deleted = _delete_item_rows_in_tx(conn, item_id, has_vec)
+
+    if deleted:
+        delete_html_snapshot(item_id)
+        delete_diagram(item_id)
+    return deleted
 
 # ── Archive ─────────────────────────────────────────────────────
 
@@ -3104,9 +3214,22 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
             for tag in tags_clean:
                 _tune_topic_signal(conn, tag, "dampen" if event_type == "swipe_down" else "boost")
             # 想看 on a radar card keeps it unread: it moves from the radar to the main inbox (curated_sql).
+            # 左滑 (swipe_down) archives the item immediately so skipped items do not clutter the all-items list;
+            # single-step undo restores prev_state["archived_at"].
             conn.execute(
-                "UPDATE items SET is_read = CASE WHEN ? = 'swipe_up' AND origin = 'radar' THEN 0 ELSE 1 END, is_starred = CASE WHEN ? = 'swipe_star' THEN 1 WHEN ? = 'swipe_down' THEN 0 ELSE is_starred END, updated_at = ? WHERE id = ?",
-                (event_type, event_type, event_type, now, item_id),
+                """
+                UPDATE items
+                SET is_read = CASE WHEN ? = 'swipe_up' AND origin = 'radar' THEN 0 ELSE 1 END,
+                    is_starred = CASE WHEN ? = 'swipe_star' THEN 1 WHEN ? = 'swipe_down' THEN 0 ELSE is_starred END,
+                    archived_at = CASE
+                        WHEN ? = 'swipe_down' THEN COALESCE(archived_at, ?)
+                        WHEN ? IN ('swipe_up', 'swipe_star') THEN NULL
+                        ELSE archived_at
+                    END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (event_type, event_type, event_type, event_type, now, event_type, now, item_id),
             )
         return {"id": cursor.lastrowid, "event_type": event_type, "duplicate": False, "prev_state": prev_state}
 
