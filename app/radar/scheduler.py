@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import html
 import logging
 import re
@@ -20,6 +21,13 @@ from app.database import (
 )
 from app.url_canon import canonical_url
 from app.radar.adapters import get_adapter
+from app.radar.pregate import (
+    MAX_EMBED_CANDIDATES,
+    combine_pregate_score,
+    infer_source_tier,
+    load_interest_corpus_async,
+    score_candidates_with_embeddings,
+)
 from app.radar.recommender import score_item_detailed, rank_items_with_exploration
 from app.radar.clustering import cluster_item_to_event
 from app.radar.digest import generate_radar_digest
@@ -170,8 +178,70 @@ def _save_deferred_stub(raw) -> str:
         "analysis_status": "pending",
     })
 
+PENDING_POOL_LIMIT = 200  # upper bound on pending stubs considered in one ranking pass
+_cycle_pending_queue: contextvars.ContextVar[Optional[List[Dict[str, Any]]]] = contextvars.ContextVar(
+    "_cycle_pending_queue",
+    default=None,
+)
+
+
+def _pregate_text(title: str, content: str) -> str:
+    return f"{title or ''} {(content or '')[:PREGATE_CONTENT_CHARS]}".strip()
+
+
+async def _score_pool_entries(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Attach embedding similarity and combined pre-gate score to each pool entry in place.
+
+    Zero LLM cost. When no interest corpus exists or the live embedding model is
+    unavailable/mismatched, embedding_sim stays None and ranking degrades cleanly
+    to keyword weights + source tier priors.
+    """
+    info: Dict[str, Any] = {"used": False, "corpus_size": 0, "scored_count": 0}
+    if not entries:
+        return info
+
+    corpus = await load_interest_corpus_async()
+    if corpus is not None:
+        info["corpus_size"] = corpus.size
+        if len(entries) <= MAX_EMBED_CANDIDATES:
+            to_embed = entries
+        else:
+            # Reserve up to half of the embedding cap for fresh candidates so a large
+            # pending backlog cannot crowd fresh stories out of embedding pre-scoring.
+            fresh_entries = sorted(
+                (e for e in entries if not e["is_pending"]),
+                key=lambda e: (-combine_pregate_score(e["kw_score"], tier=e["tier"]), e["order_idx"]),
+            )
+            pending_entries = sorted(
+                (e for e in entries if e["is_pending"]),
+                key=lambda e: (-combine_pregate_score(e["kw_score"], tier=e["tier"]), e["order_idx"]),
+            )
+            fresh_quota = min(len(fresh_entries), max(1, MAX_EMBED_CANDIDATES // 2))
+            pending_quota = min(len(pending_entries), MAX_EMBED_CANDIDATES - fresh_quota)
+            remaining_quota = MAX_EMBED_CANDIDATES - fresh_quota - pending_quota
+            to_embed = fresh_entries[:fresh_quota + remaining_quota] + pending_entries[:pending_quota]
+
+        texts = [_pregate_text(e["title"], e["content"]) for e in to_embed]
+        sims = await score_candidates_with_embeddings(texts, corpus)
+        scored_count = 0
+        for entry, sim in zip(to_embed, sims, strict=True):
+            entry["embedding_sim"] = sim
+            if sim is not None:
+                scored_count += 1
+        info["scored_count"] = scored_count
+        info["used"] = scored_count > 0
+
+    for entry in entries:
+        entry["final_score"] = combine_pregate_score(
+            entry["kw_score"],
+            tier=entry["tier"],
+            embedding_sim=entry.get("embedding_sim"),
+        )
+    return info
+
+
 async def _backfill_pending(budget: int, handled: Optional[set] = None) -> List[Dict[str, Any]]:
-    """Analyze oldest pending stubs first (cap overflow from earlier cycles).
+    """Analyze pending stubs by combined pre-gate score (oldest first on ties).
 
     Every page tried here is added to `handled` (see _page_key), whatever came of it
     (analyzed, dropped for a muted tag, failed), so the caller leaves it alone for the
@@ -181,22 +251,61 @@ async def _backfill_pending(budget: int, handled: Optional[set] = None) -> List[
 
     if budget <= 0:
         return []
-    analyzed = []
-    for stub in get_pending_analysis_items(budget):
-        if handled is not None:
+
+    precomputed = _cycle_pending_queue.get()
+    if precomputed is not None:
+        entries = precomputed
+    else:
+        weight_index = build_weight_index()
+        entries = []
+        for idx, stub in enumerate(get_pending_analysis_items(max(budget, PENDING_POOL_LIMIT))):
             key = _page_key(stub["url"])
+            if handled is not None and key in handled:
+                continue
+            if is_url_burned(stub["url"], repo_level=False):
+                delete_item(stub["id"])
+                continue
+            title = stub.get("title_l1") or ""
+            content = stub.get("content_raw") or ""
+            kw_score, blocked = pregate_item(title, stub["url"], content, weight_index)
+            if blocked:
+                if muted_tag_hit(title, content, weight_index) is not None:
+                    delete_item(stub["id"])
+                continue
+            entries.append({
+                "url": stub["url"],
+                "title": title,
+                "content": content,
+                "tier": 2,
+                "kw_score": kw_score,
+                "is_pending": True,
+                "order_idx": idx,
+                "embedding_sim": None,
+            })
+
+        if len(entries) > 1:
+            await _score_pool_entries(entries)
+            entries.sort(key=lambda e: (-e["final_score"], e["order_idx"]))
+
+    analyzed: List[Dict[str, Any]] = []
+    remaining = budget
+    for entry in entries:
+        if remaining <= 0:
+            break
+        url = entry["url"]
+        if handled is not None:
+            key = _page_key(url)
             if key in handled:
                 continue
             handled.add(key)
-        if is_url_burned(stub["url"], repo_level=False):
-            delete_item(stub["id"])
-            continue
         try:
-            item = await _analyze_candidate(stub["url"], tier=2)
+            item = await _analyze_candidate(url, tier=int(entry.get("tier") or 2))
             if item:
                 analyzed.append(item)
         except Exception as e:
-            logger.warning(f"[Radar:Scheduler] Backfill failed for {stub['url']}: {e}")
+            logger.warning(f"[Radar:Scheduler] Backfill failed for {url}: {e}")
+        finally:
+            remaining -= 1
     return analyzed
 
 def _mark_high_score(item: Dict[str, Any], detail: Dict[str, Any]) -> None:
@@ -449,6 +558,7 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
     # Pass 1 — fetch, pre-gate and dedupe everything locally (zero LLM cost)
     candidates = []
     seen = set()  # canonical links already handled this cycle (the same story from two feeds)
+    blocked_keys = set()  # canonical links blocked by pre-gate this cycle
     for src in sources:
         try:
             adapter = get_adapter(src.get("source_type"))
@@ -473,11 +583,12 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
                 continue
             row = find_item_by_same_page(raw.url)
             if row and (row["analysis_status"] != "pending" or row.get("archived_at")):
-                continue  # already ingested (or archived); pending stubs wait for backfill
+                continue  # already ingested (or archived); pending stubs wait for ranking
             if row and row["url"] != raw.url:
                 raw = raw.model_copy(update={"url": row["url"]})  # keep to the stub already saved
             pg_score, blocked = pregate_item(raw.title, raw.url, raw.content or "", weight_index)
             if blocked:
+                blocked_keys.add(canon)
                 hit = muted_tag_hit(raw.title, raw.content or "", weight_index)
                 logger.info(f"[Radar:Scheduler] Pre-gate dropped (muted topic {hit!r}): {raw.title}")
                 # The stub saved earlier goes only when the muted tag really is in this item's text.
@@ -493,17 +604,95 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
         logger.warning(f"[Radar:Scheduler] Failed to get settings: {e}")
         cfg = {"max_analyze_per_cycle": 3, "notification_mode": "silent"}
 
-    # Backfill oldest pending stubs first, then spend remaining budget on the
-    # best-ranked new candidates
+    # Pass 2 — unify existing pending stubs and fresh candidates into one ranked pool so
+    # high-signal first-party stories are never stuck behind older low-signal stubs.
+    # On equal scores, existing pending stubs still drain oldest-first ahead of fresh items.
+    from app.digest_burn import is_url_burned
+
     budget = max(0, int(cfg.get("max_analyze_per_cycle") or settings.RADAR_MAX_ANALYZE_PER_CYCLE))
-    handled: set = set()  # pages the backfill dealt with in this cycle
-    all_new_items = await _backfill_pending(budget, handled)
+    pool_by_key: Dict[str, Dict[str, Any]] = {}
+    for idx, stub in enumerate(get_pending_analysis_items(max(budget, PENDING_POOL_LIMIT))):
+        key = _page_key(stub["url"])
+        if key in blocked_keys:
+            continue
+        if is_url_burned(stub["url"], repo_level=False):
+            delete_item(stub["id"])
+            continue
+        title = stub.get("title_l1") or ""
+        content = stub.get("content_raw") or ""
+        kw_score, blocked = pregate_item(title, stub["url"], content, weight_index)
+        if blocked:
+            blocked_keys.add(key)
+            if muted_tag_hit(title, content, weight_index) is not None:
+                delete_item(stub["id"])
+            continue
+        pool_by_key[key] = {
+            "url": stub["url"],
+            "title": title,
+            "content": content,
+            "tier": infer_source_tier(stub["url"], sources, default=2),
+            "kw_score": kw_score,
+            "is_pending": True,
+            "raw": None,
+            "order_idx": idx,
+            "embedding_sim": None,
+        }
+
+    for idx, (raw, src, kw_score) in enumerate(candidates):
+        key = _page_key(raw.url)
+        src_tier = int(src.get("tier") or 2)
+        existing_entry = pool_by_key.get(key)
+        if existing_entry is not None:
+            existing_entry["tier"] = src_tier
+            existing_entry["kw_score"] = kw_score
+            if raw.title and len(raw.title) > len(existing_entry["title"]):
+                existing_entry["title"] = raw.title
+            if raw.content and len(raw.content) > len(existing_entry["content"]):
+                existing_entry["content"] = raw.content
+        else:
+            pool_by_key[key] = {
+                "url": raw.url,
+                "title": raw.title or "",
+                "content": raw.content or "",
+                "tier": src_tier,
+                "kw_score": kw_score,
+                "is_pending": False,
+                "raw": raw,
+                "order_idx": idx,
+                "embedding_sim": None,
+            }
+
+    pool = list(pool_by_key.values())
+    embedding_info = await _score_pool_entries(pool)
+    pool.sort(key=lambda e: (-e["final_score"], 0 if e["is_pending"] else 1, e["order_idx"]))
+
+    # Allocate budget between ranked pending stubs and ranked fresh candidates so
+    # higher-scoring fresh first-party stories are never blocked behind older low-score stubs.
+    # On equal scores, pending stubs win ties and keep oldest-first order.
+    top_slice = pool[:budget]
+    fresh_winners = sum(1 for e in top_slice if not e["is_pending"])
+    backfill_budget = max(0, budget - fresh_winners)
+
+    pending_ranked = [e for e in pool if e["is_pending"]]
+    handled: set = set()
+    token = _cycle_pending_queue.set(pending_ranked)
+    try:
+        all_new_items = await _backfill_pending(backfill_budget, handled)
+    finally:
+        _cycle_pending_queue.reset(token)
     handled.update(_page_key(it["url"]) for it in all_new_items if it.get("url"))
     budget -= len(all_new_items)
 
-    candidates.sort(key=lambda c: c[2], reverse=True)
+    # Pass 3 — spend remaining LLM budget on ranked candidates not already handled by backfill
+    ranked_candidates = [
+        (raw, src, pool_by_key[_page_key(raw.url)]["final_score"], idx)
+        for idx, (raw, src, _kw) in enumerate(candidates)
+        if _page_key(raw.url) in pool_by_key
+    ]
+    ranked_candidates.sort(key=lambda c: (-c[2], c[3]))
+
     deferred_count = 0
-    for raw, src, _pg in candidates:
+    for raw, src, _score, _idx in ranked_candidates:
         # A pending stub is a candidate too (its source listed it again). When the backfill
         # just took it, analyzing it again or deferring it would undo that work.
         key = _page_key(raw.url)
@@ -515,12 +704,13 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
             deferred_count += 1
             continue
         try:
-            item = await _analyze_candidate(raw.url, tier=int(src.get("tier", 2)))
-            budget -= 1
+            item = await _analyze_candidate(raw.url, tier=int(src.get("tier") or 2))
             if item:
                 all_new_items.append(item)
         except Exception as e:
             logger.warning(f"[Radar:Scheduler] Error analyzing {raw.url}: {e}")
+        finally:
+            budget -= 1
 
     # Rank newly detected items using 80/20 Epsilon-Greedy exploration
     ranked_items = rank_items_with_exploration(all_new_items, exploration_ratio=0.2)
@@ -561,6 +751,7 @@ async def run_radar_cycle(force: bool = False, auto_digest: bool = True) -> Dict
         "new_items": [it["id"] for it in all_new_items],
         "ranked_items": [it["id"] for it in ranked_items],
         "deferred_count": deferred_count,
+        "embedding_pregate": embedding_info,
         "digest": digest_info
     }
 

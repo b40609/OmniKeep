@@ -1,11 +1,17 @@
 import math
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 from app.database import (
     get_all_topic_weights,
     get_topic_weight,
     tune_topic_signal,
     get_item_by_id
+)
+from app.radar.pregate import (
+    EMBEDDING_RANK_WEIGHT,
+    TIER_MULTIPLIERS,
+    load_interest_corpus,
+    score_stored_items_with_corpus,
 )
 
 # Half-life for topic interest decay (in days). Inactivity pulls weights back towards 1.0.
@@ -32,11 +38,17 @@ def calculate_time_decay(weight: float, last_interacted_iso: str) -> float:
     except Exception:
         return weight
 
-def score_item_detailed(tags: List[str], tier: int = 2, is_exploration: bool = False) -> Dict[str, Any]:
+def score_item_detailed(
+    tags: List[str],
+    tier: int = 2,
+    is_exploration: bool = False,
+    embedding_sim: Optional[float] = None,
+) -> Dict[str, Any]:
     """
     Transparent scoring — 'numbers for the model, words for the human'.
-    Returns raw dimension values (score, base, tier multiplier, per-tag weights)
-    plus human-readable reason lines so every recommendation can answer 為什麼給我看.
+    Returns raw dimension values (score, base, tier multiplier, per-tag weights,
+    optional embedding similarity) plus human-readable reason lines so every
+    recommendation can answer 為什麼給我看.
     """
     tag_weights: Dict[str, float] = {}
     reasons: List[str] = []
@@ -51,6 +63,7 @@ def score_item_detailed(tags: List[str], tier: int = 2, is_exploration: bool = F
         else:
             scores.append(w)
 
+    clamped_sim: Optional[float] = None
     if blocked_tag:
         reasons.append(f"排除：符合靜音標籤「{blocked_tag}」")
         base_score = -999.0
@@ -60,9 +73,15 @@ def score_item_detailed(tags: List[str], tier: int = 2, is_exploration: bool = F
         hot = sorted(((t, w) for t, w in tag_weights.items() if w > 1.0), key=lambda x: -x[1])[:2]
         for t, w in hot:
             reasons.append(f"標籤匹配：「{t}」（權重 {w:g}）")
+        if embedding_sim is not None:
+            clamped_sim = round(max(0.0, min(1.0, float(embedding_sim))), 4)
+            base_score = round(base_score + EMBEDDING_RANK_WEIGHT * clamped_sim, 4)
+            if clamped_sim >= 0.45:
+                reasons.append(f"語意貼近收藏文庫（相似度 {clamped_sim:.2f}）")
+            elif clamped_sim > 0.0:
+                reasons.append(f"文庫語意相似度 {clamped_sim:.2f}")
 
-    tier_multipliers = {1: 1.25, 2: 1.0, 3: 0.75}
-    tier_mult = tier_multipliers.get(tier, 1.0)
+    tier_mult = TIER_MULTIPLIERS.get(tier, 1.0)
     if blocked_tag:
         final_score = -999.0
     else:
@@ -83,6 +102,7 @@ def score_item_detailed(tags: List[str], tier: int = 2, is_exploration: bool = F
         "base_score": base_score,
         "tier_mult": tier_mult,
         "tag_weights": tag_weights,
+        "embedding_sim": clamped_sim,
         "reasons": reasons,
     }
 
@@ -103,15 +123,26 @@ def rank_items_with_exploration(items: List[Dict[str, Any]], exploration_ratio: 
     if not items:
         return []
 
+    corpus = load_interest_corpus()
+    stored_sims = score_stored_items_with_corpus(
+        [str(it["id"]) for it in items if it.get("id")],
+        corpus,
+    )
+
     scored_items = []
     for it in items:
         tags = it.get("tech_tags") or []
         tier = it.get("tier", 2)
-        detail = score_item_detailed(tags, tier)
+        emb_sim = it.get("embedding_sim")
+        if emb_sim is None and it.get("id"):
+            emb_sim = stored_sims.get(str(it["id"]))
+        detail = score_item_detailed(tags, tier, embedding_sim=emb_sim)
         if not detail["blocked"] and detail["score"] >= 0.5:
             it_copy = dict(it)
             it_copy["radar_score"] = detail["score"]
             it_copy["reasons"] = detail["reasons"]
+            if detail.get("embedding_sim") is not None:
+                it_copy["embedding_sim"] = detail["embedding_sim"]
             scored_items.append(it_copy)
 
     # Sort descending by radar score

@@ -42,6 +42,7 @@ WARN_AGAIN_AFTER = 600.0
 # and loading qwen3-embedding:8b again took 3.6 s on the GPU (6.6 s on CPU) against 0.13 s
 # for a query once loaded, so a search after a short pause waited for the load.
 OLLAMA_EMBED_KEEP_ALIVE = "30m"
+EMBED_BATCH_SIZE = 32
 _last_warned: Dict[Any, float] = {}
 
 
@@ -268,6 +269,8 @@ async def _remote_embedding(clean_text: str, dim: int, api_url: str, api_key: st
     """One OpenAI-compatible /embeddings request (public addresses only). Queries go in the
     model's own format, as with Ollama. A keyless service gets no Authorization header
     (OVHcloud refuses any key)."""
+    import httpx
+
     try:
         from app.network import public_http_client
         keyless = not api_key or api_key == "dummy-key"
@@ -381,6 +384,184 @@ async def generate_embedding_with_model(text: str, is_query: bool = False) -> Tu
 
     # 3. Deterministic fallback
     return _deterministic_local_embedding(clean_text, dim), LOCAL_EMBEDDING_MODEL
+
+
+async def _ollama_embeddings_batch(
+    clean_texts: List[str],
+    dim: int,
+    is_query: bool,
+    base_url: Optional[str] = None,
+    model: Optional[str] = None,
+    status_key: str = "ollama",
+    label: str = "",
+) -> Optional[List[List[float]]]:
+    """Batch embed texts on the local Ollama runner (/api/embed supports list[str] input)."""
+    if not clean_texts:
+        return []
+    base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
+    model = model or settings.EMBEDDING_MODEL
+    url = f"{base_url}/api/embed"
+    import httpx
+
+    results: List[List[float]] = []
+    try:
+        async with httpx.AsyncClient(timeout=OLLAMA_EMBED_TIMEOUT, trust_env=False) as client:
+            for start in range(0, len(clean_texts), EMBED_BATCH_SIZE):
+                chunk = clean_texts[start:start + EMBED_BATCH_SIZE]
+                prompt_inputs = [query_text(model, t) if is_query else t for t in chunk]
+                resp = await client.post(
+                    url,
+                    json={"model": model, "input": prompt_inputs, "keep_alive": OLLAMA_EMBED_KEEP_ALIVE},
+                )
+                if resp.status_code != 200:
+                    ai_status.record_failure(status_key, resp.status_code, (resp.text or "")[:200], label)
+                    _warn_now_and_then(
+                        ("ollama-embed-batch", base_url, model, resp.status_code),
+                        "[Vector] %s batch embed at %s returned HTTP %s.",
+                        model, base_url, resp.status_code,
+                    )
+                    return None
+                embs = resp.json().get("embeddings") or []
+                if len(embs) != len(chunk) or any(len(e) < dim for e in embs):
+                    ai_status.record_failure(status_key, 200, f"{model} 批次向量回傳筆數或維度不足", label)
+                    return None
+                results.extend(_normalized(e, dim) for e in embs)
+        ai_status.record_success(status_key, label)
+        return results
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        ai_status.record_failure(status_key, None, f"連不上 {base_url}（{type(e).__name__}）", label)
+        _warn_now_and_then(
+            ("ollama-embed-batch", base_url, model, type(e).__name__),
+            "[Vector] %s batch embed at %s failed (%s).",
+            model, base_url, type(e).__name__,
+        )
+        return None
+
+
+async def _remote_embeddings_batch(
+    clean_texts: List[str],
+    dim: int,
+    api_url: str,
+    api_key: str,
+    model: str,
+    status_key: str = "embeddings",
+    label: str = "",
+    is_query: bool = False,
+) -> Optional[List[List[float]]]:
+    """Batch embed texts on an OpenAI-compatible /embeddings endpoint."""
+    if not clean_texts:
+        return []
+    import httpx
+
+    try:
+        from app.network import public_http_client
+        keyless = not api_key or api_key == "dummy-key"
+        results: List[List[float]] = []
+        async with public_http_client(timeout=20.0) as client:
+            for start in range(0, len(clean_texts), EMBED_BATCH_SIZE):
+                chunk = clean_texts[start:start + EMBED_BATCH_SIZE]
+                payload_inputs = [query_text(model, t) if is_query else t for t in chunk]
+                resp = await client.post(
+                    api_url,
+                    headers={} if keyless else {"Authorization": f"Bearer {api_key}"},
+                    json={"input": payload_inputs, "model": model, "dimensions": dim},
+                )
+                if resp.status_code != 200:
+                    body = (getattr(resp, "text", "") or "")[:200]
+                    if keyless and resp.status_code == 429:
+                        logger.info("[Vector] %s hit per-minute limit during batch embed", label or api_url)
+                        return None
+                    ai_status.record_failure(status_key, resp.status_code, body, label)
+                    logger.warning(
+                        "[Vector] Batch embedding request to %s returned HTTP %s: %s",
+                        api_url, resp.status_code, body,
+                    )
+                    return None
+                rows = sorted(resp.json().get("data") or [], key=lambda r: int(r.get("index", 0)))
+                if len(rows) != len(chunk):
+                    return None
+                for row in rows:
+                    vec = list(row["embedding"])
+                    results.append(_normalized(vec, dim) if len(vec) >= dim else vec)
+        ai_status.record_success(status_key, label)
+        return results
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        ai_status.record_failure(status_key, None, f"{type(e).__name__}: {e}", label)
+        logger.warning(f"[Vector] Batch embedding request to {api_url} failed ({e}).")
+        return None
+
+
+async def generate_embeddings_batch(
+    texts: List[str],
+    is_query: bool = False,
+) -> Tuple[List[List[float]], str]:
+    """Batch-generate embeddings in one model space, returning (vectors, model_label).
+
+    Preserves input length and order; blank entries receive a zero vector of the
+    chosen model's dimension without being sent to the runner.
+    """
+    if not texts:
+        return [], target_embedding_model()
+
+    cleaned = [clean_embedding_text(t) for t in texts]
+    non_empty_indices = [i for i, t in enumerate(cleaned) if t]
+    non_empty_texts = [cleaned[i] for i in non_empty_indices]
+
+    def _assemble(vecs: List[List[float]], dim: int) -> List[List[float]]:
+        out: List[List[float]] = [[0.0] * dim for _ in texts]
+        for idx, vec in zip(non_empty_indices, vecs, strict=True):
+            out[idx] = vec
+        return out
+
+    entries = embedding_slot()
+    if entries:
+        usable = _usable_entries(entries)
+        if not non_empty_texts:
+            first = usable[0][1] if usable else LOCAL_EMBEDDING_MODEL
+            dim = DEFAULT_DIM if first == LOCAL_EMBEDDING_MODEL else model_dim(first)
+            return [[0.0] * dim for _ in texts], first
+        for conn, model in usable:
+            dim = model_dim(model)
+            if conn.kind == "ollama":
+                vecs = await _ollama_embeddings_batch(
+                    non_empty_texts, dim, is_query, conn.base_url, model, conn.status_key, conn.label,
+                )
+            else:
+                vecs = await _remote_embeddings_batch(
+                    non_empty_texts, dim, f"{conn.base_url.rstrip('/')}/embeddings",
+                    conn.key or "dummy-key", model, conn.status_key, conn.label, is_query=is_query,
+                )
+            if vecs is not None:
+                return _assemble(vecs, dim), model
+        local_vecs = [_deterministic_local_embedding(t, DEFAULT_DIM) for t in non_empty_texts]
+        return _assemble(local_vecs, DEFAULT_DIM), LOCAL_EMBEDDING_MODEL
+
+    api_key = settings.OPENAI_API_KEY
+    if not non_empty_texts:
+        fallback_model = (
+            settings.EMBEDDING_MODEL if ollama_embedding_enabled()
+            else (remote_embedding_model() if api_key else LOCAL_EMBEDDING_MODEL)
+        )
+        dim = DEFAULT_DIM if fallback_model == LOCAL_EMBEDDING_MODEL else model_dim(fallback_model)
+        return [[0.0] * dim for _ in texts], fallback_model
+
+    if ollama_embedding_enabled():
+        dim = model_dim(settings.EMBEDDING_MODEL)
+        vecs = await _ollama_embeddings_batch(non_empty_texts, dim, is_query)
+        if vecs is not None:
+            return _assemble(vecs, dim), settings.EMBEDDING_MODEL
+
+    if api_key and not getattr(settings, "OMNIKEEP_TESTING", False):
+        r_model = remote_embedding_model()
+        dim = model_dim(r_model)
+        vecs = await _remote_embeddings_batch(
+            non_empty_texts, dim, embeddings_api_url(), api_key, r_model, is_query=is_query,
+        )
+        if vecs is not None:
+            return _assemble(vecs, dim), r_model
+
+    local_vecs = [_deterministic_local_embedding(t, DEFAULT_DIM) for t in non_empty_texts]
+    return _assemble(local_vecs, DEFAULT_DIM), LOCAL_EMBEDDING_MODEL
 
 
 async def generate_embedding(text: str, is_query: bool = False) -> List[float]:
