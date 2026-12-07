@@ -70,6 +70,9 @@ async def test_citation_limit_is_capped_by_setting(monkeypatch, stub_search):
 
 @pytest.mark.asyncio
 async def test_history_is_capped_and_kept_in_cloud_fallback(monkeypatch, stub_search):
+    # Legacy cloud-fallback test exercises the OMNIKEEP_LOCAL_AI=off emergency fallback path
+    # (when LAR is on/shadow, Ask Brain privacy floor K2/B-3 blocks unverified cloud fallback).
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "off")
     prompts = []
 
     class FakeProvider:

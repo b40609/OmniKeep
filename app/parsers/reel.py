@@ -112,9 +112,66 @@ def chinese_or_unknown(language: str) -> bool:
     return (language or "").split("-")[0].strip().lower() in ("", "zh", "cmn")
 
 
+def _stt_arbiter():
+    global _shared_stt_arbiter
+    if _shared_stt_arbiter is None:
+        from app.local_ai.resources import ResourceArbiter
+        _shared_stt_arbiter = ResourceArbiter()
+    return _shared_stt_arbiter
+
+
+_shared_stt_arbiter = None
+_shared_stt_worker = None
+
+
+def _stt_worker_client():
+    global _shared_stt_worker
+    if _shared_stt_worker is None:
+        from app.local_ai.stt_worker import SttWorkerClient
+        _shared_stt_worker = SttWorkerClient()
+    return _shared_stt_worker
+
+
+def choose_stt_placement(
+    *,
+    need_vram_mb: float = 4600.0,
+    tenant_footprint_mb: float = 14500.0,
+    tenant_sleeping: bool = False,
+    tenant_cpu_threads: Optional[int] = None,
+    hw: Any = None,
+    arbiter: Any = None,
+):
+    """Ask ResourceArbiter whether STT may use CUDA or must run on isolated CPU-only worker (B4 + B11 + m-7)."""
+    from app.local_ai.resources import probe_hardware
+    from app.local_ai.state_store import get_meta
+
+    snap = probe_hardware() if hw is None else hw
+    arb = _stt_arbiter() if arbiter is None else arbiter
+    eff_threads = tenant_cpu_threads
+    if eff_threads is None:
+        saved = get_meta("primary_tenant_cpu_threads", None)
+        eff_threads = int(saved) if isinstance(saved, int) and saved > 0 else None
+    return arb.decide_placement(
+        "stt",
+        need_vram_mb=need_vram_mb,
+        hw=snap,
+        tenant_footprint_mb=tenant_footprint_mb,
+        tenant_sleeping=tenant_sleeping,
+        tenant_cpu_threads=eff_threads,
+    )
+
+
 def _cuda() -> bool:
     if _force_cpu_stt:
         return False
+    from app.local_ai.config import runtime_config as _lar_cfg
+    lar_cfg = _lar_cfg()
+    if lar_cfg.enabled and not lar_cfg.testing:
+        # B4/B11: never allocate Whisper CUDA when primary LLM tenant leaves insufficient VRAM
+        decision = choose_stt_placement()
+        if decision.device != "cuda":
+            logger.info("[Local STT] ResourceArbiter chose CPU (%s)", decision.reason)
+            return False
     _preload_cuda_dlls()
     try:
         import ctranslate2
@@ -232,7 +289,28 @@ def transcribe_local_whisper(audio_path: str, timeout: int = 60, max_duration_se
                              language: str = "") -> str:
     """Decodes audio via FFmpeg pipe to 16kHz float32 and transcribes it on this machine."""
     global _force_cpu_stt
-    if not get_local_whisper_model(language) or not os.path.exists(audio_path):
+    if not os.path.exists(audio_path):
+        return ""
+    from app.local_ai.config import runtime_config as _lar_cfg
+    lar_cfg = _lar_cfg()
+    if lar_cfg.enabled and not lar_cfg.testing:
+        placement = choose_stt_placement()
+        if placement.device == "cpu":
+            # B11: run CPU-only STT in ephemeral BELOW_NORMAL subprocess (0 MiB GPU VRAM, 30s FG yield)
+            res = _stt_worker_client().transcribe(
+                audio_path,
+                model_name=CPU_STT_MODEL,
+                backend="auto",
+                language=language,
+                device="cpu",
+                cpu_threads=placement.guest_threads,
+                timeout_s=float(max(timeout, 60)),
+            )
+            if res.get("ok") and res.get("segments"):
+                from app.parsers.transcript import to_traditional
+                text = " ".join(str(seg[2]).strip() for seg in res["segments"] if len(seg) >= 3 and str(seg[2]).strip())
+                return to_traditional(text) if chinese_or_unknown(language) else text
+    if not get_local_whisper_model(language):
         return ""
     try:
         cmd = ["ffmpeg", "-y", "-protocol_whitelist", "file,pipe"]
@@ -340,10 +418,12 @@ def extract_audio_stream(video_path: str, audio_output_path: str) -> bool:
         logger.warning(f"[Reel Audio] FFmpeg audio extraction failed: {e}")
         return False
 
-async def analyze_storyboard_vision(tile_path: str) -> str:
+async def analyze_storyboard_vision(tile_path: str, *, cloud_ok: bool = True) -> str:
     """
     Single Vision API call analyzing the complete 3x3 storyboard tile.
     Replaces 12 separate frame requests with 1 unified multimodal call.
+    N-1: When `cloud_ok=False` (private/cookie/user_note), restricts vision strictly to verified
+    local members and NEVER sends storyboard frames to cloud providers or Gemini.
     """
     if not os.path.exists(tile_path) or os.path.getsize(tile_path) < 1024:
         return ""
@@ -361,11 +441,22 @@ async def analyze_storyboard_vision(tile_path: str) -> str:
     with open(tile_path, "rb") as f:
         img_bytes = f.read()
 
-    # 1. The analysis slot: its chain reads the image with the first connection that can
-    #    (Gemini / Vertex natively, an OpenAI-compatible model through image_url). Before
-    #    2026-11-09 only an OpenAI-compatible primary was tried, so with a Vertex primary every
-    #    storyboard came back empty without a word in the log.
+    # 1. The analysis slot (N-1: local-only when cloud_ok=False)
     provider = get_primary_provider()
+    if not cloud_ok:
+        from app.providers.chain import ChainProvider
+        if isinstance(provider, ChainProvider):
+            local_vision = await asyncio.to_thread(provider.local_members, "describe_image")
+            if local_vision:
+                try:
+                    local_chain = ChainProvider(local_vision, provider.slot)
+                    text = (await local_chain.describe_image(img_bytes, prompt)).strip()
+                    if text:
+                        return text
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[Reel Vision] Local vision member could not read storyboard: {e}")
+        return ""
+
     if callable(getattr(provider, "describe_image", None)):
         try:
             text = (await provider.describe_image(img_bytes, prompt)).strip()
@@ -384,12 +475,12 @@ async def analyze_storyboard_vision(tile_path: str) -> str:
 
     return ""
 
-async def transcribe_audio_stream(audio_path: str) -> str:
+async def transcribe_audio_stream(audio_path: str, *, cloud_ok: bool = True) -> str:
     """
     Speech-to-text on the extracted audio track.
-    1. First priority: Local high-speed faster-whisper (0.3s, zero API cost).
-    2. Second priority: Remote OpenAI Compatible whisper-1.
-    3. Third priority: Gemini Multimodal audio.
+    1. First priority: Local high-speed faster-whisper / CPU worker (0 VRAM / zero API cost).
+    2. Second priority (only when cloud_ok=True): Remote OpenAI Compatible whisper-1.
+    3. Third priority (only when cloud_ok=True): Gemini Multimodal audio.
     """
     if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 500:
         return ""
@@ -403,6 +494,10 @@ async def transcribe_audio_stream(audio_path: str) -> str:
     if local_text and len(local_text.strip()) > 2:
         logger.info(f"[Reel Audio] Local Whisper transcribed {len(local_text)} chars")
         return local_text.strip()
+
+    # N-1: When private/cookie/user_note, NEVER upload audio track to remote Whisper or Gemini
+    if not cloud_ok:
+        return ""
 
     # 2. Try OpenAI client audio.transcriptions
     provider = get_primary_provider()
@@ -450,12 +545,13 @@ async def transcribe_audio_stream(audio_path: str) -> str:
 
     return ""
 
-async def parse_video_reel(url: str) -> Dict[str, Any]:
+async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict[str, Any]:
     """
     Dual-Stream Video Reel Analyzer:
     1. Downloads short reel video stream via yt-dlp (with local cookie bridge).
-    2. Visual Stream: Scene Cut gt(scene, 0.35) + 3x3 Tile Storyboard -> Single Vision API call.
-    3. Audio Stream: FFmpeg 0.2s extraction (audio.mp3) -> Local/Remote Whisper transcription.
+    2. Visual Stream: Scene Cut gt(scene, 0.35) + 3x3 Tile Storyboard -> Single Vision API call
+       (restricted strictly to local vision when `cloud_ok=False` or cookies were used, N-1).
+    3. Audio Stream: FFmpeg 0.2s extraction (audio.mp3) -> Local STT (or cloud only when `cloud_ok=True`).
     4. Concurrently gathers Visual + Audio tracks into comprehensive technical briefing.
     Falls back gracefully to web page metadata parser if video download fails.
     """
@@ -466,11 +562,13 @@ async def parse_video_reel(url: str) -> Dict[str, Any]:
     video_template = os.path.join(temp_dir, "reel.%(ext)s")
     tile_path = os.path.join(temp_dir, "storyboard_tile.jpg")
     audio_path = os.path.join(temp_dir, "audio.mp3")
+    used_cookies = False
 
     try:
         # 1. Download short reel stream via yt-dlp with browser cookie bridge
         #    (only this site's cookies, in a temp file deleted when the block ends)
         with ytdlp_cookie_opts(url) as cookie_opts:
+            used_cookies = bool(cookie_opts)
             ydl_opts = {
                 'format': 'bestvideo[height<=720]+bestaudio/best[height<=720]/best',
                 'outtmpl': video_template,
@@ -486,12 +584,14 @@ async def parse_video_reel(url: str) -> Dict[str, Any]:
             }
 
             def _download():
+                nonlocal used_cookies
                 try:
                     with PublicYoutubeDL(ydl_opts) as ydl:
                         return ydl.extract_info(url, download=True)
                 except Exception as e:
                     if "cookiesfrombrowser" in ydl_opts or "cookiefile" in ydl_opts:
                         logger.info(f"[Reel Analyzer] Download with session failed ({e}), retrying without session...")
+                        used_cookies = False
                         fallback_opts = {k: v for k, v in ydl_opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
                         with PublicYoutubeDL(fallback_opts) as ydl_fb:
                             return ydl_fb.extract_info(url, download=True)
@@ -545,9 +645,15 @@ async def parse_video_reel(url: str) -> Dict[str, Any]:
 
         tile_ok, audio_ok = await _run_thread(_ffmpeg_dual_stream)
 
+        # N-1: Under LAR, authenticated cookie downloads or caller-blocked URLs NEVER upload frames/audio to cloud
+        from app.local_ai.config import is_enabled as _lar_enabled
+        effective_cloud_ok = True if cloud_ok is None else bool(cloud_ok)
+        if _lar_enabled() and used_cookies:
+            effective_cloud_ok = False
+
         # 3. Parallel Multimodal Ingestion: Single Vision Call + Audio Transcript
-        vision_task = analyze_storyboard_vision(tile_path) if tile_ok else asyncio.sleep(0, result="")
-        audio_task = transcribe_audio_stream(audio_path) if audio_ok else asyncio.sleep(0, result="")
+        vision_task = analyze_storyboard_vision(tile_path, cloud_ok=effective_cloud_ok) if tile_ok else asyncio.sleep(0, result="")
+        audio_task = transcribe_audio_stream(audio_path, cloud_ok=effective_cloud_ok) if audio_ok else asyncio.sleep(0, result="")
 
         tasks = [asyncio.create_task(vision_task), asyncio.create_task(audio_task)]
         try:

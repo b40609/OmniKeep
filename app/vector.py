@@ -4,6 +4,7 @@ Provides fast local vector retrieval with sqlite-vec extension and pure numpy fa
 Supports local Ollama embeddinggemma-2, OpenAI-compatible endpoints (dim 256) and deterministic local projections.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -238,11 +239,23 @@ async def _ollama_embedding(clean_text: str, dim: int, is_query: bool, base_url:
     model = model or settings.EMBEDDING_MODEL
     prompt_input = query_text(model, clean_text) if is_query else clean_text
     url = f"{base_url}/api/embed"
+    payload: Dict[str, Any] = {"model": model, "input": prompt_input, "keep_alive": OLLAMA_EMBED_KEEP_ALIVE}
+    from app.local_ai.config import runtime_config as _lar_cfg
+    lar_cfg = _lar_cfg()
+    if lar_cfg.enabled and not lar_cfg.testing:
+        # C1: always send canonical fixed options dict (read discovered tenant threads; None -> conservative 1)
+        from app.local_ai.resources import compute_guest_cpu_threads, ollama_embed_options, probe_hardware
+        from app.local_ai.state_store import get_meta
+
+        hw, tenant_threads = await asyncio.to_thread(
+            lambda: (probe_hardware(), get_meta("primary_tenant_cpu_threads", None))
+        )
+        guest_threads = compute_guest_cpu_threads(hw.physical_cores, tenant_cpu_threads=tenant_threads)
+        payload["options"] = ollama_embed_options(guest_threads=guest_threads, use_gpu=False)
     try:
         import httpx
         async with httpx.AsyncClient(timeout=OLLAMA_EMBED_TIMEOUT, trust_env=False) as client:
-            resp = await client.post(url, json={"model": model, "input": prompt_input,
-                                                 "keep_alive": OLLAMA_EMBED_KEEP_ALIVE})
+            resp = await client.post(url, json=payload)
         if resp.status_code == 200:
             embs = resp.json().get("embeddings") or []
             if embs and len(embs[0]) >= dim:
@@ -272,9 +285,17 @@ async def _remote_embedding(clean_text: str, dim: int, api_url: str, api_key: st
     import httpx
 
     try:
+        from app.local_ai.config import is_enabled as _lar_enabled
+        from app.local_ai.discovery import parse_loopback_base_url
         from app.network import public_http_client
         keyless = not api_key or api_key == "dummy-key"
-        async with public_http_client(timeout=15.0) as client:
+        is_local_loopback = _lar_enabled() and parse_loopback_base_url(api_url) is not None
+        client_cm = (
+            httpx.AsyncClient(timeout=15.0, trust_env=False)
+            if is_local_loopback
+            else public_http_client(timeout=15.0)
+        )
+        async with client_cm as client:
             resp = await client.post(
                 api_url,
                 headers={} if keyless else {"Authorization": f"Bearer {api_key}"},
@@ -402,6 +423,28 @@ async def _ollama_embeddings_batch(
     model = model or settings.EMBEDDING_MODEL
     url = f"{base_url}/api/embed"
     import httpx
+    from app.local_ai.config import runtime_config as _lar_cfg
+    lar_cfg = _lar_cfg()
+    embed_opts: Optional[Dict[str, int]] = None
+    if lar_cfg.enabled and not lar_cfg.testing:
+        from app.local_ai.resources import can_run_cpu_embed_batch, compute_guest_cpu_threads, ollama_embed_options, probe_hardware
+        from app.local_ai.slot_gate import CrossProcessSlotGate
+        from app.local_ai.state_store import get_meta
+
+        hw, fg_active, tenant_threads = await asyncio.to_thread(
+            lambda: (
+                probe_hardware(),
+                False if is_query else CrossProcessSlotGate().is_fg_active("local_chat"),
+                get_meta("primary_tenant_cpu_threads", None),
+            )
+        )
+        if not is_query:
+            ok_ram, ram_reason = can_run_cpu_embed_batch(hw, fg_active=fg_active)
+            if not ok_ram:
+                logger.info("[Vector] Deferring CPU embedding batch: %s", ram_reason)
+                return None
+        guest_threads = compute_guest_cpu_threads(hw.physical_cores, tenant_cpu_threads=tenant_threads)
+        embed_opts = ollama_embed_options(guest_threads=guest_threads, use_gpu=False)
 
     results: List[List[float]] = []
     try:
@@ -409,10 +452,10 @@ async def _ollama_embeddings_batch(
             for start in range(0, len(clean_texts), EMBED_BATCH_SIZE):
                 chunk = clean_texts[start:start + EMBED_BATCH_SIZE]
                 prompt_inputs = [query_text(model, t) if is_query else t for t in chunk]
-                resp = await client.post(
-                    url,
-                    json={"model": model, "input": prompt_inputs, "keep_alive": OLLAMA_EMBED_KEEP_ALIVE},
-                )
+                body: Dict[str, Any] = {"model": model, "input": prompt_inputs, "keep_alive": OLLAMA_EMBED_KEEP_ALIVE}
+                if embed_opts is not None:
+                    body["options"] = embed_opts
+                resp = await client.post(url, json=body)
                 if resp.status_code != 200:
                     ai_status.record_failure(status_key, resp.status_code, (resp.text or "")[:200], label)
                     _warn_now_and_then(
@@ -454,10 +497,18 @@ async def _remote_embeddings_batch(
     import httpx
 
     try:
+        from app.local_ai.config import is_enabled as _lar_enabled
+        from app.local_ai.discovery import parse_loopback_base_url
         from app.network import public_http_client
         keyless = not api_key or api_key == "dummy-key"
         results: List[List[float]] = []
-        async with public_http_client(timeout=20.0) as client:
+        is_local_loopback = _lar_enabled() and parse_loopback_base_url(api_url) is not None
+        client_cm = (
+            httpx.AsyncClient(timeout=20.0, trust_env=False)
+            if is_local_loopback
+            else public_http_client(timeout=20.0)
+        )
+        async with client_cm as client:
             for start in range(0, len(clean_texts), EMBED_BATCH_SIZE):
                 chunk = clean_texts[start:start + EMBED_BATCH_SIZE]
                 payload_inputs = [query_text(model, t) if is_query else t for t in chunk]
@@ -579,6 +630,14 @@ def store_item_embedding(item_id: str, embedding: List[float], model: str = "") 
     matches no query made by the real model, and a query that falls back the same way
     would be compared with those few rows only. The item keeps whatever vector it had
     and app.reindex.backfill_pending embeds it once the model answers again."""
+    from app.local_ai.canary import is_writes_frozen
+    from app.local_ai.config import is_enabled as _lar_enabled
+    if _lar_enabled() and is_writes_frozen():
+        _warn_now_and_then(
+            ("canary-frozen", model or target_embedding_model()),
+            "[Vector] Embedding writes are frozen by Canary guard; skipping write for item %s.", item_id,
+        )
+        return False
     if model == LOCAL_EMBEDDING_MODEL and target_embedding_model() != LOCAL_EMBEDDING_MODEL:
         _warn_now_and_then(
             ("deferred-index", target_embedding_model()),
@@ -793,6 +852,11 @@ def semantic_state(query_model: str) -> Dict[str, Any]:
     total = sum(counts.values())
     index_model = max(counts, key=lambda m: counts[m]) if counts else ""
     state, reason = "ok", ""
+    from app.local_ai.canary import is_writes_frozen
+    from app.local_ai.config import is_enabled as _lar_enabled
+    if _lar_enabled() and is_writes_frozen():
+        return {"state": "unavailable", "reason": "canary_frozen", "query_model": query_model,
+                "index_model": index_model, "indexed": mine, "not_indexed": total - mine}
     if query_model == LOCAL_EMBEDDING_MODEL and target_embedding_model() != LOCAL_EMBEDDING_MODEL:
         state, reason = "unavailable", "embedding_unreachable"
     elif not total:

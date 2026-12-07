@@ -59,6 +59,10 @@ _PATTERNS: Tuple[Tuple[str, str, str, bool, Optional[str]], ...] = (
     (r"空白內容", "empty",
      "模型回了空白內容（推理型模型把輸出都用在思考時常見）：換一個模型，或在這條連線的「額外請求參數」關閉推理。",
      False, None),
+    # app.local_ai.router.LocalModelRequiredError (K2 privacy floor — retrying cloud cannot help)
+    (r"需要本機模型", "no_ai",
+     "這筆內容受隱私地板保護，需要本機模型才能分析；請啟動本機推理服務（如 llama.cpp / Ollama）後再重試。",
+     True, None),
 )
 
 # What to say once an analysis has failed for good. The hints of these kinds are written for
@@ -74,7 +78,10 @@ _FAILED_FOR_GOOD = {
 # Exceptions of the AI layer, by where their class lives: the SDKs, and OmniKeep's own
 # (matched by name, so this module stays importable without loading the providers).
 _AI_SDK_PACKAGES = ("openai", "google.genai", "google.api_core")
-_AI_ERROR_NAMES = ("ProviderUnavailableError", "EmptyResponseError", "AnalysisFailedError", "NoAIConnectionError")
+_AI_ERROR_NAMES = (
+    "ProviderUnavailableError", "EmptyResponseError", "AnalysisFailedError",
+    "NoAIConnectionError", "LocalModelRequiredError",
+)
 _AI_MARK = "_omnikeep_ai_failure"
 
 _BY_STATUS = (

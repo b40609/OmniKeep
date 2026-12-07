@@ -510,10 +510,30 @@ def update(connection_id: int, data: Dict[str, Any]) -> Connection:
         _audit(db, f"ai_connection:{connection_id}", "clear" if values.get("key") == "" and existing.key else "set")
     _changed(existing.status_key)
     push_brain_settings()
+    try:
+        from app.local_ai.config import is_enabled as _lar_enabled
+        if _lar_enabled():
+            from app.local_ai.managed_connections import on_connection_updated
+            on_connection_updated(
+                connection_id,
+                new_label=values["label"],
+                new_base_url=values["base_url"],
+                new_model=values["model"],
+                new_enabled=bool(values["enabled"]),
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("local_ai on_connection_updated skipped: %s", exc)
     return get_connection(connection_id)
 
 
 def delete(connection_id: int) -> bool:
+    try:
+        from app.local_ai.config import is_enabled as _lar_enabled
+        if _lar_enabled():
+            from app.local_ai.managed_connections import on_connection_deleted
+            on_connection_deleted(connection_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("local_ai on_connection_deleted skipped: %s", exc)
     with _lock, closing(get_db_connection()) as db, db:
         db.execute("DELETE FROM ai_slots WHERE connection_id = ?", (int(connection_id),))
         db.execute("DELETE FROM ai_meta WHERE key = ?", (f"{_MODEL_SWITCH_PREFIX}{int(connection_id)}",))
@@ -690,6 +710,7 @@ def set_slots(mapping: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
         clean[slot] = rows
     if errors:
         raise AIConfigError(errors)
+    before_slots = slots()
     with _lock, closing(get_db_connection()) as db, db:
         for slot, rows in clean.items():
             db.execute("DELETE FROM ai_slots WHERE slot = ?", (slot,))
@@ -700,7 +721,15 @@ def set_slots(mapping: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     _changed()
     if "brain" in clean:
         push_brain_settings()
-    return slots()
+    after_slots = slots()
+    try:
+        from app.local_ai.config import is_enabled as _lar_enabled
+        if _lar_enabled():
+            from app.local_ai.managed_connections import on_slots_updated
+            on_slots_updated(before_slots, after_slots)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("local_ai on_slots_updated skipped: %s", exc)
+    return after_slots
 
 
 # ── Describing (keys never leave the server) ────────────────────

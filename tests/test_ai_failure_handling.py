@@ -183,7 +183,7 @@ async def test_the_browser_description_stands_in_and_says_so(web_page):
 
 @pytest.mark.parametrize("video_answer", [{}, None, {"category": "Inbox"}])
 async def test_an_empty_video_model_answer_uses_the_transcript(video_answer):
-    meta = {"title": "測試影片", "author": "測試頻道", "description": "說明", "cover_image": ""}
+    meta = {"title": "測試影片", "author": "測試頻道", "description": "說明", "cover_image": "", "availability": "public"}
     said = Transcript("ok", "今天談向量模型怎麼挑，第一是維度。", "stt", "zh")
     gemini = AsyncMock()
     gemini.analyze_youtube = AsyncMock(return_value=video_answer)

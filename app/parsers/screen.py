@@ -256,6 +256,59 @@ def read_screen(video: str, transcript: str, duration: float, stats: Optional[Di
     return section(found, note)
 
 
+def resize_frame_long_edge(image: Any, max_side: int = 768) -> Any:
+    """Resize a BGR numpy frame so its longer edge is at most `max_side` px (Phase 3 multimodal keyframe)."""
+    h, w = image.shape[:2]
+    longest = max(h, w)
+    if longest <= max_side or longest <= 0:
+        return image
+    import cv2
+    scale = max_side / float(longest)
+    return cv2.resize(image, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
+
+
+async def describe_frames_with_vision(
+    frames: List[Tuple[float, Any]],
+    provider: Any,
+    *,
+    max_frames: int = 8,
+    max_side: int = 768,
+    unit_budget_s: float = 15.0,
+) -> List[Tuple[float, str]]:
+    """Describe deduplicated keyframes via a multimodal vision provider within bounded P2 unit budget.
+
+    Returns `[(seconds, text), ...]`; silently returns partial/empty list on failure so callers fall back to OCR.
+    """
+    if not frames or provider is None or not callable(getattr(provider, "describe_image", None)):
+        return []
+    if getattr(provider, "vision", True) is False:
+        return []
+    import cv2
+
+    prompt = "請精簡條列這張影片畫面中出現的投影片標題、圖表數據、程式碼或專有名詞（繁體中文、純文字，無重點回空字串）。"
+    out: List[Tuple[float, str]] = []
+    started = time.monotonic()
+    for at, image in frames[: max(1, int(max_frames))]:
+        if (time.monotonic() - started) >= unit_budget_s:
+            break
+        try:
+            resized = resize_frame_long_edge(image, max_side=max_side)
+            ok, encoded = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            if not ok:
+                continue
+            desc = await asyncio.wait_for(
+                provider.describe_image(encoded.tobytes(), prompt, mime_type="image/jpeg"),
+                timeout=max(2.0, unit_budget_s - (time.monotonic() - started)),
+            )
+            cleaned = to_traditional((desc or "").strip())
+            if cleaned:
+                out.append((at, cleaned[:MAX_LINE_CHARS]))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[Screen] Multimodal vision frame description skipped: %s", exc)
+            break
+    return out
+
+
 # ── YouTube ────────────────────────────────────────────────────────────────────
 
 def _download_video(url: str, folder: str) -> str:

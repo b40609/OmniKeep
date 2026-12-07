@@ -36,6 +36,7 @@ error reaches the caller. If every member failed and one of them was rate
 limited, that rate-limit error is raised, so the queue worker backs off
 instead of failing the item.
 """
+import asyncio
 import logging
 import time
 from typing import Any, List, Optional, Tuple
@@ -90,12 +91,57 @@ def _try_replace_retired_model(member: "Member") -> Optional[dict]:
 
 class Member:
     def __init__(self, provider: Any, status_key: str, label: str,
-                 connection_id: Optional[int] = None, model: Optional[str] = None):
+                 connection_id: Optional[int] = None, model: Optional[str] = None,
+                 base_url: str = "", kind: str = "", card: str = ""):
         self.provider = provider
         self.status_key = status_key
         self.label = label
         self.connection_id = connection_id
         self.model = model
+        self.base_url = base_url or str(getattr(provider, "base_url", "") or "")
+        self.kind = kind
+        self.card = card
+
+    def locality(self) -> str:
+        """Model-level locality (`local` | `remote` | `unknown`, B2 + K1 + B-5).
+
+        Never assumes arbitrary loopback `custom` connections (such as LiteLLM, CLIProxyAPI, or
+        OmniKeep's own `run_gateway.py`) are local inference engines. Only connections with an
+        explicit local engine kind (`ollama`, or discovery-verified `managed_connections` /
+        `conn_meta` engine_kind) may classify as `local`.
+        """
+        from app.local_ai.discovery import classify_model_locality
+        from app.local_ai.managed_connections import get_managed_entry
+        from app.local_ai.state_store import get_meta
+
+        mdl = self.model or str(getattr(self.provider, "model", "") or "")
+        if self.kind == "gemini":
+            return "remote"
+
+        engine_hint = "generic"
+        model_meta: dict = {}
+        topology = "single"
+        if self.kind == "ollama":
+            engine_hint = "ollama"
+            topology = "router"
+        if self.connection_id is not None:
+            managed = get_managed_entry(self.connection_id)
+            if isinstance(managed, dict) and managed.get("engine_kind"):
+                engine_hint = str(managed["engine_kind"])
+                if engine_hint == "llama-swap":
+                    topology = "swap_proxy"
+            cmeta = get_meta(f"conn_meta.{int(self.connection_id)}", {}) or {}
+            if isinstance(cmeta, dict):
+                if cmeta.get("verified_engine_kind"):
+                    engine_hint = str(cmeta["verified_engine_kind"])
+                if isinstance(cmeta.get("model_meta"), dict):
+                    model_meta = dict(cmeta["model_meta"])
+                if cmeta.get("topology"):
+                    topology = str(cmeta["topology"])
+        loc, _ = classify_model_locality(
+            self.base_url, engine_hint, mdl, model_meta=model_meta, topology=topology
+        )
+        return loc
 
 
 class ChainProvider(BaseLLMProvider):
@@ -112,38 +158,106 @@ class ChainProvider(BaseLLMProvider):
             raise AttributeError(name)
         return getattr(self.members[0].provider, name)
 
-    def _order(self, method: str) -> List[Member]:
+    def _order(self, method: str, *, local_only: bool = False, loc_map: Optional[dict] = None) -> List[Member]:
         able = [m for m in self.members if callable(getattr(m.provider, method, None))]
         if method == "describe_image":
             able = [m for m in able if getattr(m.provider, "vision", True) is not False]
+        if local_only:
+            if loc_map is not None:
+                able = [m for m in able if loc_map.get(id(m)) == "local"]
+            else:
+                able = [m for m in able if m.locality() == "local"]
         ready = [m for m in able if not ai_status.unusable(m.status_key)]
         return ready or able
 
-    async def _run(self, method: str, *args, **kwargs):
-        order = self._order(method)
+    def local_members(self, method: str = "generate_text") -> List[Member]:
+        return self._order(method, local_only=True)
+
+    async def _run(self, method: str, *args, local_only: bool = False, priority: str = "P1", **kwargs):
+        # m-1: Compute member localities off the event loop in one thread hop
+        loc_map = await asyncio.to_thread(lambda: {id(m): m.locality() for m in self.members})
+        order = self._order(method, local_only=local_only, loc_map=loc_map)
         if not order:
+            if local_only:
+                from app.local_ai.router import LocalModelRequiredError
+                raise LocalModelRequiredError(
+                    f"需要本機模型：槽位 {self.slot} 沒有可用的本機模型（locality=local），已依隱私地板中止送往雲端。"
+                )
             raise AttributeError(f"No connection in the {self.slot} slot supports {method}")
         last: Optional[BaseException] = None
         rate_limited: Optional[BaseException] = None
         preferred = self.members[0].status_key
+        from app.local_ai.config import runtime_config as _lar_cfg
+        from app.local_ai.negotiator import classify_error
+        from app.local_ai.quota import QuotaLedger
+        lar_cfg = _lar_cfg()
+        lar_on = lar_cfg.enabled
+        quota = QuotaLedger() if lar_on else None
+        # For cloud members with known static card daily quotas, enforce pre-send reservation (B-6)
+        from app import provider_catalog
         for index, member in enumerate(order):
             started = time.monotonic()
             model = member.model or str(getattr(member.provider, "model", "") or "")
+            is_cloud_member = loc_map.get(id(member), "unknown") != "local"
+            prov_key = member.kind or member.card or "cloud"
+            proj_tag = f"conn:{member.connection_id or 0}"
+            reservation = None
+            if quota is not None and is_cloud_member and not lar_cfg.shadow_mode:
+                card_info = provider_catalog.card(member.card) if member.card else None
+                card_quota = (card_info or {}).get("quota") or {}
+                daily_limit = card_quota.get("rpd") if isinstance(card_quota, dict) else None
+                reservation = await asyncio.to_thread(
+                    quota.reserve, prov_key, proj_tag, model,
+                    priority=priority, daily_limit=daily_limit,
+                )
+                if not reservation.allowed:
+                    # Hard-block PerDay exhaustion & P2 20% headroom always; allow single-member
+                    # short PerMinute retry when no other member exists so caller gets real state.
+                    is_short_rpm_only = "每分鐘限流冷卻中" in reservation.reason and len(order) == 1
+                    if not is_short_rpm_only:
+                        logger.info(
+                            "[%s] Skipping cloud member %s due to quota ledger (%s)",
+                            self.slot, member.label or member.status_key, reservation.reason,
+                        )
+                        last = last or RuntimeError(reservation.reason)
+                        continue
             try:
                 result = await getattr(member.provider, method)(*args, **kwargs)
                 if result is None:
                     # No method has None as an answer; taken for one, the chain stopped here.
                     raise EmptyResponseError(member.label)
                 ai_status.clear_streak(member.status_key)
+                if quota is not None and is_cloud_member:
+                    await asyncio.to_thread(quota.record_success, prov_key, proj_tag, model)
                 analysis_trace.note_attempt(self.slot, preferred, member.status_key, member.label, model,
                                             (time.monotonic() - started) * 1000)
                 return result
             except Exception as exc:
                 info = classify(exc)
+                norm = classify_error(info.get("status"), str(exc)) if lar_on else None
+                # m-2: Refund ONLY on pre-byte connection errors (including openai.APIConnectionError),
+                # NEVER on timeouts where request bytes may already have reached the server.
+                exc_text = str(exc).lower()
+                is_timeout = isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower() or any(
+                    w in exc_text for w in ("timed out", "timeout", "逾時")
+                )
+                if (
+                    quota is not None
+                    and reservation is not None
+                    and reservation.allowed
+                    and info.get("kind") == "connection"
+                    and info.get("status") is None
+                    and not is_timeout
+                ):
+                    await asyncio.to_thread(quota.refund_before_send, reservation)
                 analysis_trace.note_attempt(self.slot, preferred, member.status_key, member.label, model,
                                             (time.monotonic() - started) * 1000, exc, info.get("kind"),
                                             info.get("status"))
                 last = exc
+                if norm is not None and norm.kind == "LOADING":
+                    # 503 Loading model is NOT a quality error (B7/§4); do not bump failure streak
+                    ai_status.set_cooldown(member.status_key, 10.0, "模型載入中")
+                    continue
                 if method == "describe_image" and info["kind"] not in ("rate_limit", "server", "connection", "blocked"):
                     # a model that cannot read this image may still analyse text well: no pause
                     if index + 1 < len(order):
@@ -165,7 +279,17 @@ class ChainProvider(BaseLLMProvider):
                 ai_status.bump_streak(member.status_key)
                 if info["kind"] == "rate_limit":
                     rate_limited = rate_limited or exc
-                    ai_status.set_cooldown(member.status_key, _retry_after(exc) or DEFAULT_COOLDOWN, "限流")
+                    retry_s = _retry_after(exc)
+                    if quota is not None and is_cloud_member:
+                        await asyncio.to_thread(
+                            quota.record_429,
+                            prov_key,
+                            proj_tag,
+                            model,
+                            body=str(exc),
+                            retry_after_s=retry_s,
+                        )
+                    ai_status.set_cooldown(member.status_key, retry_s or DEFAULT_COOLDOWN, "限流")
                 elif info["kind"] in ("server", "connection"):
                     ai_status.set_cooldown(member.status_key, SERVER_COOLDOWN, "暫時連不上")
                 else:
@@ -182,11 +306,13 @@ class ChainProvider(BaseLLMProvider):
                                    order[index + 1].label or "the next connection")
         raise rate_limited or last
 
-    async def generate_text(self, prompt: str, system_prompt: Optional[str] = None) -> str:
-        return await self._run("generate_text", prompt, system_prompt)
+    async def generate_text(self, prompt: str, system_prompt: Optional[str] = None,
+                            *, local_only: bool = False, priority: str = "P1") -> str:
+        return await self._run("generate_text", prompt, system_prompt, local_only=local_only, priority=priority)
 
-    async def generate_json(self, prompt: str, system_prompt: Optional[str] = None):
-        return await self._run("generate_json", prompt, system_prompt)
+    async def generate_json(self, prompt: str, system_prompt: Optional[str] = None,
+                            *, local_only: bool = False, priority: str = "P1"):
+        return await self._run("generate_json", prompt, system_prompt, local_only=local_only, priority=priority)
 
     async def analyze_youtube(self, youtube_url: str, prompt: str):
         return await self._run("analyze_youtube", youtube_url, prompt)

@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import uuid
 import asyncio
 from typing import Dict, Any, Optional
@@ -452,32 +453,169 @@ def analysis_missing_note(reason: str) -> str:
     return f"⚠️ AI 沒有產生可用的分析（{reason}）。這裡的摘要是瀏覽器看到的網頁描述，不是 AI 寫的。"
 
 
-async def _analyze_with_guardrails(provider, prompt: str, system_prompt: Optional[str] = None,
-                                   browser_summary: str = "") -> Dict[str, Any]:
-    """Execute LLM generation protected by strict Pydantic contract & reflection self-healing.
+_RE_USER_NOTE_BLOCK = re.compile(
+    r"\n*<user_note>[\s\S]*?</user_note>(?:\n使用者在收錄時附上了上述備註[^\n]*)?",
+    re.IGNORECASE,
+)
+_RE_INTEREST_PROFILE_BLOCK = re.compile(
+    r"\n*使用者興趣設定檔（挑選、分類與取捨請參考）：\n<interest_profile>[\s\S]*?</interest_profile>[^\n]*",
+    re.IGNORECASE,
+)
 
-    A failed analysis is raised, never returned as an empty result: run_pipeline() then saves
-    nothing and its caller decides what to do (the queue retries and backs off, the ingest
-    API answers with the reason). It used to come back empty and was saved as a finished
-    item with a placeholder summary, which also kept the same link from being analysed again.
 
-    One case still keeps the item: the bookmarklet sent the page's own description
-    (`browser_summary`) and the model answered, but never with a usable analysis. Then the
-    description stands in as the summary, as it did before, and a note says so.
+def _strip_cloud_sensitive_prompt(prompt: str, url: str = "") -> str:
+    """Enforce B1/K3 cloud payload allowlist: strip <user_note>, interest_profile, and URL fragments/trackers."""
+    from app.local_ai.privacy import sanitize_cloud_url
 
-    With no AI connected at all (UnconfiguredProvider) nothing is sent and {} comes back:
-    run_pipeline() then keeps the item as "not analysed yet". That is not a failure.
+    cleaned = _RE_USER_NOTE_BLOCK.sub("", prompt or "")
+    cleaned = _RE_INTEREST_PROFILE_BLOCK.sub("", cleaned)
+    raw_url = (url or "").strip()
+    if raw_url:
+        safe_url = sanitize_cloud_url(raw_url)
+        if safe_url and safe_url != raw_url:
+            cleaned = cleaned.replace(raw_url, safe_url)
+    return cleaned
+
+
+def _lar_guard_provider_and_prompt(
+    provider: Any,
+    prompt: str,
+    privacy_ctx: Optional[Dict[str, Any]] = None,
+) -> tuple[Any, str, bool]:
+    """Apply LAR privacy floor (B-1, B-2, K2, K3, R1, R2) & cloud allowlist before any analysis LLM call.
+
+    Returns `(effective_provider, effective_prompt, is_local_target)`.
     """
+    from app.local_ai.config import runtime_config as _lar_cfg
+    from app.local_ai.discovery import classify_model_locality
+    from app.local_ai.privacy import classify_privacy, enforce_phase1_privacy_floor
+    from app.local_ai.router import LocalModelRequiredError
+    from app.providers.chain import ChainProvider
+    from app.providers.gemini import GeminiProvider
+    from app.providers.openai_compatible import OpenAICompatibleProvider
+
+    lar_cfg = _lar_cfg()
+    if not lar_cfg.enabled or privacy_ctx is None:
+        return provider, prompt, False
+
+    pre_dec = privacy_ctx.get("pre_fetch_privacy")
+    url = str(privacy_ctx.get("url") or "")
+    redirect_urls = tuple(privacy_ctx.get("redirect_urls") or ())
+    source_type = str(privacy_ctx.get("source_type") or "")
+    is_upload = bool(privacy_ctx.get("is_upload", False))
+    user_note = str(privacy_ctx.get("user_note") or "")
+    anon_ok = bool(privacy_ctx.get("anonymous_fetch_ok", False))
+    yt_avail = privacy_ctx.get("youtube_availability")
+
+    floor_dec = enforce_phase1_privacy_floor(
+        source_type=source_type,
+        is_upload=is_upload,
+        user_note=user_note,
+    )
+    if pre_dec is not None and pre_dec.is_private:
+        privacy_dec = pre_dec
+    elif floor_dec.is_private:
+        privacy_dec = floor_dec
+    else:
+        privacy_dec = classify_privacy(
+            url=url,
+            redirect_urls=redirect_urls,
+            source_type=source_type,
+            is_upload=is_upload,
+            user_note=user_note,
+            anonymous_fetch_ok=anon_ok,
+            youtube_availability=yt_avail,
+        )
+
+    if privacy_dec.is_private:
+        if isinstance(provider, ChainProvider):
+            locals_only = provider.local_members("generate_json")
+            if locals_only:
+                return ChainProvider(locals_only, provider.slot), prompt, True
+            raise LocalModelRequiredError(
+                f"需要本機模型才能分析此私密內容（{privacy_dec.reason}）；已依隱私地板中止送往雲端。"
+            )
+        if isinstance(provider, GeminiProvider):
+            raise LocalModelRequiredError(
+                f"需要本機模型才能分析此私密內容（{privacy_dec.reason}）；已依隱私地板中止送往雲端 Gemini。"
+            )
+        if isinstance(provider, OpenAICompatibleProvider):
+            loc, _ = classify_model_locality(
+                getattr(provider, "base_url", ""),
+                "generic",
+                getattr(provider, "model", ""),
+            )
+            if loc != "local":
+                raise LocalModelRequiredError(
+                    f"需要本機模型才能分析此私密內容（{privacy_dec.reason}）；目前服務商非已確認本機引擎。"
+                )
+            return provider, prompt, True
+        # Test doubles / custom stubs that are not real network providers
+        return provider, prompt, False
+
+    # PUBLIC_ELIGIBLE: check whether execution hits local or cloud; strip sensitive payload for cloud (on & shadow)
+    if isinstance(provider, ChainProvider):
+        has_cloud = any(m.locality() != "local" for m in provider.members)
+        effective_prompt = _strip_cloud_sensitive_prompt(prompt, url=url) if has_cloud else prompt
+        return provider, effective_prompt, not has_cloud
+    if isinstance(provider, (GeminiProvider, OpenAICompatibleProvider)):
+        return provider, _strip_cloud_sensitive_prompt(prompt, url=url), False
+    return provider, prompt, False
+
+
+async def _analyze_with_guardrails(provider, prompt: str, system_prompt: Optional[str] = None,
+                                   browser_summary: str = "",
+                                   privacy_ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Execute LLM generation protected by strict Pydantic contract, LAR privacy floor & SlotGate (B-1/B-2/B-6/m-1)."""
     if isinstance(provider, UnconfiguredProvider):
         return {}
+    # m-1: Run locality/SQLite guard off the event loop
+    effective_provider, effective_prompt, is_local_target = await asyncio.to_thread(
+        _lar_guard_provider_and_prompt, provider, prompt, privacy_ctx
+    )
+
+    from app.local_ai.config import runtime_config as _lar_cfg
+    from app.local_ai.slot_gate import CrossProcessSlotGate, LeaseHeartbeater
+
+    lar_cfg = _lar_cfg()
+    gate = CrossProcessSlotGate() if (lar_cfg.enabled and is_local_target) else None
+    permit = None
+    hb: Optional[LeaseHeartbeater] = None
+    unit_key = ""
+    if gate is not None:
+        ctx = privacy_ctx or {}
+        origin = str(ctx.get("origin") or "manual")
+        prio = "P2" if origin == "radar" else "P1"
+        unit_key = f"pipe:{hashlib.sha256(str(ctx.get('url') or effective_prompt[:120]).encode('utf-8')).hexdigest()[:12]}"
+        chk = await asyncio.to_thread(gate.try_acquire, "local_chat", priority=prio, unit_key=unit_key)
+        if chk.granted and chk.permit is not None:
+            permit = chk.permit
+            hb = LeaseHeartbeater(gate, permit).start()
+
+    started = time.monotonic()
+    outcome = "ok"
     try:
-        return await generate_structured_intelligence(provider, prompt, system_prompt or analysis_system_prompt())
+        if gate is not None and permit is not None:
+            if not await asyncio.to_thread(gate.verify_permit, permit):
+                raise RuntimeError("本機單槽租約已過期，中止本次背景單元送出（K8）")
+        return await generate_structured_intelligence(
+            effective_provider, effective_prompt, system_prompt or analysis_system_prompt()
+        )
     except Exception as exc:
+        outcome = "error"
         if isinstance(exc, AnalysisFailedError) and browser_summary:
             logger.warning("[Pipeline] %s Keeping the item with the description the browser sent.", exc)
             return {"deep_analysis": f"> {analysis_missing_note(exc.reason)}"}
         mark_ai_failure(exc)  # callers tell it from a failed fetch (app/error_translate.py)
         raise
+    finally:
+        elapsed = time.monotonic() - started
+        if hb is not None:
+            hb.stop()
+        if gate is not None and permit is not None:
+            if permit.priority in ("P1", "P2") and not permit.is_heavy and elapsed > permit.budget_s and unit_key:
+                await asyncio.to_thread(gate.record_unit_overrun, unit_key)
+            await asyncio.to_thread(gate.release, permit, outcome=outcome)
 
 ARCH_REPAIR_PROMPT = """下面這個 arch 區塊是 GitHub 專案的系統架構圖，畫圖程式檢查出這些問題：
 {problems}
@@ -704,13 +842,14 @@ def _merge_counterpoints(existing: Any, incoming: Any) -> list:
     return merged
 
 async def parse_url(url: str, page_title: str = "", page_description: str = "",
-                    light: bool = False) -> Dict[str, Any]:
+                    light: bool = False, cloud_ok: Optional[bool] = None) -> Dict[str, Any]:
     """Fetch and parse one URL: no AI call, nothing saved.
 
     run_pipeline() analyzes what this returns; the setup tools (app.setup_flow)
     use it on its own to show a link's title and text. "kind" says which parser
     ran and so which analysis prompt fits. light=True keeps short videos to their
     metadata: the full path downloads the clip and calls a vision model and STT.
+    `cloud_ok` (N-1): when False, `parse_video_reel` keeps storyboard vision & STT strictly local.
     """
     from app.network import validate_url
     validate_url(url)
@@ -721,7 +860,7 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
     }
     short_video = is_youtube_shorts_url(url) or is_video_reel_url(url)
     if short_video and not light:
-        reel_data = await parse_video_reel(url)
+        reel_data = await parse_video_reel(url, cloud_ok=cloud_ok)
         parsed.update(kind="reel_vision", source_type="youtube" if is_youtube_url(url) else "reel",
                       content_raw=reel_data.get("content_raw", ""),
                       cover_image=reel_data.get("cover_image", ""),
@@ -746,6 +885,7 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
                       transcript_status=transcript.status if transcript else "",
                       transcript_reason=transcript.reason if transcript else "",
                       screen_text=screen,
+                      availability=meta.get("availability"),
                       content_raw=f"# {meta['title']}\n\n頻道: {meta['author']}\nURL: {url}{desc_part}{transcript_part}{screen_part}",
                       cover_image=meta.get("cover_image", ""),
                       author=meta.get("author", ""),
@@ -876,9 +1016,41 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         if manual_category is None and (saved.get("category_name") or "Inbox") != "Inbox":
             manual_category = saved["category_name"]  # the owner filed it already
         description = (saved.get("summary_l1") or "").removeprefix(NOT_ANALYSED_TAG)
-        ai_result = await _analyze_with_guardrails(get_primary_provider(), saved_item_prompt(saved, cat_list_str))
+        saved_pctx = {
+            "url": url,
+            "source_type": source_type,
+            "is_upload": source_type in ("snippet", "note", "upload", "screenshot", "file", "pdf_upload"),
+            "user_note": user_note,
+            "origin": origin,
+            "anonymous_fetch_ok": bool(saved.get("public_verified", False)),
+        }
+        ai_result = await _analyze_with_guardrails(
+            get_primary_provider(), saved_item_prompt(saved, cat_list_str), privacy_ctx=saved_pctx
+        )
     elif detected_url:
-        parsed = await parse_url(detected_url, page_title=page_title, page_description=page_description)
+        # K5 (Minor-3): classify URL eligibility BEFORE any third-party fetcher/parser sees it
+        from app.local_ai.config import runtime_config as _lar_cfg
+        from app.local_ai.privacy import classify_url_before_fetch, sanitize_cloud_url
+
+        lar_cfg = _lar_cfg()
+        pre_fetch_privacy = (
+            await asyncio.to_thread(
+                classify_url_before_fetch,
+                detected_url,
+                user_note=user_note,
+                resolve_dns=(not lar_cfg.testing),
+            )
+            if lar_cfg.enabled
+            else None
+        )
+        pre_fetch_cloud_ok: Optional[bool] = None
+        if lar_cfg.enabled:
+            # N-1: pass pre-fetch cloud eligibility down to parse_url / parse_video_reel so private/user_note
+            # reels NEVER upload storyboard frames or audio to cloud during parsing.
+            pre_fetch_cloud_ok = (pre_fetch_privacy is not None and not pre_fetch_privacy.is_private and not user_note)
+        parsed = await parse_url(
+            detected_url, page_title=page_title, page_description=page_description, cloud_ok=pre_fetch_cloud_ok
+        )
         kind = parsed["kind"]
         url = parsed["url"]
         source_type = parsed["source_type"]
@@ -889,6 +1061,18 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         raw_html = parsed["raw_html"]
         fallback_summary = parsed["fallback_summary"] or fallback_summary
         description = page_description or parsed["description"]
+        redirect_hops = tuple(u for u in (detected_url, url) if u and u != url)
+        url_pctx: Dict[str, Any] = {
+            "url": url,
+            "redirect_urls": redirect_hops,
+            "source_type": source_type,
+            "is_upload": False,
+            "user_note": user_note,
+            "origin": origin,
+            "anonymous_fetch_ok": (parsed.get("http_status") == 200 or kind in ("youtube", "bilibili", "threads")),
+            "youtube_availability": parsed.get("availability"),
+            "pre_fetch_privacy": pre_fetch_privacy,
+        }
         if kind == "web" and not (page_title or page_description or user_note):
             # A 404, a 410 or no such domain will not open later either: say so, save nothing.
             # Sent from the browser (bookmarklet), the page did open there: a private repository.
@@ -938,8 +1122,10 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                     "請依據規範輸出結構化 JSON；sub_entities 只列標題或描述中明確寫出的專案，沒有就填 []。"
                 )
                 prompt += interest_profile_block()
+                blocked_pctx = {**url_pctx, "anonymous_fetch_ok": False}
                 ai_result = await _analyze_with_guardrails(primary, prompt,
-                                                           browser_summary=parsed["fallback_summary"])
+                                                           browser_summary=parsed["fallback_summary"],
+                                                           privacy_ctx=blocked_pctx)
             else:
                 fetch_failed = True
                 ai_result = {}
@@ -971,35 +1157,73 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 f"{_user_note_prompt_block(user_note)}"
             )
             prompt += interest_profile_block()
-            ai_result = await _analyze_with_guardrails(primary, prompt)
+            ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=url_pctx)
 
         elif kind == "youtube":
             desc_text = parsed["description"]
             status = parsed.get("transcript_status")
             ai_result = None
-            # If the video slot has a Gemini connection, use native YouTube video analysis
-            if has_video_provider():
-                try:
-                    gemini = get_gemini_provider()
-                    meta_block = _wrap_xml(
-                        "external_metadata",
-                        f"URL：{url}\n影片標題：{default_title}\n頻道：{author}",
-                    )
-                    prompt = (
-                        "觀看以下 YouTube 影片，萃取並輸出結構化摘要與分析 JSON：\n"
-                        f"{_EXTERNAL_ISOLATION_NOTICE}\n"
-                        f"{meta_block}\n\n"
-                        f"候選分類清單：[{cat_list_str}]\n"
-                        "請依據影片內容直接輸出結構化 JSON。"
-                        f"{_user_note_prompt_block(user_note)}"
-                    )
-                    prompt += interest_profile_block()
-                    # An answer with no analysis in it is a failure too (usable_analysis raises):
-                    # an empty {} used to count as the result and kept the transcript from being used.
-                    ai_result = usable_analysis(await gemini.analyze_youtube(url, prompt))
-                except Exception as e:
-                    logger.warning("YouTube video analysis failed (%s); using the transcript instead", e)
-                    ai_result = None
+            # If the video slot has a Gemini connection, check pre-fetch K3/K5/m-4 privacy gate before native cloud analysis
+            yt_avail = parsed.get("availability")
+            yt_cloud_ok = True
+            if lar_cfg.enabled:
+                if (pre_fetch_privacy is not None and pre_fetch_privacy.is_private) or bool(user_note):
+                    yt_cloud_ok = False
+                elif str(yt_avail or "").strip().lower() != "public":
+                    # m-4: Default-Private — None or non-"public" availability is NEVER sent to cloud
+                    yt_cloud_ok = False
+            if has_video_provider() and yt_cloud_ok:
+                from app.local_ai.quota import QuotaLedger
+                gemini = get_gemini_provider()
+                yt_quota = QuotaLedger() if (lar_cfg.enabled and not lar_cfg.shadow_mode) else None
+                yt_model = str(getattr(gemini, "model", "") or "gemini")
+                yt_prio = "P2" if origin == "radar" else "P1"
+                yt_res = (
+                    await asyncio.to_thread(yt_quota.reserve, "gemini", "video_slot", yt_model, priority=yt_prio)
+                    if yt_quota is not None
+                    else None
+                )
+                if yt_res is not None and not yt_res.allowed:
+                    logger.info("[Pipeline] Skipping native YouTube cloud analysis due to quota ledger (%s)", yt_res.reason)
+                else:
+                    try:
+                        # B1 + K3 + Minor-4: ALWAYS enforce cloud payload allowlist whenever LAR is enabled (on AND shadow)
+                        cloud_url = sanitize_cloud_url(url) if lar_cfg.enabled else url
+                        meta_block = _wrap_xml(
+                            "external_metadata",
+                            f"URL：{cloud_url}\n影片標題：{default_title}\n頻道：{author}",
+                        )
+                        if lar_cfg.enabled:
+                            prompt = (
+                                "觀看以下 YouTube 影片，萃取並輸出結構化摘要與分析 JSON：\n"
+                                f"{_EXTERNAL_ISOLATION_NOTICE}\n"
+                                f"{meta_block}\n\n"
+                                f"候選分類清單：[{cat_list_str}]\n"
+                                "請依據影片內容直接輸出結構化 JSON。"
+                            )
+                        else:
+                            prompt = (
+                                "觀看以下 YouTube 影片，萃取並輸出結構化摘要與分析 JSON：\n"
+                                f"{_EXTERNAL_ISOLATION_NOTICE}\n"
+                                f"{meta_block}\n\n"
+                                f"候選分類清單：[{cat_list_str}]\n"
+                                "請依據影片內容直接輸出結構化 JSON。"
+                                f"{_user_note_prompt_block(user_note)}"
+                            )
+                            prompt += interest_profile_block()
+                        # An answer with no analysis in it is a failure too (usable_analysis raises):
+                        # an empty {} used to count as the result and kept the transcript from being used.
+                        ai_result = usable_analysis(await gemini.analyze_youtube(cloud_url, prompt))
+                        if yt_quota is not None:
+                            await asyncio.to_thread(yt_quota.record_success, "gemini", "video_slot", yt_model)
+                    except Exception as e:
+                        if yt_quota is not None:
+                            from app.error_translate import classify as _err_classify
+                            einfo = _err_classify(e)
+                            if einfo.get("kind") == "rate_limit":
+                                await asyncio.to_thread(yt_quota.record_429, "gemini", "video_slot", yt_model, body=str(e))
+                        logger.warning("YouTube video analysis failed (%s); using the transcript instead", e)
+                        ai_result = None
             if ai_result is not None:
                 pass
             elif status == "failed":
@@ -1013,7 +1237,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 primary = get_primary_provider()
                 prompt = youtube_transcript_prompt(default_title, author, url, cat_list_str, content_raw,
                                                    parsed.get("screen_text") or "", user_note)
-                ai_result = await _analyze_with_guardrails(primary, prompt)
+                ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=url_pctx)
             else:
                 # "no_speech": nothing is said, so the title and description are all there is.
                 evidence_note = metadata_only_note(desc_text, no_speech=status == "no_speech")
@@ -1031,7 +1255,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                     f"{_user_note_prompt_block(user_note)}"
                 )
                 prompt += interest_profile_block()
-                ai_result = await _analyze_with_guardrails(primary, prompt)
+                ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=url_pctx)
 
         elif kind == "bilibili":
             primary = get_primary_provider()
@@ -1049,7 +1273,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 f"{_user_note_prompt_block(user_note)}"
             )
             prompt += interest_profile_block()
-            ai_result = await _analyze_with_guardrails(primary, prompt)
+            ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=url_pctx)
 
         elif kind == "reel":
             # Short Video Reel (Facebook / Instagram Reels with Vision OCR)
@@ -1071,7 +1295,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 f"{_user_note_prompt_block(user_note)}"
             )
             prompt += interest_profile_block()
-            ai_result = await _analyze_with_guardrails(primary, prompt)
+            ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=url_pctx)
 
         elif kind == "threads":
             # Meta Threads Post (Threads.net / Threads.com)
@@ -1091,7 +1315,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 f"{_user_note_prompt_block(user_note)}"
             )
             prompt += interest_profile_block()
-            ai_result = await _analyze_with_guardrails(primary, prompt)
+            ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=url_pctx)
 
         else:
             # Standard Web Page / GitHub / Article
@@ -1117,7 +1341,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             )
             prompt += interest_profile_block()
             ai_result = await _analyze_with_guardrails(primary, prompt,
-                                                       browser_summary=parsed["fallback_summary"])
+                                                       browser_summary=parsed["fallback_summary"],
+                                                       privacy_ctx=url_pctx)
 
     else:
         # Free-form Text Snippet / Paragraph / Thought Note
@@ -1148,7 +1373,15 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             "請精準提煉這段內容的技術價值，依據規範輸出結構化 JSON。"
         )
         prompt += interest_profile_block()
-        ai_result = await _analyze_with_guardrails(primary, prompt)
+        snippet_pctx = {
+            "url": url,
+            "source_type": "snippet",
+            "is_upload": True,
+            "user_note": content_raw,
+            "origin": origin,
+            "anonymous_fetch_ok": False,
+        }
+        ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=snippet_pctx)
 
     # Extract fields with safe defaults; Simplified Chinese the model slipped in becomes Traditional
     ai_result = fix_fields(dict(ai_result or {}), ("title_l1", "summary_l1", "deep_analysis", "tech_tags"))

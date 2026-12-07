@@ -109,8 +109,8 @@ async def fetch_youtube_metadata(url: str) -> Dict[str, Any]:
             data["description"] = info.get("description") or ""
             data["duration"] = int(info.get("duration") or 0)
             data["tags"] = info.get("tags") or []
-            # Kept for app/parsers/transcript.py, so the subtitles need no second extraction.
-            for key in ("subtitles", "automatic_captions", "language", "live_status", "is_live", "chapters"):
+            # Kept for app/parsers/transcript.py & K5 public-availability check, so no second extraction is needed.
+            for key in ("subtitles", "automatic_captions", "language", "live_status", "is_live", "chapters", "availability"):
                 data[key] = info.get(key)
             _remember(url, data)
             return data

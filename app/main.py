@@ -21,6 +21,8 @@ from app import setup_flow
 from app.radar.scheduler import radar_scheduler
 from app.queue.worker import task_worker
 from app.security import verify_api_key
+from app.local_ai.api import router as local_ai_router
+from app.local_ai.config import INSTANCE_HEADER, INSTANCE_NONCE
 from app import services
 from app.services import supervise_telegram_polling  # noqa: F401  (kept importable from here)
 
@@ -149,6 +151,13 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
 
 # App-wide middleware also protects mounted MCP applications.
+@app.middleware("http")
+async def _attach_instance_nonce(request, call_next):
+    response = await call_next(request)
+    response.headers[INSTANCE_HEADER] = INSTANCE_NONCE
+    return response
+
+
 app.middleware("http")(verify_api_key)
 
 # Include Routers
@@ -166,6 +175,7 @@ app.include_router(telegram_router)
 app.include_router(settings_router)
 app.include_router(brain_router)
 app.include_router(ai_router)
+app.include_router(local_ai_router)
 app.include_router(setup_router)
 app.include_router(evaluations_router)
 

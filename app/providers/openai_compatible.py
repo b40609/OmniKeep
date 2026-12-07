@@ -154,40 +154,93 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         last_exc: Optional[Exception] = None
         if self.extra_body:
             kwargs["extra_body"] = {**self.extra_body, **(kwargs.get("extra_body") or {})}
+        from app.local_ai.capabilities import NEGATIVE_FACT_TTL_S, CapabilityLedger, compute_model_fp, map_reasoning_effort
+        from app.local_ai.config import runtime_config
+        from app.local_ai.negotiator import MAX_HEAL, _set_or_remove_param, classify_error, diagnose_param_error
+
+        cfg = runtime_config()
+        lar_active = cfg.enabled and not cfg.shadow_mode
+        ledger = CapabilityLedger() if lar_active else None
+        model_key = str(kwargs.get("model") or self.model)
+        model_fp = compute_model_fp(engine_kind="openai", model_id=model_key)
+        if ledger is not None:
+            rf_learned = await asyncio.to_thread(ledger.get, self.base_url, model_key, model_fp, "param.response_format")
+            if isinstance(rf_learned, dict) and rf_learned.get("supported") is False:
+                kwargs = _set_or_remove_param(kwargs, "response_format", None)
+            re_learned = await asyncio.to_thread(ledger.get, self.base_url, model_key, model_fp, "param.reasoning_effort")
+            if isinstance(re_learned, dict) and "reasoning_effort" in kwargs:
+                if re_learned.get("supported") is False:
+                    kwargs = _set_or_remove_param(kwargs, "reasoning_effort", None)
+                elif isinstance(re_learned.get("allowed"), list) and re_learned["allowed"]:
+                    mapped = map_reasoning_effort(str(kwargs["reasoning_effort"]), re_learned["allowed"])
+                    if mapped:
+                        kwargs = _set_or_remove_param(kwargs, "reasoning_effort", mapped)
+
+        heals = 0
+        pending_facts = []
         for attempt, preset_wait in enumerate(waits):
-            async with self.limiter.slot():
-                try:
-                    response = await self.client.chat.completions.create(**kwargs)
-                    self.limiter.on_success()
-                    ai_status.record_success(self.status_key, self.label)
-                    ai_usage.record_success(self.status_key, response)
-                    return response
-                except RateLimitError as e:
-                    last_exc = e
-                    retry_after = None
+            while True:
+                async with self.limiter.slot():
                     try:
-                        retry_after = float(e.response.headers.get("retry-after"))
-                    except Exception:
-                        pass
-                    self.limiter.on_rate_limited(retry_after)
-                    if attempt == len(waits) - 1 or _not_worth_waiting(e, retry_after):
-                        ai_status.record_failure(self.status_key, 429, str(e), self.label)
-                        ai_usage.record_failure(self.status_key)
+                        response = await self.client.chat.completions.create(**kwargs)
+                        self.limiter.on_success()
+                        ai_status.record_success(self.status_key, self.label)
+                        ai_usage.record_success(self.status_key, response)
+                        if ledger is not None and pending_facts:
+                            for fname, fval in pending_facts:
+                                await asyncio.to_thread(
+                                    ledger.record,
+                                    self.base_url, model_key, model_fp, fname, fval,
+                                    source="runtime_observed", ttl_s=NEGATIVE_FACT_TTL_S,
+                                )
+                        return response
+                    except RateLimitError as e:
+                        last_exc = e
+                        retry_after = None
+                        try:
+                            retry_after = float(e.response.headers.get("retry-after"))
+                        except Exception:
+                            pass
+                        self.limiter.on_rate_limited(retry_after)
+                        if attempt == len(waits) - 1 or _not_worth_waiting(e, retry_after):
+                            ai_status.record_failure(self.status_key, 429, str(e), self.label)
+                            ai_usage.record_failure(self.status_key)
+                            raise
+                        wait = min(max(retry_after or preset_wait or 5.0, 2.0), MAX_INLINE_WAIT)
+                        logger.warning(
+                            f"[{self.label or 'LLM'}] Rate limited — waiting {wait:.0f}s before retry "
+                            f"{attempt + 1}/{len(waits) - 1}"
+                        )
                         break
-                    wait = min(max(retry_after or preset_wait or 5.0, 2.0), MAX_INLINE_WAIT)
-                    logger.warning(
-                        f"[{self.label or 'LLM'}] Rate limited — waiting {wait:.0f}s before retry "
-                        f"{attempt + 1}/{len(waits) - 1}"
-                    )
-                except APIStatusError as e:
-                    ai_status.record_failure(self.status_key, e.status_code, str(e), self.label)
-                    ai_usage.record_failure(self.status_key)
-                    raise
-                except APIConnectionError as e:
-                    ai_status.record_failure(self.status_key, None, f"連不上 {self.base_url}（{type(e).__name__}）",
-                                             self.label)
-                    ai_usage.record_failure(self.status_key)
-                    raise
+                    except APIStatusError as e:
+                        if ledger is not None:
+                            norm = classify_error(e.status_code, str(e))
+                            # B7: classify BEFORE healing; CONTEXT_OVERFLOW / AUTH_REQUIRED write 0 negative facts
+                            if norm.kind == "PARAM_REJECTED" and heals < MAX_HEAL:
+                                diag = diagnose_param_error(norm.message, kwargs)
+                                if diag.param:
+                                    if diag.allowed and diag.param == "reasoning_effort":
+                                        desired = str(kwargs.get("reasoning_effort") or "medium")
+                                        mapped = map_reasoning_effort(desired, diag.allowed)
+                                        if mapped:
+                                            kwargs = _set_or_remove_param(kwargs, diag.param, mapped)
+                                            pending_facts.append((f"param.{diag.param}", {"supported": True, "allowed": list(diag.allowed)}))
+                                        else:
+                                            kwargs = _set_or_remove_param(kwargs, diag.param, None)
+                                            pending_facts.append((f"param.{diag.param}", {"supported": False}))
+                                    else:
+                                        kwargs = _set_or_remove_param(kwargs, diag.param, None)
+                                        pending_facts.append((f"param.{diag.param}", {"supported": False}))
+                                    heals += 1
+                                    continue
+                        ai_status.record_failure(self.status_key, e.status_code, str(e), self.label)
+                        ai_usage.record_failure(self.status_key)
+                        raise
+                    except APIConnectionError as e:
+                        ai_status.record_failure(self.status_key, None, f"連不上 {self.base_url}（{type(e).__name__}）",
+                                                 self.label)
+                        ai_usage.record_failure(self.status_key)
+                        raise
             # Backoff outside the slot so the other lane keeps working
             await asyncio.sleep(wait)
         raise last_exc

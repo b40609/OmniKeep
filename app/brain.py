@@ -4,9 +4,8 @@ Orchestrates hybrid retrieval (sqlite-vec + FTS via RRF) and local LLM inference
 (any Ollama-compatible model, e.g. Qwen3) with automated cloud fallback.
 """
 
-import json
+import asyncio
 import logging
-import re
 from typing import List, Dict, Any, Optional
 
 import httpx
@@ -38,6 +37,7 @@ SEMANTIC_OFF_NOTICES = {
                              "請到「設定 › AI 服務商」確認向量模型的連線。",
     "model_mismatch": "語意搜尋目前沒有運作（大部分收藏的語意索引是用另一個向量模型建立的），這次只用關鍵字找收藏。"
                       "重建語意索引後就會恢復。",
+    "canary_frozen": "語意搜尋已暫停（偵測到向量空間變更，已自動凍結寫入以保護既有索引），這次改用關鍵字找收藏。",
 }
 
 
@@ -95,12 +95,14 @@ async def ask_brain(
     history: Optional[List[Dict[str, str]]] = None,
     limit: int = 5,
     force_cloud: bool = False,
+    session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Run grounded citation Q&A over the knowledge base.
     1. Retrieve relevant items using hybrid RRF.
-    2. Build context-rich prompt.
-    3. Query local Strata/Qwen LLM (or failover to cloud provider).
+    2. Build context-rich prompt (respecting dynamic n_ctx budget & K2/R1/K6 privacy floor).
+    3. Acquire P0 SlotGate permit and query local LLM (local brain slot -> local Ollama).
+       Cloud fallback is permitted ONLY when explicitly allowed and untainted (K2).
     """
     clean_q = (question or "").strip()
     if not clean_q:
@@ -165,48 +167,132 @@ async def ask_brain(
     model_used = settings.BRAIN_MODEL
     provider_used = settings.BRAIN_PROVIDER
 
-    # 2. Inference: Try local Ollama / Strata first
-    if not force_cloud and settings.BRAIN_PROVIDER in ("ollama", "strata"):
-        try:
-            ollama_url = settings.BRAIN_BASE_URL.rstrip("/")
-            async with httpx.AsyncClient(timeout=45.0) as client:
-                res = await client.post(
-                    f"{ollama_url}/api/chat",
-                    json={
-                        "model": settings.BRAIN_MODEL,
-                        "messages": messages,
-                        "stream": False,
-                        "options": {"temperature": 0.25, "num_ctx": settings.BRAIN_NUM_CTX},
-                    },
-                )
-                if res.status_code == 200:
-                    data = res.json()
-                    answer = data.get("message", {}).get("content", "").strip()
-                    provider_used = "local_ollama_gpu"
-                else:
-                    logger.warning(f"[AskBrain] Local inference returned status {res.status_code}")
-        except Exception as e:
-            logger.warning(f"[AskBrain] Local inference failed ({e}), initiating cloud fallback...")
+    from app.local_ai.config import runtime_config
+    from app.local_ai.discovery import classify_model_locality
+    from app.local_ai.privacy import can_brain_use_cloud
+    from app.local_ai.slot_gate import CrossProcessSlotGate, LeaseHeartbeater
+    from app.local_ai.state_store import get_meta
 
-    # 3. Fallback: Cloud provider (Gemini / Agnes or OpenAI Compatible)
-    if not answer:
-        try:
-            from app.providers import get_provider
-            primary = get_provider("brain", skip_kinds=("ollama",))  # local Ollama was tried above
-            answer = await primary.generate_text(
-                prompt=_with_history(recent_turns, user_payload), system_prompt=SYSTEM_PROMPT)
-            provider_used = "cloud_fallback"
-            model_used = getattr(settings, "PRIMARY_MODEL", "cloud-llm")
-        except Exception as e:
-            logger.error(f"[AskBrain] Cloud fallback also failed: {e}")
-            if citations:
+    lar_cfg = runtime_config()
+    gate = CrossProcessSlotGate() if lar_cfg.enabled else None
+    p0_permit = None
+    fg_hold_id: Optional[str] = None
+    hb: Optional[LeaseHeartbeater] = None
+
+    if gate is not None:
+        # K8 / Minor-2: signal foreground HOLD so P1/P2 yield, then retry briefly for P0 permit
+        fg_hold_id = await asyncio.to_thread(gate.signal_fg_intent, "local_chat", state="HOLD", ttl_s=45.0)
+        for attempt_idx in range(3):
+            check = await asyncio.to_thread(gate.try_acquire, "local_chat", priority="P0")
+            if check.granted and check.permit is not None:
+                p0_permit = check.permit
+                hb = LeaseHeartbeater(gate, p0_permit).start()
+                break
+            if attempt_idx < 2:
+                await asyncio.sleep(min(0.25, max(0.05, float(check.wait_hint_s or 0.1))))
+
+    try:
+        # 2a. LAR: prefer configured local OpenAI-compatible brain slot (e.g. llama.cpp :8090) when present
+        if lar_cfg.enabled and not lar_cfg.shadow_mode and not force_cloud:
+            try:
+                from app.providers import get_provider
+                from app.providers.chain import ChainProvider
+
+                brain_chain = get_provider("brain", skip_kinds=("ollama",))
+                if isinstance(brain_chain, ChainProvider):
+                    local_mems = brain_chain.local_members("generate_text")
+                    permit_ok = gate is None or p0_permit is None or await asyncio.to_thread(gate.verify_permit, p0_permit)
+                    if local_mems and permit_ok:
+                        answer = (
+                            await brain_chain.generate_text(
+                                prompt=_with_history(recent_turns, user_payload),
+                                system_prompt=SYSTEM_PROMPT,
+                                local_only=True,
+                                priority="P0",
+                            )
+                        ).strip()
+                        provider_used = "local_ai_slot"
+                        model_used = local_mems[0].model or getattr(local_mems[0].provider, "model", model_used)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[AskBrain] Local AI brain slot failed (%s); falling back to Ollama check", e)
+
+        # 2b. Legacy/Ollama local inference (B-4: under LAR on/shadow verify model is actually local, not :cloud!)
+        ollama_is_local = (
+            (not lar_cfg.enabled)
+            or classify_model_locality(settings.BRAIN_BASE_URL, "ollama", settings.BRAIN_MODEL)[0] == "local"
+        )
+        if not answer and not force_cloud and settings.BRAIN_PROVIDER in ("ollama", "strata") and ollama_is_local:
+            try:
+                ollama_url = settings.BRAIN_BASE_URL.rstrip("/")
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    res = await client.post(
+                        f"{ollama_url}/api/chat",
+                        json={
+                            "model": settings.BRAIN_MODEL,
+                            "messages": messages,
+                            "stream": False,
+                            "options": {"temperature": 0.25, "num_ctx": settings.BRAIN_NUM_CTX},
+                        },
+                    )
+                    if res.status_code == 200:
+                        data = res.json()
+                        answer = data.get("message", {}).get("content", "").strip()
+                        provider_used = "local_ollama_gpu"
+                    else:
+                        logger.warning(f"[AskBrain] Local inference returned status {res.status_code}")
+            except Exception as e:
+                logger.warning(f"[AskBrain] Local inference failed ({e})")
+
+        # 3. Cloud fallback — strictly gated by B-3 + K2 + R1 + K3 + K6 whenever LAR is on/shadow
+        if not answer:
+            block_cloud_reason: Optional[str] = None
+            if lar_cfg.enabled:
+                # B-3: persisted opt-in setting (default False); request param alone cannot override privacy floor
+                persisted_cloud_opt_in = bool(await asyncio.to_thread(get_meta, "brain_cloud_allowed", False))
+                privacy_dec = await asyncio.to_thread(
+                    can_brain_use_cloud,
+                    retrieved_items,
+                    brain_cloud_allowed=persisted_cloud_opt_in,
+                    session_id=session_id,
+                    history=history,
+                    min_public_citations=3,
+                )
+                if privacy_dec.is_private:
+                    block_cloud_reason = privacy_dec.reason
+
+            if block_cloud_reason is not None:
                 answer = (
-                    "AI 目前連不上，沒有產生回答。以下是找到的相關收藏：\n\n"
+                    f"需要本機模型才能回答此問題（{block_cloud_reason}）；"
+                    "為防止個人知識庫資料外洩，已中止送往雲端模型。以下是找到的相關收藏：\n\n"
                     + "\n".join([f"- [{c['citation_index']}] 《{c['title']}》: {c['summary']}" for c in citations])
                 )
+                provider_used = "local_model_required"
+                model_used = "none"
             else:
-                answer = "AI 目前連不上，沒有產生回答，也沒有找到相關的收藏。請到「設定 › AI」確認連線後再試一次。"
-            provider_used = "retrieval_only"
+                try:
+                    from app.providers import get_provider
+                    primary = get_provider("brain", skip_kinds=("ollama",))  # local Ollama was tried above
+                    answer = await primary.generate_text(
+                        prompt=_with_history(recent_turns, user_payload), system_prompt=SYSTEM_PROMPT)
+                    provider_used = "cloud_fallback"
+                    model_used = getattr(settings, "PRIMARY_MODEL", "cloud-llm")
+                except Exception as e:
+                    logger.error(f"[AskBrain] Cloud fallback also failed: {e}")
+                    if citations:
+                        answer = (
+                            "AI 目前連不上，沒有產生回答。以下是找到的相關收藏：\n\n"
+                            + "\n".join([f"- [{c['citation_index']}] 《{c['title']}》: {c['summary']}" for c in citations])
+                        )
+                    else:
+                        answer = "AI 目前連不上，沒有產生回答，也沒有找到相關的收藏。請到「設定 › AI」確認連線後再試一次。"
+                    provider_used = "retrieval_only"
+    finally:
+        if hb is not None:
+            hb.stop()
+        if gate is not None and p0_permit is not None:
+            await asyncio.to_thread(gate.release, p0_permit, outcome="ok" if answer else "error")
+        if gate is not None and fg_hold_id is not None:
+            await asyncio.to_thread(gate.clear_fg_intent, fg_hold_id)
 
     return {
         "question": clean_q,

@@ -18,6 +18,7 @@ class AskBrainRequest(BaseModel):
     history: Optional[List[ChatMessage]] = None
     limit: Optional[int] = 5
     force_cloud: Optional[bool] = False
+    session_id: Optional[str] = None
 
 
 @router.post("/ask")
@@ -34,6 +35,7 @@ async def ask_endpoint(req: AskBrainRequest):
         history=history_dicts,
         limit=req.limit or 5,
         force_cloud=req.force_cloud or False,
+        session_id=req.session_id,
     )
     return res
 
