@@ -605,3 +605,119 @@ with open({str(alert_log)!r}, "a", encoding="utf-8") as fh:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+
+
+def _find_non_loopback_ipv4(ps_exe: str) -> str:
+    """Return a local non-loopback IPv4 address (e.g. Tailscale/LAN) without any DNS lookup."""
+    cmd = (
+        "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' "
+        "-and $_.AddressState -eq 'Preferred' } "
+        "| Select-Object -First 1 -ExpandProperty IPAddress"
+    )
+    res = subprocess.run(
+        [ps_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    addr = (res.stdout or "").strip().splitlines()
+    return addr[0].strip() if addr else ""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="watchdog.ps1 is Windows-only")
+def test_watchdog_ignores_non_loopback_proxy_listener_on_same_port(tmp_path):
+    """A reverse proxy (like Tailscale Serve on 100.x:PORT) must not block watchdog recovery."""
+    ps_exe = shutil.which("powershell.exe")
+    if not ps_exe:
+        pytest.skip("Windows PowerShell 5.1 not available")
+    proxy_ip = _find_non_loopback_ipv4(ps_exe)
+    if not proxy_ip:
+        pytest.skip("No non-loopback IPv4 interface available")
+
+    port = _free_port()
+    proj = tmp_path / "proj"
+    logs = tmp_path / "logs"
+    proj.mkdir(parents=True)
+    logs.mkdir(parents=True)
+    (proj / ".env").write_text(f"PORT={port}\n", encoding="utf-8")
+    pids_file = tmp_path / "started_pids.txt"
+    proxy_ready = tmp_path / "proxy.ready"
+
+    # Simulated Tailscale Serve listener bound only to the non-loopback adapter IP
+    proxy_script = tmp_path / "proxy.py"
+    proxy_script.write_text(
+        f"""import socket, time
+from pathlib import Path
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.bind(({proxy_ip!r}, {port}))
+sock.listen(5)
+Path({str(proxy_ready)!r}).write_text("1", encoding="utf-8")
+while True:
+    time.sleep(1)
+""",
+        encoding="utf-8",
+    )
+    (proj / "run.py").write_text(
+        f"""import json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+with open({str(pids_file)!r}, "a", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\\n")
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({{"status": "healthy", "service": "OmniKeep"}}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, format, *args):
+        pass
+HTTPServer(("0.0.0.0", {port}), Handler).serve_forever()
+""",
+        encoding="utf-8",
+    )
+
+    proxy_proc = subprocess.Popen(
+        [sys.executable, "-B", str(proxy_script)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    started_pids: list[int] = []
+    try:
+        deadline = time.time() + 10
+        while not proxy_ready.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        assert proxy_ready.exists() and proxy_proc.poll() is None
+
+        env = os.environ.copy()
+        env.update({
+            "OMNIKEEP_WATCHDOG_ROOT": str(proj),
+            "OMNIKEEP_WATCHDOG_LOG_DIR": str(logs),
+            "OMNIKEEP_WATCHDOG_PYTHON": sys.executable,
+            "OMNIKEEP_WATCHDOG_MUTEX_NAME": f"Local\\OmniKeep-TailscaleProxy-{port}",
+            "OMNIKEEP_WATCHDOG_STARTUP_GRACE_SECONDS": "0",
+            "OMNIKEEP_WATCHDOG_HEALTH_TIMEOUT_SECONDS": "2",
+            "OMNIKEEP_WATCHDOG_STARTUP_WAIT_ATTEMPTS": "15",
+            "OMNIKEEP_WATCHDOG_SKIP_OLLAMA": "1",
+            "OMNIKEEP_WATCHDOG_SKIP_YTDLP": "1",
+        })
+        ps_out = tmp_path / "proxy_watch.out"
+        with ps_out.open("wb") as out_f:
+            res = subprocess.run(
+                [ps_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", str(REPO / "scripts" / "watchdog.ps1")],
+                env=env, stdout=out_f, stderr=out_f, timeout=60, check=False,
+            )
+        log_text = (logs / "watchdog.log").read_text(encoding="utf-8")
+        assert res.returncode == 0, ps_out.read_text(encoding="utf-8", errors="replace") + log_text
+        assert "belongs to another process" not in log_text, log_text
+        assert "OmniKeep healthy" in log_text, log_text
+        started_pids = [int(p) for p in pids_file.read_text(encoding="utf-8").split() if p.strip()]
+        assert len(started_pids) == 1
+    finally:
+        if proxy_proc.poll() is None:
+            proxy_proc.kill()
+            proxy_proc.wait(timeout=5)
+        if pids_file.exists():
+            started_pids = [int(p) for p in pids_file.read_text(encoding="utf-8").split() if p.strip()]
+        for pid in started_pids:
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, check=False)

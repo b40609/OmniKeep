@@ -58,6 +58,30 @@ def test_wanted_and_outdated():
                                       {"yt-dlp": "2026.12.1", "yt-dlp-ejs": "0.8.0"})
 
 
+def test_outdated_normalizes_zero_padded_calver(monkeypatch, capsys):
+    """PyPI normalizes CalVer (2026.12.6) while installed metadata keeps zero padding (2026.12.06)."""
+    latest = {"yt-dlp": "2026.12.6", "yt-dlp-ejs": "0.9.0"}
+    assert not upgrade_ytdlp.outdated(latest, {"yt-dlp": "2026.12.06", "yt-dlp-ejs": "0.9.0"})
+    assert not upgrade_ytdlp.outdated(
+        {"yt-dlp": "2026.1.5", "yt-dlp-ejs": "0.9.0"},
+        {"yt-dlp": "2026.01.05", "yt-dlp-ejs": "0.9.0"},
+    )
+    assert upgrade_ytdlp.outdated(latest, {"yt-dlp": "2026.11.23", "yt-dlp-ejs": "0.8.0"})
+
+    state = {"versions": {"yt-dlp": "2026.11.23", "yt-dlp-ejs": "0.8.0"}}
+    monkeypatch.setattr(upgrade_ytdlp, "latest_release", lambda: latest)
+    monkeypatch.setattr(upgrade_ytdlp, "current_versions", lambda: dict(state["versions"]))
+
+    def fake_pip(packages, timeout=600):
+        state["versions"] = {"yt-dlp": "2026.12.06", "yt-dlp-ejs": "0.9.0"}
+        return SimpleNamespace(returncode=0, stdout="Successfully installed yt-dlp-2026.12.6", stderr="")
+
+    monkeypatch.setattr(upgrade_ytdlp, "pip_install", fake_pip)
+    assert upgrade_ytdlp.main(["--install"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True and report["changed"] is True
+
+
 def _fake(monkeypatch, latest, versions, pip_result=None):
     state = {"versions": dict(versions), "pip": []}
     monkeypatch.setattr(upgrade_ytdlp, "latest_release", lambda: latest)

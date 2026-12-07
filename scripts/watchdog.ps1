@@ -78,7 +78,7 @@ function Repair-ProcessTempEnv {
 }
 Repair-ProcessTempEnv
 
-# The port the service listens on: PORT in .env, 5000 when it is not set there.
+# The port and bind host the service listens on: PORT / HOST in .env, 5000 / 0.0.0.0 by default.
 function Get-ServicePort([string]$root) {
     $envFile = Join-Path $root '.env'
     if (Test-Path $envFile -PathType Leaf) {
@@ -88,7 +88,28 @@ function Get-ServicePort([string]$root) {
     }
     return 5000
 }
+function Get-ServiceHost([string]$root) {
+    $envFile = Join-Path $root '.env'
+    if (Test-Path $envFile -PathType Leaf) {
+        foreach ($line in [IO.File]::ReadAllLines($envFile)) {
+            if ($line -match '^\s*HOST\s*=\s*["'']?([^"''#\s]+)["'']?\s*(#.*)?$') { return $Matches[1].Trim() }
+        }
+    }
+    return '0.0.0.0'
+}
+function Get-ConflictingPortListeners([int]$listenPort, [string]$bindHost = '0.0.0.0') {
+    # Reverse proxies such as Tailscale Serve bind the same port on their virtual adapter IP
+    # (e.g. 100.x / fd7a:...) to forward into 127.0.0.1:$listenPort. Only listeners bound to
+    # loopback, wildcard, or the exact configured bind host conflict with starting the service.
+    $conflictAddrs = @('0.0.0.0', '127.0.0.1', '::', '::1')
+    if (-not [string]::IsNullOrWhiteSpace($bindHost) -and ($conflictAddrs -notcontains $bindHost)) {
+        $conflictAddrs += $bindHost
+    }
+    return @(Get-NetTCPConnection -LocalPort $listenPort -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $conflictAddrs -contains $_.LocalAddress })
+}
 $port = Get-ServicePort $projectRoot
+$serviceHost = Get-ServiceHost $projectRoot
 $healthUrl = "http://127.0.0.1:$port/health"
 
 # Add-Content opens the log read-write; on 2026-11-27 something kept watchdog.log open so that
@@ -194,7 +215,7 @@ function Test-ProcessesPastStartupGrace([object[]]$procs, [int]$graceSeconds) {
     return ($ageSec -ge $graceSeconds)
 }
 
-function Stop-HungProcesses([object[]]$procs, [int]$listenPort) {
+function Stop-HungProcesses([object[]]$procs, [int]$listenPort, [string]$bindHost = '0.0.0.0') {
     $pidList = @()
     foreach ($p in $procs) {
         $pidList += [int]$p.ProcessId
@@ -211,7 +232,7 @@ function Stop-HungProcesses([object[]]$procs, [int]$listenPort) {
                 break
             }
         }
-        $portHeld = @(Get-NetTCPConnection -LocalPort $listenPort -State Listen -ErrorAction SilentlyContinue)
+        $portHeld = @(Get-ConflictingPortListeners $listenPort $bindHost)
         if (-not $stillAlive -and $portHeld.Count -eq 0) { break }
         Start-Sleep -Milliseconds 500
     }
@@ -341,12 +362,12 @@ function Ensure-Gateway {
             Write-WatchdogEvent "Gateway not answering ($hungFailCount/$hangThreshold); process still running (PID $($running[0].ProcessId))."
             return
         }
-        $hungOldPids = Stop-HungProcesses $running $gatewayPort
+        $hungOldPids = Stop-HungProcesses $running $gatewayPort '127.0.0.1'
         Reset-ServiceFailures 'gateway'
         $restartedFromHang = $true
         Write-WatchdogEvent "Gateway hung ($hungFailCount/$hangThreshold); terminated PID(s) $hungOldPids for restart."
     }
-    $owners = @(Get-NetTCPConnection -LocalPort $gatewayPort -State Listen -ErrorAction SilentlyContinue)
+    $owners = @(Get-ConflictingPortListeners $gatewayPort '127.0.0.1')
     if ($owners.Count -gt 0) {
         Write-WatchdogEvent "Gateway port $gatewayPort belongs to another process. Start skipped."
         if ($restartedFromHang) {
@@ -439,7 +460,7 @@ function Update-YtDlp {
     $appProcess = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" |
         Where-Object { $_.CommandLine -match $escapedRunScript })
     if ($appProcess.Count -gt 0) {
-        $oldPids = Stop-HungProcesses $appProcess $port
+        $oldPids = Stop-HungProcesses $appProcess $port $serviceHost
         Write-WatchdogEvent "yt-dlp upgrade: stopped OmniKeep (PID(s) $oldPids); it is started again below."
     }
     $code = Invoke-YtDlpScript $script '--install' 900
@@ -501,14 +522,14 @@ try {
             Write-WatchdogEvent "Health unavailable ($hungFailCount/$hangThreshold); existing OmniKeep process still running (PID $($appProcess[0].ProcessId))."
             return
         }
-        $hungOldPids = Stop-HungProcesses $appProcess $port
+        $hungOldPids = Stop-HungProcesses $appProcess $port $serviceHost
         Reset-ServiceFailures 'omnikeep'
         $restartedFromHang = $true
         Write-WatchdogEvent "OmniKeep hung ($hungFailCount/$hangThreshold); terminated PID(s) $hungOldPids for restart."
     }
 
     # Do not steal another service's TCP port or launch conflicting instances.
-    $portOwners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    $portOwners = @(Get-ConflictingPortListeners $port $serviceHost)
     if ($portOwners.Count -gt 0) {
         Write-WatchdogEvent "Health unavailable; port $port belongs to another process. Recovery skipped."
         if ($restartedFromHang) {

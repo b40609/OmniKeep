@@ -56,10 +56,24 @@ def wanted(latest: dict) -> list[str]:
     return pins
 
 
+def normalize_version(version: str) -> str:
+    """Normalize PEP 440 / zero-padded CalVer strings so 2026.12.06 equals 2026.12.6."""
+    raw = (version or "").strip()
+    if not raw:
+        return ""
+    try:
+        from packaging.version import InvalidVersion, Version
+        return str(Version(raw))
+    except (ImportError, InvalidVersion):
+        return re.sub(r"(^|\.)0+(\d)", r"\1\2", raw)
+
+
 def outdated(latest: dict, current: dict) -> bool:
-    if current["yt-dlp"] != latest["yt-dlp"]:
+    if normalize_version(current["yt-dlp"]) != normalize_version(latest["yt-dlp"]):
         return True
-    return bool(latest["yt-dlp-ejs"]) and current["yt-dlp-ejs"] != latest["yt-dlp-ejs"]
+    return bool(latest["yt-dlp-ejs"]) and (
+        normalize_version(current["yt-dlp-ejs"]) != normalize_version(latest["yt-dlp-ejs"])
+    )
 
 
 def current_versions() -> dict:
