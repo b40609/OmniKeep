@@ -107,6 +107,14 @@ async def _service_lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(backfill_loop()))
         # Free-service cards stay current without an upgrade (app.catalog_remote).
         tasks.append(asyncio.create_task(catalog_remote.update_loop()))
+        # Zero-side-effect local AI engine discovery, orphan slot pruning, and auto-binding (LAR v3.2).
+        async def _startup_local_ai_bootstrap():
+            try:
+                from app.local_ai.managed_connections import bootstrap_local_runtime
+                await bootstrap_local_runtime(trigger="startup")
+            except Exception as exc:  # noqa: BLE001 - local AI bootstrap must never abort server startup
+                logger.warning("Local AI startup bootstrap skipped (%s)", type(exc).__name__)
+        tasks.append(asyncio.create_task(_startup_local_ai_bootstrap()))
         # Telegram polling lives in app.services so a token saved in the app restarts it.
         services.start_telegram()
         yield

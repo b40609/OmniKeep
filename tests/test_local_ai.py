@@ -1388,4 +1388,138 @@ def test_stt_hotwords_and_silero_vad_helper(isolated_runtime, monkeypatch):
     assert select_cpu_stt_backend("auto", model_dir=model_dir) == "faster_whisper"
 
 
+def test_sync_discovered_endpoints_prunes_orphans_binds_8090_and_respects_tombstones(isolated_runtime, monkeypatch):
+    """Startup auto-sync: prune orphan ai_slots, create concrete :8090 connection, replace stale Ollama brain,
+    preserve embeddings slot, and respect endpoint tombstones on re-sync."""
+    from app.local_ai.discovery import DiscoveredEndpoint, DiscoveredModel
+    from app.local_ai.managed_connections import sync_discovered_endpoints
+
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "on")
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI_STATE_STORE", "memory")
+
+    # Seed realistic DB state: cloud connection, Ollama connection with dead qwen3:8b in brain + live embed in embeddings,
+    # plus orphan slot rows pointing to deleted connection IDs 14 & 16
+    c_cloud = ai_connections.create({
+        "card": "custom", "label": "Cloud Free", "base_url": "https://api.example.com/v1",
+        "model": "gemma-4-31b-it", "enabled": True,
+    })
+    c_ollama = ai_connections.create({
+        "card": "ollama", "label": "本機 Ollama", "base_url": "http://127.0.0.1:11434",
+        "model": "qwen3:8b", "enabled": True,
+    })
+    with closing(database.get_db_connection()) as db:
+        db.execute("PRAGMA foreign_keys = OFF")
+        with db:
+            db.execute("DELETE FROM ai_slots")
+            db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES ('analysis', 0, 16, '')")
+            db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES ('analysis', 1, ?, '')", (c_cloud.id,))
+            db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES ('brain', 0, 14, '')")
+            db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES ('brain', 1, ?, 'qwen3:8b')", (c_ollama.id,))
+            db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES ('embeddings', 0, ?, 'qwen3-embedding:8b')", (c_ollama.id,))
+            db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES ('radar', 0, ?, '')", (c_cloud.id,))
+
+    ep_8090 = DiscoveredEndpoint(
+        host="127.0.0.1", port=8090, base_url="http://127.0.0.1:8090", engine_kind="llamacpp",
+        confidence="high", score=100, total_slots=1, build_info="b13007", safe_flags={"t": 8},
+        models=[DiscoveredModel("qwen4-heretic", "chat", "local", "ok", loaded=True, vision=True, ctx_tokens=65536)],
+    )
+    ep_ollama = DiscoveredEndpoint(
+        host="127.0.0.1", port=11434, base_url="http://127.0.0.1:11434", engine_kind="ollama",
+        confidence="high", score=95, total_slots=1,
+        models=[DiscoveredModel("qwen3-embedding:8b", "embedding", "local", "ok", loaded=True)],
+    )
+
+    res = sync_discovered_endpoints([ep_8090, ep_ollama])
+    assert res["orphans_pruned"] == 2
+    assert res["created"] is True
+    assert res["model"] == "qwen4-heretic"
+    assert res["base_url"] == "http://127.0.0.1:8090/v1"
+    assert set(res["bound_slots"]) == {"analysis", "brain", "radar"}
+
+    cid_8090 = res["connection_id"]
+    assert cid_8090 is not None
+    conn_8090 = ai_connections.get_connection(cid_8090)
+    assert conn_8090 is not None
+    assert conn_8090.card == "custom" and conn_8090.kind == "openai" and conn_8090.origin == ""
+    assert conn_8090.model == "qwen4-heretic" and conn_8090.caps.get("vision") is True
+
+    slots_after = ai_connections.slots()
+    # Orphan IDs 14 & 16 gone, :8090 at position 0 in analysis/brain/radar
+    assert [e["connection_id"] for e in slots_after["analysis"]] == [cid_8090, c_cloud.id]
+    assert [e["connection_id"] for e in slots_after["brain"]] == [cid_8090]  # stale qwen3:8b replaced!
+    assert [e["connection_id"] for e in slots_after["radar"]] == [cid_8090, c_cloud.id]
+    # embeddings slot completely untouched!
+    assert slots_after["embeddings"] == [{"connection_id": c_ollama.id, "model": "qwen3-embedding:8b"}]
+
+    # Re-running sync is idempotent (no duplicate connection, no re-bind)
+    res2 = sync_discovered_endpoints([ep_8090, ep_ollama])
+    assert res2["created"] is False and res2["bound_slots"] == [] and res2["connection_id"] == cid_8090
+
+    # Deleting the managed connection writes endpoint tombstone; subsequent sync MUST NOT recreate it (C3)
+    assert ai_connections.delete(cid_8090) is True
+    res3 = sync_discovered_endpoints([ep_8090, ep_ollama])
+    assert res3["connection_id"] is None and res3["created"] is False
+
+
+@pytest.mark.asyncio
+async def test_probe_endpoint_to_sync_no_duplicate_v1_and_self_heals_v1_v1(isolated_runtime, monkeypatch):
+    """Regression: real probe_endpoint() returns `http://127.0.0.1:8090/v1` for llama.cpp;
+    sync_discovered_endpoints must NOT produce `/v1/v1` and must self-heal legacy `/v1/v1` without tombstoning."""
+    from app.local_ai.managed_connections import sync_discovered_endpoints
+
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "on")
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI_STATE_STORE", "memory")
+
+    tr = _FakeTransport({
+        (8090, "__decoy__"): ProbeResponse(404, {"content-type": "application/json"}, b'{"error":"not found"}'),
+        (8090, "/health"): ProbeResponse(200, {"content-type": "application/json"}, b'{"status":"ok"}'),
+        (8090, "/props"): ProbeResponse(
+            200,
+            {"content-type": "application/json"},
+            json.dumps({
+                "build_info": "b13007",
+                "total_slots": 1,
+                "is_sleeping": False,
+                "default_generation_settings": {"n_ctx": 65536},
+                "modalities": {"vision": True},
+            }).encode("utf-8"),
+        ),
+        (8090, "/v1/models"): ProbeResponse(
+            200,
+            {"content-type": "application/json"},
+            json.dumps({"object": "list", "data": [{"id": "qwen4-heretic", "object": "model", "owned_by": "llamacpp"}]}).encode("utf-8"),
+        ),
+    })
+
+    ep = await probe_endpoint("127.0.0.1", 8090, tr)
+    assert ep is not None
+    assert ep.base_url == "http://127.0.0.1:8090/v1"
+
+    res = sync_discovered_endpoints([ep])
+    assert res["base_url"] == "http://127.0.0.1:8090/v1"
+    cid = res["connection_id"]
+    assert cid is not None
+    conn = ai_connections.get_connection(cid)
+    assert conn is not None and conn.base_url == "http://127.0.0.1:8090/v1"
+
+    # Simulate a previously affected managed row with duplicate `/v1/v1` -> must self-heal with zero tombstones
+    with closing(database.get_db_connection()) as db, db:
+        db.execute("UPDATE ai_connections SET base_url = ? WHERE id = ?", ("http://127.0.0.1:8090/v1/v1", cid))
+    register_managed_connection(
+        cid,
+        base_url="http://127.0.0.1:8090/v1/v1",
+        engine_kind="llamacpp",
+        label=conn.label,
+        model=conn.model,
+        enabled=conn.enabled,
+    )
+    res_heal = sync_discovered_endpoints([ep])
+    assert res_heal["connection_id"] == cid
+    healed = ai_connections.get_connection(cid)
+    assert healed is not None and healed.base_url == "http://127.0.0.1:8090/v1"
+    assert list_tombstones() == {}
+
+
+
+
 

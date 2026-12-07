@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -10,12 +10,6 @@ from pydantic import BaseModel
 from app.local_ai.capabilities import CapabilityLedger
 from app.local_ai.canary import active_vector_space, is_writes_frozen
 from app.local_ai.config import INSTANCE_NONCE, runtime_config
-from app.local_ai.discovery import (
-    SafeProbeTransport,
-    collect_candidates,
-    inspect_local_processes,
-    probe_endpoint,
-)
 from app.local_ai.managed_connections import list_tombstones
 from app.local_ai.observability import get_lights, recent_events
 from app.local_ai.quota import QuotaLedger
@@ -82,40 +76,9 @@ async def rediscover_local_engines() -> Dict[str, Any]:
     cfg = runtime_config()
     if not cfg.enabled or not cfg.discovery_enabled:
         return {"ok": True, "discovered": [], "reason": "自動發現已停用或處於測試隔離模式"}
-    from app.config import settings
+    from app.local_ai.managed_connections import bootstrap_local_runtime
 
-    procs = await asyncio.to_thread(inspect_local_processes)
-    candidates = collect_candidates(self_ports=(settings.PORT,), processes=procs)
-    transport = SafeProbeTransport()
-    found: List[Dict[str, Any]] = []
-    for host, port in candidates:
-        ep = await probe_endpoint(host, port, transport, processes=procs)
-        if ep is None or ep.engine_kind in ("non_llm", "self", "omnikeep_sibling"):
-            continue
-        t_flag = ep.safe_flags.get("t") or ep.safe_flags.get("threads")
-        if ep.engine_kind == "llamacpp" and isinstance(t_flag, int):
-            from app.local_ai.state_store import set_meta
-            await asyncio.to_thread(set_meta, "primary_tenant_cpu_threads", t_flag)
-        found.append({
-            "base_url": ep.base_url,
-            "engine_kind": ep.engine_kind,
-            "confidence": ep.confidence,
-            "topology": ep.topology,
-            "is_sleeping": ep.is_sleeping,
-            "total_slots": ep.total_slots,
-            "models": [
-                {
-                    "id": m.model_id,
-                    "role": m.role,
-                    "locality": m.locality,
-                    "loaded": m.loaded,
-                    "vision": m.vision,
-                    "ctx_tokens": m.ctx_tokens,
-                }
-                for m in ep.models
-            ],
-        })
-    return {"ok": True, "discovered": found}
+    return await bootstrap_local_runtime(trigger="api_rediscover")
 
 
 @router.post("/overrides")
