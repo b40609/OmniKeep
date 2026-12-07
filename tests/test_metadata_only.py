@@ -12,7 +12,8 @@ from app.parsers.transcript import TRANSCRIPT_MISSING, Transcript
 from app.pipeline import FETCH_FAILED_TAG, METADATA_ONLY_TAG, run_pipeline
 
 URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-META = {"title": "測試影片", "author": "測試頻道", "description": "這是說明欄", "cover_image": "https://i.ytimg.com/c.jpg"}
+META = {"title": "測試影片", "author": "測試頻道", "description": "這是說明欄", "cover_image": "https://i.ytimg.com/c.jpg",
+        "availability": "public"}
 AI = {"category": "Inbox", "title_l1": "測試影片分析", "summary_l1": "影片在講向量模型。",
       "tech_tags": ["AI"], "deep_analysis": "## 重點\n- 一", "is_composite": False, "sub_entities": []}
 SAID = Transcript("ok", "今天我們來談向量模型怎麼挑，第一是維度，第二是語言。", "stt", "zh")

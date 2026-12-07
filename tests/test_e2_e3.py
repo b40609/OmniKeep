@@ -119,6 +119,9 @@ def test_ask_brain_status_and_prompt(monkeypatch):
 @pytest.mark.asyncio
 async def test_ask_brain_grounded_answer(monkeypatch):
     """Verify Ask Brain returns grounded answers with citation sources."""
+    # Legacy cloud-fallback test exercises the OMNIKEEP_LOCAL_AI=off fallback path
+    # (when LAR is enabled, Ask Brain privacy floor K2/B-3 blocks unverified cloud fallback).
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "off")
     init_db()
     init_vector_db()
 

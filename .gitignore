@@ -54,4 +54,4 @@ eval_runs/
 wiki/
 internalized_ledger.jsonl
 # Runtime cache DB (slot leases, quota ledger, capability cache) for app/local_ai/
-local_ai/
+/local_ai/

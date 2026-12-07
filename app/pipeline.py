@@ -438,7 +438,8 @@ async def _generate_text_with_guardrails(
         if gate is not None and permit is not None:
             if not await asyncio.to_thread(gate.verify_permit, permit):
                 raise RuntimeError("本機單槽租約已過期，中止本次背景單元送出（K8）")
-        return await effective_provider.generate_text(effective_prompt, system_prompt=system_prompt)
+        raw = await effective_provider.generate_text(effective_prompt, system_prompt=system_prompt)
+        return raw if isinstance(raw, str) else ""
     except Exception as exc:
         outcome = "error"
         mark_ai_failure(exc)
@@ -516,7 +517,7 @@ async def _condense_long_transcript(
             logger.warning("[Pipeline] Long transcript chunk %d/%d condense failed (%s); falling back to prefix",
                            idx, len(chunks), exc)
             return spoken_part[:LONG_TRANSCRIPT_PROMPT_LIMIT], _fallback_note()
-        if not (part or "").strip():
+        if not isinstance(part, str) or not part.strip():
             return spoken_part[:LONG_TRANSCRIPT_PROMPT_LIMIT], _fallback_note()
         summaries.append(f"### 分段重點 {idx}/{len(chunks)}\n{part.strip()}")
 

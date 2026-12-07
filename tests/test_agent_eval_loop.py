@@ -133,6 +133,10 @@ async def test_pipeline_injects_user_note_merges_single_repo_social_post_and_kee
     monkeypatch.setattr(pipeline, "get_primary_provider", lambda: FakeProvider())
     monkeypatch.setattr("app.research.competitor_detector.detect_competitors_and_alternatives", AsyncMock())
     monkeypatch.setattr(
+        "app.research.tool_resolver.verify_explicit_url",
+        AsyncMock(side_effect=lambda u, **kw: {"ok": True, "canonical_url": u}),
+    )
+    monkeypatch.setattr(
         "app.background.follow_up_pool.submit",
         lambda fn: spawned_children.append(fn) or True,
     )

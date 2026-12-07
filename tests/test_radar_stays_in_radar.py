@@ -55,6 +55,10 @@ async def test_a_radar_card_naming_a_repository_opens_no_child_card(monkeypatch)
     monkeypatch.setattr(pipeline, "parse_web_page", AsyncMock(return_value=page))
     monkeypatch.setattr(pipeline, "get_primary_provider", lambda: MentionsARepository())
     monkeypatch.setattr("app.research.competitor_detector.detect_competitors_and_alternatives", AsyncMock())
+    monkeypatch.setattr(
+        "app.research.tool_resolver.verify_explicit_url",
+        AsyncMock(side_effect=lambda u, **kw: {"ok": True, "canonical_url": u}),
+    )
     monkeypatch.setattr("app.background.follow_up_pool.submit", lambda fn: submitted.append(fn) or True)
 
     card = await pipeline.run_pipeline("https://radar.example.com/agent-kit-release", origin="radar")
@@ -84,6 +88,10 @@ async def test_the_same_page_saved_by_hand_still_opens_its_repositories(monkeypa
     monkeypatch.setattr(pipeline, "parse_web_page", AsyncMock(return_value=page))
     monkeypatch.setattr(pipeline, "get_primary_provider", lambda: MentionsARepository())
     monkeypatch.setattr("app.research.competitor_detector.detect_competitors_and_alternatives", AsyncMock())
+    monkeypatch.setattr(
+        "app.research.tool_resolver.verify_explicit_url",
+        AsyncMock(side_effect=lambda u, **kw: {"ok": True, "canonical_url": u}),
+    )
     monkeypatch.setattr("app.background.follow_up_pool.submit", lambda fn: submitted.append(fn) or True)
 
     await pipeline.run_pipeline("https://blog.example.com/agent-kit")

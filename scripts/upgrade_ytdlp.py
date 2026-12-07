@@ -58,14 +58,10 @@ def wanted(latest: dict) -> list[str]:
 
 def normalize_version(version: str) -> str:
     """Normalize PEP 440 / zero-padded CalVer strings so 2026.12.06 equals 2026.12.6."""
-    raw = (version or "").strip()
+    raw = (version or "").strip().lower()
     if not raw:
         return ""
-    try:
-        from packaging.version import InvalidVersion, Version
-        return str(Version(raw))
-    except (ImportError, InvalidVersion):
-        return re.sub(r"(^|\.)0+(\d)", r"\1\2", raw)
+    return re.sub(r"(^|[.\-_a-z])0+(\d)", r"\1\2", raw)
 
 
 def outdated(latest: dict, current: dict) -> bool:

@@ -201,7 +201,7 @@ def _transcribe_sherpa_qwen3(
     yield_check: Optional[Callable[[], bool]] = None,
 ) -> List[Tuple[float, float, str]]:
     """Run `sherpa-onnx` Qwen3-ASR-0.6B-int8 strictly on CPU with Silero VAD (<=20s) & cooperative FG yield."""
-    sherpa_onnx = importlib.import_module("sherpa_onnx")
+    import sherpa_onnx  # type: ignore[import-not-found]
 
     root = model_dir or default_sherpa_qwen3_model_dir()
     if not root.is_dir():
