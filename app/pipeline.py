@@ -587,10 +587,18 @@ async def _analyze_with_guardrails(provider, prompt: str, system_prompt: Optiona
         origin = str(ctx.get("origin") or "manual")
         prio = "P2" if origin == "radar" else "P1"
         unit_key = f"pipe:{hashlib.sha256(str(ctx.get('url') or effective_prompt[:120]).encode('utf-8')).hexdigest()[:12]}"
+        # Wait politely for local single-slot lease instead of barging past an active FG/peer lease
+        wait_cap_s = 0.0 if lar_cfg.testing else (5.0 if prio == "P2" else 60.0)
+        wait_deadline = time.monotonic() + wait_cap_s
         chk = await asyncio.to_thread(gate.try_acquire, "local_chat", priority=prio, unit_key=unit_key)
+        while not chk.granted and time.monotonic() < wait_deadline:
+            await asyncio.sleep(min(1.0, max(0.2, chk.wait_hint_s or 0.5)))
+            chk = await asyncio.to_thread(gate.try_acquire, "local_chat", priority=prio, unit_key=unit_key)
         if chk.granted and chk.permit is not None:
             permit = chk.permit
             hb = LeaseHeartbeater(gate, permit).start()
+        elif not lar_cfg.testing:
+            raise RuntimeError(f"本機單槽目前忙碌（{chk.reason}），本次 {prio} 任務暫讓給前景或同儕後再試")
 
     started = time.monotonic()
     outcome = "ok"

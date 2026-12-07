@@ -286,7 +286,7 @@ def transcribe_audio(audio: np.ndarray, language: str = "", **options) -> List[S
 
 
 def transcribe_local_whisper(audio_path: str, timeout: int = 60, max_duration_sec: Optional[int] = None,
-                             language: str = "") -> str:
+                             language: str = "", hotwords: str = "") -> str:
     """Decodes audio via FFmpeg pipe to 16kHz float32 and transcribes it on this machine."""
     global _force_cpu_stt
     if not os.path.exists(audio_path):
@@ -296,12 +296,15 @@ def transcribe_local_whisper(audio_path: str, timeout: int = 60, max_duration_se
     if lar_cfg.enabled and not lar_cfg.testing:
         placement = choose_stt_placement()
         if placement.device == "cpu":
-            # B11: run CPU-only STT in ephemeral BELOW_NORMAL subprocess (0 MiB GPU VRAM, 30s FG yield)
+            # B11: run CPU-only STT in ephemeral BELOW_NORMAL subprocess (0 MiB GPU VRAM, Silero VAD + FG yield)
+            from app.local_ai.stt_worker import DEFAULT_CPU_WHISPER_MODEL
             res = _stt_worker_client().transcribe(
                 audio_path,
-                model_name=CPU_STT_MODEL,
+                model_name=DEFAULT_CPU_WHISPER_MODEL,
                 backend="auto",
                 language=language,
+                hotwords=hotwords,
+                max_duration_sec=max_duration_sec,
                 device="cpu",
                 cpu_threads=placement.guest_threads,
                 timeout_s=float(max(timeout, 60)),
@@ -475,18 +478,18 @@ async def analyze_storyboard_vision(tile_path: str, *, cloud_ok: bool = True) ->
 
     return ""
 
-async def transcribe_audio_stream(audio_path: str, *, cloud_ok: bool = True) -> str:
+async def transcribe_audio_stream(audio_path: str, *, cloud_ok: bool = True, hotwords: str = "") -> str:
     """
     Speech-to-text on the extracted audio track.
-    1. First priority: Local high-speed faster-whisper / CPU worker (0 VRAM / zero API cost).
+    1. First priority: Local high-speed sherpa-onnx / faster-whisper CPU worker (0 VRAM / zero API cost).
     2. Second priority (only when cloud_ok=True): Remote OpenAI Compatible whisper-1.
     3. Third priority (only when cloud_ok=True): Gemini Multimodal audio.
     """
     if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 500:
         return ""
 
-    # 1. Try Local faster-whisper
-    local_text = await _run_thread(lambda: transcribe_local_whisper(audio_path))
+    # 1. Try Local STT (sherpa-onnx Qwen3-ASR / faster-whisper)
+    local_text = await _run_thread(lambda: transcribe_local_whisper(audio_path, hotwords=hotwords))
     if local_text and local_text.strip():
         from app.parsers.transcript import spoken
         if not spoken(local_text):
@@ -652,8 +655,10 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
             effective_cloud_ok = False
 
         # 3. Parallel Multimodal Ingestion: Single Vision Call + Audio Transcript
+        from app.local_ai.stt_worker import extract_stt_hotwords
+        reel_hotwords = extract_stt_hotwords(cleaned_title, info.get("tags"), description)
         vision_task = analyze_storyboard_vision(tile_path, cloud_ok=effective_cloud_ok) if tile_ok else asyncio.sleep(0, result="")
-        audio_task = transcribe_audio_stream(audio_path, cloud_ok=effective_cloud_ok) if audio_ok else asyncio.sleep(0, result="")
+        audio_task = transcribe_audio_stream(audio_path, cloud_ok=effective_cloud_ok, hotwords=reel_hotwords) if audio_ok else asyncio.sleep(0, result="")
 
         tasks = [asyncio.create_task(vision_task), asyncio.create_task(audio_task)]
         try:

@@ -22,6 +22,7 @@ from app.database import (
 from app.pipeline import run_pipeline
 from app.parsers.dead_link import DeadLinkError
 from app.parsers.reel import ReelUnavailableError, is_empty_reel_metadata
+from app.local_ai.router import LocalModelRequiredError
 from app.providers.openai_compatible import ProviderUnavailableError
 from app.bot.telegram_bot import (
     notify_task_heartbeat,
@@ -448,10 +449,12 @@ class TaskWorker:
             logger.error(f"[Queue Worker] Task {task_id} failed on attempt {retry_count + 1}: "
                          f"{type(exc).__name__}: {exc}")
 
-            if isinstance(exc, (ProviderUnavailableError, ReelUnavailableError, DeadLinkError)):
-                # A network access block is deterministic; avoid repeated paid API requests.
-                await self._fail_task(task_id, str(exc))
-                await _notify_task_failed(str(exc))
+            if isinstance(exc, (ProviderUnavailableError, ReelUnavailableError, DeadLinkError, LocalModelRequiredError)):
+                # Deterministic policy/access block (e.g. private content without a local model):
+                # fail immediately instead of wasting max_retries attempts.
+                reason = failure_message(exc) if isinstance(exc, LocalModelRequiredError) else str(exc)
+                await self._fail_task(task_id, reason)
+                await _notify_task_failed(reason)
                 return
 
             if _is_rate_limit_error(exc):

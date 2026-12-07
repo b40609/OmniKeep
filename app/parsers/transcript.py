@@ -323,14 +323,50 @@ def _download_audio(url: str, folder: str) -> str:
 # ── speech to text ─────────────────────────────────────────────────────────────
 
 def stt_available(language: str = "") -> bool:
-    """Loads the model this language goes to (app/parsers/reel.py): a broken install shows before the download."""
+    """True when an isolated CPU STT backend (sherpa_qwen3) or faster-whisper model is usable."""
+    from app.local_ai.config import runtime_config as _lar_cfg
+    lar_cfg = _lar_cfg()
+    if lar_cfg.enabled and not lar_cfg.testing:
+        from app.parsers.reel import choose_stt_placement
+        from app.local_ai.stt_worker import is_sherpa_qwen3_ready
+        if choose_stt_placement().device == "cpu" and is_sherpa_qwen3_ready():
+            return True
     from app.parsers.reel import get_local_whisper_model
     return get_local_whisper_model(language) is not None
 
 
-def transcribe_file(path: str, max_seconds: int = MAX_STT_SECONDS, language: str = "") -> List[Segment]:
+def transcribe_file(path: str, max_seconds: int = MAX_STT_SECONDS, language: str = "",
+                    hotwords: str = "") -> List[Segment]:
     """What is said in an audio / video file as (start, end, text) ([] when there is no speech).
     language: what the video declares, "" when unknown. Raises when it cannot run."""
+    from app.local_ai.config import runtime_config as _lar_cfg
+    lar_cfg = _lar_cfg()
+    if lar_cfg.enabled and not lar_cfg.testing:
+        from app.parsers.reel import choose_stt_placement, _stt_worker_client, chinese_or_unknown
+        from app.local_ai.stt_worker import DEFAULT_CPU_WHISPER_MODEL
+        placement = choose_stt_placement()
+        if placement.device == "cpu":
+            res = _stt_worker_client().transcribe(
+                path,
+                model_name=DEFAULT_CPU_WHISPER_MODEL,
+                backend="auto",
+                language=language,
+                hotwords=hotwords,
+                max_duration_sec=max_seconds,
+                device="cpu",
+                cpu_threads=placement.guest_threads,
+                timeout_s=float(max(600, max_seconds)),
+            )
+            if res.get("ok"):
+                raw_segs = res.get("segments") or []
+                convert_tw = chinese_or_unknown(language)
+                segs: List[Segment] = [
+                    (float(s), float(e), to_traditional(str(t).strip()) if convert_tw else str(t).strip())
+                    for s, e, t in raw_segs
+                    if str(t).strip()
+                ]
+                return segs if spoken(_cjk_join([text for _, _, text in segs])) else []
+            logger.warning("[Transcript] isolated CPU stt_worker failed (%s); falling back to in-process STT", res.get("error"))
     import numpy as np
     from app.parsers.reel import get_local_whisper_model, transcribe_audio
     if get_local_whisper_model(language) is None:
@@ -393,7 +429,15 @@ def _transcript_sync(url: str, info: Optional[Dict[str, Any]]) -> Transcript:
         except Exception as exc:
             return Transcript("failed", reason=f"音訊沒有下載到：{_short(exc)}")
         try:
-            segments = transcribe_file(audio, language=language)
+            from app.local_ai.stt_worker import extract_stt_hotwords
+            hw = extract_stt_hotwords(str(info.get("title") or ""), info.get("tags"), str(info.get("description") or ""))
+            if hw:
+                try:
+                    segments = transcribe_file(audio, language=language, hotwords=hw)
+                except TypeError:
+                    segments = transcribe_file(audio, language=language)
+            else:
+                segments = transcribe_file(audio, language=language)
         except Exception as exc:
             return Transcript("failed", reason=f"語音轉文字失敗：{_short(exc)}")
     finally:

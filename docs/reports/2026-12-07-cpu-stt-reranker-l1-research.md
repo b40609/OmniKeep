@@ -140,3 +140,25 @@
 | `SenseVoiceSmall` 授權 | GitHub repo 標示 MIT | HF 權重頁綁定 [`FunASR Model License 1.1`](https://raw.githubusercontent.com/modelscope/FunASR/main/MODEL_LICENSE)（含第 4.2 條撤銷條款） | **採信一手**：排除為純 Apache-2.0/MIT 首選 |
 | `Qwen3-ASR` vs `FireRedASR2` 準度 | `FireRedASR2S` 官方 4 中文集均 3.05% 勝 `Qwen3-ASR-1.7B` 3.76% | `FireRedASR2` 缺台灣繁中基準且輸出無標點／英文全大寫／無日韓；`Qwen3-ASR-0.6B` 在 `CV-zh-tw` 5.59% 且原生有標點＋30 語 | **依 OmniKeep 需求採 `Qwen3-ASR-0.6B`**：省去標點與多語雙模型複雜度，台灣實機 MER 留改判閘門驗證 |
 | `llama.cpp` 能否跑 `bge-reranker-v2-m3` | 部分二手摘要稱 `llama.cpp` 無法原生跑雙向 BERT reranker | [`llama.cpp` server README](https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md) 明文支援 `--reranking`（PR #9510）並以 `bge-reranker-v2-m3` 為官方首例 | **採信一手**：若未來需要選配 reranker，直接走 `llama.cpp /v1/rerank` 零 Python 依賴 |
+
+---
+
+## 六、2026-12-07 本機實機純 CPU（0 MiB VRAM）基準驗證結果
+
+於 Windows 11 20 核混核桌機（AVX2，無 AVX-512，獨立子程序 `CUDA_VISIBLE_DEVICES=""`＋`BELOW_NORMAL_PRIORITY_CLASS`）上，使用真實 589.6 秒（近 10 分鐘）台灣繁中＋英文技術影片（對照上傳者官方 `zh-Hant` 參考字幕）完成四組純 CPU 對照與 `hotwords` 消融實測：
+
+| 引擎與模型設定 | 執行緒 | 載入耗時 | 推論耗時 (589.6s) | 實測 RTF（倍速） | Peak RSS | GPU VRAM 增量 | 純中文結尾段 MER | 關鍵觀察 |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`sherpa-onnx` `Qwen3-ASR-0.6B-int8` + Silero VAD（無 hotwords）** | 4 | 4.0s | 142.2s | **0.241 (4.15x)** | 2,961 MB | 0 MiB（-11） | 9.2% | 原生完整中文標點、自動中英雙語不幻覺；無熱詞時對生僻英文技術詞弱（`Anthropic` 0/6、`Harness` 0/3） |
+| **`sherpa-onnx` `Qwen3-ASR-0.6B-int8` + Silero VAD + 標題 `hotwords`** | 4 | 4.0s | —（95s 結尾段實測） | ~0.24 | ~2,961 MB | 0 MiB | **5.2%** | 傳入影片標題／標籤萃取之 `hotwords` 後 MER 砍半降至 **5.2%**，正確還原 `deny rule`、`Claude`、`Sandbox`、`Hook` 且保有標點 |
+| **`sherpa-onnx` `Qwen3-ASR-0.6B-int8` + Silero VAD** | 8 | 3.0s | 131.5s | 0.223 (4.48x) | 2,965 MB | 0 MiB（+57 波動） | 9.2% | 8 核比 4 核僅快 8%，證實背景工作固定壓在 4–6 核最划算 |
+| **`faster-whisper` `large-v3-turbo` int8 (`vad_filter=True`)** | 4 | 6.7s | 159.2s | **0.270 (3.70x)** | **2,015 MB** | 0 MiB（-20） | **4.8%**（帶 prompt 5.2%） | 技術專詞極準（`Harness` 3/3、`Exit Code` 3/3）、數字為阿拉伯數字、省 ~950 MB RAM；缺點是輸出幾乎無中文標點 |
+| **舊預設：`faster-whisper` `small` int8** | 4 | 158.1s（首抓） | 79.5s | 0.135 (7.41x) | 1,000 MB | 0 MiB（+1） | 5.2% | 英文原音段會被強行意譯成錯亂中文（如把 14%/89% 實驗譯成亂句），專詞退化嚴重（`deny rule`→`Deniro`、`Opus 4.5`→`Open 4.5`） |
+
+### 實測落地定案
+1. **全部通過硬門檻**：`Qwen3-ASR-0.6B-int8`（RTF `0.241 < 0.8`、Peak RSS `2.89 GB <= 3.5 GB`、0 MiB VRAM）與 `large-v3-turbo int8`（RTF `0.270`、Peak RSS `1.97 GB`、0 MiB VRAM）均大幅優於門檻。
+2. **正式定案（雙引擎互補＋自動熱詞）**：
+   - **`requirements-stt.txt`**：正式加入 `sherpa-onnx>=2.0.3`（與 `faster-whisper` 並行）。
+   - **純 CPU 主力（`sherpa_qwen3`）**：於 [app/local_ai/stt_worker.py](../../app/local_ai/stt_worker.py) 內建 `silero_vad.onnx`（`max_speech_duration=20.0s`）自然停頓切段、每段讓路給前景 Ask Brain，並由 [app/parsers/transcript.py](../../app/parsers/transcript.py) 與 [app/parsers/reel.py](../../app/parsers/reel.py) 自動萃取影片標題／標籤英文專詞傳入 `hotwords`，兼得 **5.2% MER＋完整中文標點＋4.15x 速度＋0 幻覺**。
+   - **純 CPU 備援（`faster_whisper`）**：由舊 `small` 升格為 **`large-v3-turbo` int8**（`vad_filter=True`、`condition_on_previous_text=False`、以 `ffmpeg` 陣列傳入避開 PyAV 19 坑），當 `sherpa-onnx` 未安裝或模型異常時自動無縫接手。
+

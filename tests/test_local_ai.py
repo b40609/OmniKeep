@@ -5,11 +5,13 @@ Runs 100% deterministically under OMNIKEEP_TESTING=1 with zero real sockets or s
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sqlite3
 import time
 from contextlib import closing
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -1222,5 +1224,168 @@ async def test_b6_m9_pipeline_local_analysis_acquires_and_releases_slot_gate(mon
     )
     assert out["title_l1"] == "本地筆記"
     assert events == ["acquire:P1", "release:P1"]
+
+
+@pytest.mark.asyncio
+async def test_n1_reel_used_cookies_and_private_url_block_cloud(monkeypatch, isolated_runtime):
+    """Review Round 3 minor #3: both used_cookies=True and private URLs must keep reel vision & audio off cloud."""
+    from app.parsers import reel as reel_mod
+
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "on")
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI_STATE_STORE", "memory")
+
+    cloud_hits: list[str] = []
+
+    class _CloudAudio:
+        async def create(self, **kwargs):
+            cloud_hits.append("cloud_whisper")
+            return "leaked"
+
+    class _CloudClient:
+        audio = type("A", (), {"transcriptions": _CloudAudio()})()
+
+    class _CloudProv:
+        status_key = "cloud_p"
+        client = _CloudClient()
+
+        async def describe_image(self, *a, **k):
+            cloud_hits.append("cloud_vision")
+            return "leaked"
+
+    class _GemProv:
+        status_key = "gem_p"
+
+        async def describe_image(self, *a, **k):
+            cloud_hits.append("gemini_vision")
+            return "leaked"
+
+        async def generate_content(self, *a, **k):
+            cloud_hits.append("gemini_audio")
+            return "leaked"
+
+    monkeypatch.setattr(reel_mod, "get_primary_provider", lambda: _CloudProv())
+    monkeypatch.setattr(reel_mod, "get_gemini_provider", lambda: _GemProv())
+    monkeypatch.setattr(reel_mod, "has_video_provider", lambda: True)
+    monkeypatch.setattr(reel_mod, "transcribe_local_whisper", lambda *a, **k: "")
+    monkeypatch.setattr(reel_mod, "extract_scene_tile", lambda vp, tp, d=10.0: (Path(tp).write_bytes(b"img") or True))
+    monkeypatch.setattr(reel_mod, "extract_audio_stream", lambda vp, ap: (Path(ap).write_bytes(b"a" * 1024) or True))
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_cookies(_url):
+        yield {"cookiefile": "dummy.txt"}
+
+    class _FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=True):
+            # Create the downloaded mp4 file in outtmpl dir
+            out_dir = Path(self.opts["outtmpl"]).parent
+            (out_dir / "reel_video.mp4").write_bytes(b"fake-mp4")
+            return {"title": "Private Reel", "description": "desc", "uploader": "me", "duration": 10}
+
+    monkeypatch.setattr(reel_mod, "ytdlp_cookie_opts", _fake_cookies)
+    monkeypatch.setattr(reel_mod, "PublicYoutubeDL", _FakeYDL)
+
+    # Case A: cloud_ok=None (not explicitly blocked by caller), but yt-dlp used cookies -> must NOT touch cloud
+    res_cookie = await reel_mod.parse_video_reel("https://www.instagram.com/reel/ABC123/", cloud_ok=None)
+    assert res_cookie["title"] == "Private Reel"
+    assert cloud_hits == []
+
+    # Case B: private tokenized URL (passes SSRF validate_url, fails privacy gate -> cloud_ok=False) without cookies
+    @contextmanager
+    def _no_cookies(_url):
+        yield {}
+
+    monkeypatch.setattr(reel_mod, "ytdlp_cookie_opts", _no_cookies)
+    priv_url = "https://www.instagram.com/reel/XYZ/?token=secret123"
+    priv_dec = classify_url_before_fetch(priv_url)
+    assert priv_dec.is_private
+    res_priv = await reel_mod.parse_video_reel(priv_url, cloud_ok=not priv_dec.is_private)
+    assert res_priv["title"] == "Private Reel"
+    assert cloud_hits == []
+
+
+@pytest.mark.asyncio
+async def test_queue_worker_fails_fast_on_local_model_required_error(monkeypatch, isolated_runtime):
+    """Review Round 3 minor #2: LocalModelRequiredError must fail immediately without wasting retries."""
+    from app.local_ai.router import LocalModelRequiredError
+    from app.queue import worker as worker_mod
+
+    w = worker_mod.TaskWorker(concurrency=1, poll_interval=0.1)
+    failed_calls: list[tuple[int, str]] = []
+    requeued_calls: list[tuple[int, str]] = []
+    notified: list[str] = []
+
+    async def _fail(tid, msg):
+        failed_calls.append((tid, msg))
+
+    async def _requeue(tid, msg):
+        requeued_calls.append((tid, msg))
+        return True
+
+    async def _boom(*args, **kwargs):
+        raise LocalModelRequiredError("隱私安全鎖定：本項目需要本機模型，但目前沒有可用的本機模型。")
+
+    monkeypatch.setattr(w, "_fail_task", _fail)
+    monkeypatch.setattr(w, "_requeue_task", _requeue)
+    monkeypatch.setattr(worker_mod, "run_pipeline", _boom)
+    monkeypatch.setattr(worker_mod, "notify_task_failed", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(worker_mod, "notify_line_failed", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(worker_mod, "find_item_by_canonical_or_url", lambda *a, **k: None)
+
+    await w._process_task({
+        "id": 999,
+        "url": "note://private-1",
+        "source": "web",
+        "retry_count": 0,
+        "chat_id": None,
+        "message_id": None,
+        "user_note": "my secret",
+        "item_id": None,
+    })
+    assert len(failed_calls) == 1
+    assert "本機模型" in failed_calls[0][1]
+    assert requeued_calls == []
+    assert notified == []
+
+
+def test_stt_hotwords_and_silero_vad_helper(isolated_runtime, monkeypatch):
+    """L1 verified STT helpers: hotword extraction & Silero VAD path discovery."""
+    from app.local_ai.stt_worker import (
+        default_silero_vad_path,
+        extract_stt_hotwords,
+        select_cpu_stt_backend,
+    )
+
+    hw = extract_stt_hotwords(
+        title="Claude Code：用 CLAUDE.md、Harness 與 Sandbox 取代手動核准",
+        tags=["Anthropic", "Claude Code", "Hook", "2026"],
+        description="Deep dive on llama.cpp and FastAPI exit code 2",
+    )
+    assert "Anthropic" in hw
+    assert "Claude Code" in hw
+    assert "CLAUDE.md" in hw
+    assert "Harness" in hw
+    assert "Sandbox" in hw
+
+    model_dir = isolated_runtime / "sherpa-onnx-qwen3-asr-0.6B-int8"
+    model_dir.mkdir(parents=True)
+    vad_file = isolated_runtime / "silero_vad.onnx"
+    vad_file.write_bytes(b"vad")
+    monkeypatch.delenv("OMNIKEEP_STT_VAD_PATH", raising=False)
+    assert default_silero_vad_path(model_dir) == vad_file
+
+    # Without any *.onnx inside model_dir, auto selects faster_whisper
+    assert select_cpu_stt_backend("auto", model_dir=model_dir) == "faster_whisper"
+
 
 

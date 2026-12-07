@@ -21,6 +21,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -38,6 +39,13 @@ YIELD_SLEEP_S = 0.2
 YIELD_MAX_S = 30.0
 WINDOWS_BELOW_NORMAL = 0x00004000
 SHERPA_QWEN3_CHUNK_S = 20.0  # L1 research: align with Qwen3-ASR ONNX max_total_len & fast FG yield
+DEFAULT_CPU_WHISPER_MODEL = "large-v3-turbo"  # 2026-12-07 bench: 3.7x RT, 2.0 GB RSS, far cleaner than small
+_HOTWORD_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "that", "this", "your", "into", "about",
+    "have", "will", "what", "when", "where", "how", "why", "all", "are", "you",
+    "not", "but", "can", "use", "using", "new", "best", "full", "video", "youtube",
+    "http", "https", "www", "com", "watch", "shorts", "live", "official",
+})
 
 
 def default_sherpa_qwen3_model_dir() -> Path:
@@ -49,6 +57,113 @@ def default_sherpa_qwen3_model_dir() -> Path:
     if local_app:
         return Path(local_app) / "OmniKeep" / "models" / "stt" / "sherpa-onnx-qwen3-asr-0.6B-int8"
     return Path.home() / ".omnikeep" / "models" / "stt" / "sherpa-onnx-qwen3-asr-0.6B-int8"
+
+
+def default_silero_vad_path(model_dir: Optional[Path] = None) -> Path:
+    """Path to `silero_vad.onnx` alongside the Qwen3-ASR directory (<=20s natural-pause segmentation)."""
+    override = (os.environ.get("OMNIKEEP_STT_VAD_PATH") or "").strip()
+    if override:
+        return Path(override)
+    root = model_dir or default_sherpa_qwen3_model_dir()
+    candidate = root.parent / "silero_vad.onnx"
+    if candidate.is_file():
+        return candidate
+    return root / "silero_vad.onnx"
+
+
+def extract_stt_hotwords(title: str = "", tags: Any = None, description: str = "", *, limit: int = 20) -> str:
+    """Extract compact domain/ASCII technical terms from video metadata to guide Qwen3-ASR hotwords.
+
+    2026-12-07 live Taiwanese Mandarin benchmark: adding video-level hotwords dropped Qwen3-ASR-0.6B-int8
+    Mandarin+English technical tail MER from 9.2% to 5.2%.
+    """
+    seen: Dict[str, str] = {}
+
+    def _add(term: str) -> None:
+        clean = term.strip(" .,;:!?()[]{}<>\"'`/#")
+        if len(clean) < 2 or len(clean) > 32:
+            return
+        low = clean.lower()
+        if low in _HOTWORD_STOPWORDS or low.isdigit():
+            return
+        if low not in seen:
+            seen[low] = clean
+
+    # 1. Explicit video tags (highest signal)
+    if isinstance(tags, (list, tuple)):
+        for raw_tag in tags[:25]:
+            s = str(raw_tag or "").strip()
+            if s and len(s) <= 28:
+                _add(s)
+    # 2. Technical ASCII tokens / compound names from title (and first 300 chars of description)
+    blob = f"{title or ''} {(description or '')[:300]}"
+    # Match multi-word TitleCase/tech phrases like "Claude Code", "CLAUDE.md", "GPT-5", "llama.cpp"
+    for m in re.finditer(r"\b(?:[A-Za-z][A-Za-z0-9_.+-]{1,24})(?:\s+[A-Z][A-Za-z0-9_.+-]{1,18})?", blob):
+        _add(m.group(0))
+        if len(seen) >= limit:
+            break
+    return ", ".join(list(seen.values())[:limit])
+
+
+def _decode_audio_ffmpeg_f32(audio_path: str, *, max_duration_sec: Optional[int] = None) -> Any:
+    """Decode any audio/video file to 16kHz mono float32 numpy array via ffmpeg (avoids PyAV 19 issues)."""
+    import numpy as np
+
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe"]
+    if max_duration_sec and int(max_duration_sec) > 0:
+        cmd.extend(["-t", str(int(max_duration_sec))])
+    cmd.extend(["-i", audio_path, "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"])
+    proc = subprocess.run(cmd, capture_output=True, timeout=600, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError(f"ffmpeg decode failed: {proc.stderr.decode('utf-8', 'replace')[:160]}")
+    return np.frombuffer(proc.stdout, dtype=np.float32)
+
+
+def _segment_with_silero_vad(
+    sherpa_onnx: Any,
+    samples: Any,
+    sample_rate: int,
+    vad_path: Path,
+) -> List[Tuple[float, float, Any]]:
+    """Split waveform into natural speech segments (<=20s) using Silero VAD for clean Qwen3-ASR decoding."""
+    import numpy as np
+
+    vad_cfg = sherpa_onnx.VadModelConfig()
+    vad_cfg.silero_vad.model = str(vad_path)
+    vad_cfg.silero_vad.threshold = 0.5
+    vad_cfg.silero_vad.min_silence_duration = 0.4
+    vad_cfg.silero_vad.min_speech_duration = 0.25
+    vad_cfg.silero_vad.max_speech_duration = SHERPA_QWEN3_CHUNK_S
+    vad_cfg.silero_vad.window_size = 512
+    vad_cfg.sample_rate = sample_rate
+    vad_cfg.num_threads = 1
+    vad_cfg.provider = "cpu"
+    vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=60)
+
+    win = int(vad_cfg.silero_vad.window_size)
+    segments: List[Tuple[float, float, Any]] = []
+    idx = 0
+    total = len(samples)
+    while idx < total:
+        frame = samples[idx : idx + win]
+        if len(frame) < win:
+            frame = np.pad(frame, (0, win - len(frame)))
+        vad.accept_waveform(frame)
+        idx += win
+        while not vad.empty():
+            seg = vad.front
+            s0 = float(seg.start) / float(sample_rate)
+            arr = np.asarray(seg.samples, dtype=np.float32)
+            segments.append((s0, s0 + len(arr) / float(sample_rate), arr))
+            vad.pop()
+    vad.flush()
+    while not vad.empty():
+        seg = vad.front
+        s0 = float(seg.start) / float(sample_rate)
+        arr = np.asarray(seg.samples, dtype=np.float32)
+        segments.append((s0, s0 + len(arr) / float(sample_rate), arr))
+        vad.pop()
+    return segments
 
 
 def is_sherpa_qwen3_ready(model_dir: Optional[Path] = None) -> bool:
@@ -82,23 +197,17 @@ def _transcribe_sherpa_qwen3(
     model_dir: Optional[Path] = None,
     cpu_threads: int = 4,
     hotwords: str = "",
+    max_duration_sec: Optional[int] = None,
     yield_check: Optional[Callable[[], bool]] = None,
 ) -> List[Tuple[float, float, str]]:
-    """Run `sherpa-onnx` Qwen3-ASR-0.6B-int8 strictly on CPU in <=20s chunks with cooperative FG yield."""
-    import numpy as np
+    """Run `sherpa-onnx` Qwen3-ASR-0.6B-int8 strictly on CPU with Silero VAD (<=20s) & cooperative FG yield."""
     sherpa_onnx = importlib.import_module("sherpa_onnx")
 
     root = model_dir or default_sherpa_qwen3_model_dir()
     if not root.is_dir():
         raise FileNotFoundError(f"Qwen3-ASR ONNX model directory not found: {root}")
 
-    # Decode to 16kHz mono float32 via ffmpeg (avoids PyAV 19 issues on Windows)
-    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe",
-           "-i", audio_path, "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"]
-    proc = subprocess.run(cmd, capture_output=True, timeout=180, check=False)
-    if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError(f"ffmpeg decode failed for sherpa_qwen3: {proc.stderr.decode('utf-8', 'replace')[:160]}")
-    samples = np.frombuffer(proc.stdout, dtype=np.float32)
+    samples = _decode_audio_ffmpeg_f32(audio_path, max_duration_sec=max_duration_sec)
     if len(samples) < 1600:
         return []
 
@@ -106,22 +215,33 @@ def _transcribe_sherpa_qwen3(
         matches = sorted(root.glob(pattern))
         return str(matches[0]) if matches else ""
 
+    # 2026-12-07 bench: 4T=4.15x RT vs 8T=4.48x RT (+8% only); cap at 6 threads to preserve P-core headroom
+    eff_threads = max(1, min(6, int(cpu_threads)))
     recognizer = sherpa_onnx.OfflineRecognizer.from_qwen3_asr(
         conv_frontend=_find_one("*conv_frontend*.onnx"),
         encoder=_find_one("*encoder*.onnx"),
         decoder=_find_one("*decoder*.onnx"),
         tokenizer=str(root / "tokenizer") if (root / "tokenizer").is_dir() else str(root),
-        num_threads=max(1, min(8, int(cpu_threads))),
+        num_threads=eff_threads,
         provider="cpu",
         hotwords=hotwords or "",
     )
 
     sample_rate = 16000
-    chunk_samples = int(sample_rate * SHERPA_QWEN3_CHUNK_S)
+    vad_path = default_silero_vad_path(root)
+    if vad_path.is_file() and hasattr(sherpa_onnx, "VoiceActivityDetector"):
+        speech_chunks = _segment_with_silero_vad(sherpa_onnx, samples, sample_rate, vad_path)
+    else:
+        chunk_samples = int(sample_rate * SHERPA_QWEN3_CHUNK_S)
+        speech_chunks = [
+            (offset / float(sample_rate), (offset + len(samples[offset : offset + chunk_samples])) / float(sample_rate),
+             samples[offset : offset + chunk_samples])
+            for offset in range(0, len(samples), chunk_samples)
+        ]
+
     out: List[Tuple[float, float, str]] = []
-    for offset in range(0, len(samples), chunk_samples):
+    for s0, s1, chunk in speech_chunks:
         _yield_if_fg_active(yield_check)
-        chunk = samples[offset: offset + chunk_samples]
         if len(chunk) < 1600:
             continue
         stream = recognizer.create_stream()
@@ -129,9 +249,7 @@ def _transcribe_sherpa_qwen3(
         recognizer.decode_stream(stream)
         text = str(getattr(stream.result, "text", "") or "").strip()
         if text:
-            start_s = round(offset / sample_rate, 2)
-            end_s = round((offset + len(chunk)) / sample_rate, 2)
-            out.append((start_s, end_s, text))
+            out.append((round(s0, 2), round(s1, 2), text))
     return out
 
 
@@ -176,17 +294,22 @@ def _lower_process_priority() -> None:
 def _transcribe_faster_whisper(
     audio_path: str,
     *,
-    model_name: str = "small",
+    model_name: str = DEFAULT_CPU_WHISPER_MODEL,
     language: str = "",
     cpu_threads: int = 4,
+    max_duration_sec: Optional[int] = None,
     yield_check: Optional[Callable[[], bool]] = None,
 ) -> List[Tuple[float, float, str]]:
-    from faster_whisper import WhisperModel
+    fw_mod = importlib.import_module("faster_whisper")
+    WhisperModel = fw_mod.WhisperModel
 
-    model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=max(1, int(cpu_threads)))
+    samples = _decode_audio_ffmpeg_f32(audio_path, max_duration_sec=max_duration_sec)
+    if len(samples) < 1600:
+        return []
+    model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=max(1, min(6, int(cpu_threads))))
     lang_arg = (language or "").split("-")[0].strip().lower() or None
     segments, _info = model.transcribe(
-        audio_path,
+        samples,
         language=lang_arg,
         vad_filter=True,
         condition_on_previous_text=False,
@@ -260,10 +383,11 @@ class SttWorkerClient:
         self,
         audio_path: str,
         *,
-        model_name: str = "small",
+        model_name: str = DEFAULT_CPU_WHISPER_MODEL,
         backend: str = "auto",
         language: str = "",
         hotwords: str = "",
+        max_duration_sec: Optional[int] = None,
         device: str = "cpu",
         cpu_threads: int = 4,
         timeout_s: float = 600.0,
@@ -283,6 +407,7 @@ class SttWorkerClient:
                 "backend": backend,
                 "language": language,
                 "hotwords": hotwords,
+                "max_duration_sec": max_duration_sec,
                 "cpu_threads": max(1, int(cpu_threads)),
             }
             try:
@@ -373,20 +498,42 @@ def _serve_stdio(*, cpu_threads: int, idle_exit_s: float, lane_key: str) -> int:
                 t0 = time.monotonic()
                 requested = str(msg.get("backend") or "auto")
                 backend = select_cpu_stt_backend(requested)
+                max_dur = msg.get("max_duration_sec")
+                max_dur_int = int(max_dur) if isinstance(max_dur, (int, float)) and max_dur > 0 else None
+                eff_threads = int(msg.get("cpu_threads") or cpu_threads)
+                fallback_model = str(msg.get("model_name") or DEFAULT_CPU_WHISPER_MODEL)
                 try:
+                    used_backend = backend
                     if backend == "sherpa_qwen3":
-                        segs = _transcribe_sherpa_qwen3(
-                            str(msg["audio_path"]),
-                            cpu_threads=int(msg.get("cpu_threads") or cpu_threads),
-                            hotwords=str(msg.get("hotwords") or ""),
-                            yield_check=_fg_busy,
-                        )
+                        try:
+                            segs = _transcribe_sherpa_qwen3(
+                                str(msg["audio_path"]),
+                                cpu_threads=eff_threads,
+                                hotwords=str(msg.get("hotwords") or ""),
+                                max_duration_sec=max_dur_int,
+                                yield_check=_fg_busy,
+                            )
+                        except Exception as sherpa_exc:  # noqa: BLE001
+                            if requested == "auto" and importlib.util.find_spec("faster_whisper") is not None:
+                                logger.warning("[STT Worker] sherpa_qwen3 failed (%s); falling back to faster_whisper", sherpa_exc)
+                                used_backend = "faster_whisper"
+                                segs = _transcribe_faster_whisper(
+                                    str(msg["audio_path"]),
+                                    model_name=fallback_model,
+                                    language=str(msg.get("language") or ""),
+                                    cpu_threads=eff_threads,
+                                    max_duration_sec=max_dur_int,
+                                    yield_check=_fg_busy,
+                                )
+                            else:
+                                raise
                     elif backend == "faster_whisper":
                         segs = _transcribe_faster_whisper(
                             str(msg["audio_path"]),
-                            model_name=str(msg.get("model_name") or "small"),
+                            model_name=fallback_model,
                             language=str(msg.get("language") or ""),
-                            cpu_threads=int(msg.get("cpu_threads") or cpu_threads),
+                            cpu_threads=eff_threads,
+                            max_duration_sec=max_dur_int,
                             yield_check=_fg_busy,
                         )
                     else:
@@ -396,7 +543,7 @@ def _serve_stdio(*, cpu_threads: int, idle_exit_s: float, lane_key: str) -> int:
                     else:
                         resp = {
                             "ok": True,
-                            "backend": backend,
+                            "backend": used_backend,
                             "elapsed_s": round(time.monotonic() - t0, 2),
                             "segments": [[s, e, txt] for s, e, txt in segs],
                         }
