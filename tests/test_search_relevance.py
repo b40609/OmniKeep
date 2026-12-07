@@ -15,7 +15,8 @@ def _item(name, title, summary="摘要", tags=(), deep="", content="", day=1, **
     item_id = save_item({"url": f"https://search.test/{name}", "title_l1": title, "summary_l1": summary,
                          "tech_tags": list(tags), "deep_analysis": deep, "content_raw": content, **extra})
     with closing(get_db_connection()) as db, db:
-        db.execute("UPDATE items SET created_at = ? WHERE id = ?", (f"2026-01-{day:02d}T00:00:00+00:00", item_id))
+        ts = f"2026-01-{day:02d}T00:00:00+00:00"
+        db.execute("UPDATE items SET created_at = ?, updated_at = ? WHERE id = ?", (ts, ts, item_id))
     return item_id
 
 

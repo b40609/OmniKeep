@@ -40,7 +40,10 @@ REPLIES_MISSING = "（留言這次沒有讀到，OmniKeep 稍後會自動再試�
 FX = "https://api.fxtwitter.com"
 MAX_REPLY_PAGES = 5
 MAX_REPLIES = 100
+MAX_ARTICLE_CHARS = 45000
+MAX_ARTICLE_CONTENT_CHARS = 60000
 LEADING_MENTIONS = re.compile(r"^(?:@[A-Za-z0-9_]{1,20}\s+)+")
+ARTICLE_LINK_RE = re.compile(r"https?://(?:www\.)?(?:x|twitter)\.com/i/article/\d+", re.IGNORECASE)
 
 
 def is_x_url(url: str) -> bool:
@@ -117,17 +120,45 @@ def _count(value: Any) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _extract_article(tweet: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Extract X Article title and full body paragraphs from FxTwitter's `article` object."""
+    article = tweet.get("article")
+    if not isinstance(article, dict):
+        return None
+    title = str(article.get("title") or "").strip()
+    content = article.get("content")
+    blocks = content.get("blocks") if isinstance(content, dict) else None
+    paragraphs: List[str] = []
+    if isinstance(blocks, list):
+        for blk in blocks:
+            if not isinstance(blk, dict):
+                continue
+            txt = str(blk.get("text") or "").strip()
+            if txt:
+                paragraphs.append(txt)
+    body = "\n\n".join(paragraphs).strip()
+    if not body:
+        preview = str(article.get("preview_text") or "").strip()
+        if not title and not preview:
+            return None
+        body = preview
+    if len(body) > MAX_ARTICLE_CHARS:
+        body = body[:MAX_ARTICLE_CHARS].rstrip() + "\n\n（文章過長，僅保留前段）"
+    return {"title": title, "body": body}
+
+
 def _post(text: str, name: str, screen: str, created: str = "", photos: Optional[List[str]] = None,
           videos: Optional[List[Tuple[str, str]]] = None, quote_post: Optional[Dict[str, Any]] = None,
           note: str = "", post_id: str = "", reply_count: Optional[int] = None,
-          to: str = "") -> Optional[Dict[str, Any]]:
+          to: str = "", article: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
     text = (text or "").strip()
-    if not text and not photos and not videos:
+    if not text and not photos and not videos and not article:
         return None
     return {"id": str(post_id or ""), "text": text, "name": (name or "").strip(), "screen": (screen or "").strip(),
             "created": _iso(created), "photos": [p for p in (photos or []) if p],
             "videos": [v for v in (videos or []) if v[0]], "quote": quote_post, "note": note,
-            "reply_count": reply_count, "to": (to or "").strip(), "thread": [], "replies": [], "replies_note": ""}
+            "reply_count": reply_count, "to": (to or "").strip(), "article": article,
+            "thread": [], "replies": [], "replies_note": ""}
 
 
 def from_fxtwitter(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -142,10 +173,12 @@ def from_fxtwitter(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     quoted = tweet.get("quote")
     to = tweet.get("replying_to")
     to = to.get("screen_name", "") if isinstance(to, dict) else (to or "")
+    article = _extract_article(tweet)
     return _post(tweet.get("text") or "", author.get("name", ""), author.get("screen_name", ""),
                  tweet.get("created_at", ""), photos, videos,
                  from_fxtwitter({"tweet": quoted}) if isinstance(quoted, dict) else None,
-                 post_id=tweet.get("id", ""), reply_count=_count(tweet.get("replies")), to=str(to))
+                 post_id=tweet.get("id", ""), reply_count=_count(tweet.get("replies")), to=str(to),
+                 article=article)
 
 
 def _expand_tco(text: str, entities: Dict[str, Any], media: List[Dict[str, Any]]) -> str:
@@ -245,12 +278,44 @@ async def fx_replies(client, post_id: str, skip: set) -> List[Dict[str, Any]]:
     return replies[:MAX_REPLIES]
 
 
+async def _fetch_fx_article(client, screen: str, post_id: str) -> Optional[Dict[str, str]]:
+    """Fetch full X Article body from FxTwitter v1 status endpoint (thread/quote payloads often omit blocks)."""
+    if not post_id:
+        return None
+    try:
+        data = await _json(client, f"{FX}/{screen or 'i'}/status/{post_id}")
+        tweet = (data.get("tweet") or data.get("status")) if isinstance(data, dict) else None
+        return _extract_article(tweet) if isinstance(tweet, dict) else None
+    except Exception as exc:  # noqa: BLE001 - article expansion is best effort
+        logger.debug("[X] article expand failed for %s (%s: %s)", post_id, type(exc).__name__, exc)
+        return None
+
+
+async def _enrich_x_articles(client, post: Dict[str, Any]) -> None:
+    """Expand X Articles referenced in the main post or its quoted post when blocks were omitted."""
+    if not post.get("article") and ARTICLE_LINK_RE.search(post.get("text") or "") and post.get("id"):
+        article = await _fetch_fx_article(client, post.get("screen") or "", post["id"])
+        if article:
+            post["article"] = article
+    quoted = post.get("quote")
+    if (
+        isinstance(quoted, dict)
+        and not quoted.get("article")
+        and ARTICLE_LINK_RE.search(quoted.get("text") or "")
+        and quoted.get("id")
+    ):
+        q_article = await _fetch_fx_article(client, quoted.get("screen") or "", quoted["id"])
+        if q_article:
+            quoted["article"] = q_article
+
+
 async def fx_full(client, user: str, post_id: str) -> Optional[Dict[str, Any]]:
     """The post, the author's own follow-up posts and the replies (FxTwitter API v2)."""
     data = await _json(client, f"{FX}/2/thread/{post_id}")
     post = from_fxtwitter(data)
     if not post:
         return None
+    await _enrich_x_articles(client, post)
     author = post["screen"].lower()
     for raw in data.get("thread") or []:
         follow = from_fxtwitter({"status": raw}) if isinstance(raw, dict) else None
@@ -301,6 +366,21 @@ def _media_lines(post: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _article_lines(article: Optional[Dict[str, str]], heading: str) -> List[str]:
+    if not isinstance(article, dict):
+        return []
+    title = (article.get("title") or "").strip()
+    body = (article.get("body") or "").strip()
+    if not title and not body:
+        return []
+    out = ["", heading]
+    if title:
+        out += ["", f"# {title}"]
+    if body:
+        out += ["", body]
+    return out
+
+
 def render(post: Dict[str, Any], depth: int = 0) -> str:
     when = f" · {post['created'][:16].replace('T', ' ')} UTC" if post["created"] else ""
     lines = [f"{_who(post)} 在 X 發文{when}"]
@@ -309,9 +389,13 @@ def render(post: Dict[str, Any], depth: int = 0) -> str:
     if post["note"]:
         lines += ["", post["note"]]
     lines += _media_lines(post)
+    if depth == 0 and post.get("article"):
+        lines += _article_lines(post.get("article"), "## X Article 完整原文")
     if post["quote"] and depth == 0:
         quoted = render(post["quote"], depth + 1)
         lines += ["", "引用的貼文：", *(f"> {line}" if line else ">" for line in quoted.splitlines())]
+        if post["quote"].get("article"):
+            lines += _article_lines(post["quote"].get("article"), "## 引用 X Article 完整原文")
     if depth:
         return "\n".join(lines)
     if post["thread"]:
@@ -350,6 +434,8 @@ async def parse_x_post(url: str) -> Optional[Dict[str, Any]]:
             if not post:
                 errors.append(f"{name}: no post in the answer")
                 continue
+            if name == "FxTwitter v1":
+                await _enrich_x_articles(client, post)
             if errors:
                 logger.info("[X] %s read through %s after %s", post_id, name, "; ".join(errors))
             if name != "FxTwitter" and post["reply_count"] != 0:
@@ -358,10 +444,12 @@ async def parse_x_post(url: str) -> Optional[Dict[str, Any]]:
             media = post["photos"] + [thumb for _, thumb in post["videos"] if thumb]
             from app.parsers.transcript import attached_video_section
             spoken = await attached_video_section(post["videos"][0][0]) if post["videos"] else ""
+            has_article = bool(post.get("article") or (isinstance(post.get("quote"), dict) and post["quote"].get("article")))
+            char_limit = MAX_ARTICLE_CONTENT_CHARS if has_article else 25000
             return {
                 "url": url,
                 "title": f"{who} on X" if who else "X 貼文",
-                "content_raw": render(post)[:25000] + spoken,
+                "content_raw": render(post)[:char_limit] + spoken,
                 "cover_image": media[0] if media else "",
                 "author": who,
                 "published_date": post["created"],

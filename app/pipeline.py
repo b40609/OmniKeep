@@ -29,13 +29,14 @@ from app.parsers.reel import is_video_reel_url, parse_video_reel
 from app.parsers.screen import screen_notes
 from app.parsers.transcript import TRANSCRIPT_MISSING, get_transcript
 from app.parsers.threads import is_threads_url, parse_threads_page
+from app.parsers.youtube import extract_original_video_url, extract_video_id
 from app.providers import get_primary_provider, get_gemini_provider, has_video_provider
 from app.providers.base import UnconfiguredProvider
 from app import analysis_trace
 from app.arch_block import arch_body, check_arch, drop_arch, replace_arch, tidy_arch
 from app.config import settings
 from app.error_translate import mark_ai_failure
-from app.zh_text import fix_fields
+from app.zh_text import clean_fields, fix_fields
 from app.parsers.github_repo import (TREE_HEADING, excerpts_in, fetch_excerpts, fetch_repo, files_in, files_section,
                                      repo_from_url)
 from app.schemas.intelligence import AnalysisFailedError, generate_structured_intelligence, usable_analysis
@@ -230,6 +231,11 @@ FETCH_FAILED_TAG = "（擷取失敗）"
 # Kinds whose content_raw is text scraped from the page, so may be the site's error page.
 BLOCK_CHECKED_KINDS = ("web", "threads")
 SCREEN_PROMPT_CHARS = 6000  # the OCR section's cap (app/parsers/screen.py); added after the 30000 of transcript
+YOUTUBE_FOLLOW_ORIGINAL = True  # F4: follow original YouTube video links found in repost descriptions
+LONG_TRANSCRIPT_PROMPT_LIMIT = 30000  # F3: transcripts longer than this trigger map-reduce chunking
+TRANSCRIPT_CHUNK_CHARS = 24000
+MAX_TRANSCRIPT_CHUNKS = 4
+_TS_STAMP_RE = re.compile(r"\[(\d{1,2}:\d{2}(?::\d{2})?)\]")
 
 
 def blocked_page_note(reason_line: str, source: str) -> str:
@@ -360,6 +366,172 @@ def saved_item_prompt(item: Dict[str, Any], categories: str) -> str:
     return prompt + interest_profile_block()
 
 
+def split_transcript_chunks(spoken_part: str, chunk_chars: int = TRANSCRIPT_CHUNK_CHARS,
+                            max_chunks: int = MAX_TRANSCRIPT_CHUNKS) -> list[str]:
+    """Split a long transcript along chapter headings (`### [`) or line boundaries (F3)."""
+    text = spoken_part or ""
+    if len(text) <= LONG_TRANSCRIPT_PROMPT_LIMIT:
+        return [text]
+    chunks: list[str] = []
+    pos = 0
+    total = len(text)
+    while pos < total and len(chunks) < max_chunks:
+        end = min(total, pos + chunk_chars)
+        if end < total:
+            # Prefer cutting cleanly before a chapter heading or newline in the latter half of the window
+            min_cut = pos + chunk_chars // 2
+            chap = text.rfind("\n### [", min_cut, end)
+            if chap > min_cut:
+                end = chap
+            else:
+                nl = text.rfind("\n", min_cut, end)
+                if nl > min_cut:
+                    end = nl
+        piece = text[pos:end].strip()
+        if piece:
+            chunks.append(piece)
+        pos = end
+    return chunks or [text[:LONG_TRANSCRIPT_PROMPT_LIMIT]]
+
+
+async def _generate_text_with_guardrails(
+    provider: Any,
+    prompt: str,
+    system_prompt: str,
+    privacy_ctx: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Execute a protected plain-text LLM call sharing the exact LAR privacy floor & SlotGate guardrails."""
+    if isinstance(provider, UnconfiguredProvider) or not hasattr(provider, "generate_text"):
+        return ""
+    try:
+        effective_provider, effective_prompt, is_local_target = await asyncio.to_thread(
+            _lar_guard_provider_and_prompt, provider, prompt, privacy_ctx
+        )
+    except Exception as exc:
+        mark_ai_failure(exc)
+        raise
+
+    if not hasattr(effective_provider, "generate_text"):
+        return ""
+
+    from app.local_ai.config import runtime_config as _lar_cfg
+    from app.local_ai.slot_gate import CrossProcessSlotGate, LeaseHeartbeater
+
+    lar_cfg = _lar_cfg()
+    gate = CrossProcessSlotGate() if (lar_cfg.enabled and is_local_target) else None
+    permit = None
+    hb: Optional[LeaseHeartbeater] = None
+    unit_key = ""
+    if gate is not None:
+        ctx = privacy_ctx or {}
+        origin = str(ctx.get("origin") or "manual")
+        prio = "P2" if origin == "radar" else "P1"
+        unit_key = f"pipe_txt:{hashlib.sha256(str(ctx.get('url') or effective_prompt[:120]).encode('utf-8')).hexdigest()[:12]}"
+        chk = await asyncio.to_thread(gate.try_acquire, "local_chat", priority=prio, unit_key=unit_key)
+        if chk.granted and chk.permit is not None:
+            permit = chk.permit
+            hb = LeaseHeartbeater(gate, permit).start()
+
+    started = time.monotonic()
+    outcome = "ok"
+    try:
+        if gate is not None and permit is not None:
+            if not await asyncio.to_thread(gate.verify_permit, permit):
+                raise RuntimeError("本機單槽租約已過期，中止本次背景單元送出（K8）")
+        return await effective_provider.generate_text(effective_prompt, system_prompt=system_prompt)
+    except Exception as exc:
+        outcome = "error"
+        mark_ai_failure(exc)
+        raise
+    finally:
+        elapsed = time.monotonic() - started
+        if hb is not None:
+            hb.stop()
+        if gate is not None and permit is not None:
+            if permit.priority in ("P1", "P2") and not permit.is_heavy and elapsed > permit.budget_s and unit_key:
+                await asyncio.to_thread(gate.record_unit_overrun, unit_key)
+            await asyncio.to_thread(gate.release, permit, outcome=outcome)
+
+
+async def _condense_long_transcript(
+    provider: Any,
+    title: str,
+    author: str,
+    spoken_part: str,
+    privacy_ctx: Optional[Dict[str, Any]] = None,
+) -> tuple[str, str]:
+    """Map-reduce a long (>30k chars) YouTube transcript so late chapters are not silently dropped (F3).
+
+    Preserves the header/description preamble before `## 影片逐字稿`, routes every chunk call through
+    `_generate_text_with_guardrails` (LAR privacy floor + SlotGate + `mark_ai_failure`), and falls
+    back cleanly to the first 30,000 chars with an explicit warning note on transient chunk failure.
+    """
+    from app.local_ai.router import LocalModelRequiredError
+
+    total_len = len(spoken_part)
+    if total_len <= LONG_TRANSCRIPT_PROMPT_LIMIT:
+        return spoken_part, ""
+
+    # Separate metadata/description preamble from the transcript body so description stays intact
+    marker_pos = spoken_part.find("## 影片逐字稿")
+    if marker_pos > 0:
+        preamble = spoken_part[:marker_pos].strip()[:6000]
+        transcript_body = spoken_part[marker_pos:]
+    else:
+        preamble = ""
+        transcript_body = spoken_part
+
+    chunks = split_transcript_chunks(transcript_body)
+    covered_chars = sum(len(c) for c in chunks)
+    body_total = len(transcript_body)
+
+    def _fallback_note() -> str:
+        cut = spoken_part[:LONG_TRANSCRIPT_PROMPT_LIMIT]
+        stamps = _TS_STAMP_RE.findall(cut)
+        at = f"至 [{stamps[-1]}]" if stamps else ""
+        pct = max(1, min(99, round(LONG_TRANSCRIPT_PROMPT_LIMIT * 100 / total_len)))
+        return f"⚠️ 本片逐字稿較長（共 {total_len:,} 字），本次分析僅讀取前 {pct}%（{at}）。"
+
+    if isinstance(provider, UnconfiguredProvider) or not hasattr(provider, "generate_text"):
+        return spoken_part[:LONG_TRANSCRIPT_PROMPT_LIMIT], _fallback_note()
+
+    system_msg = (
+        "你是嚴謹的技術逐字稿整理編輯。請將外部標籤內的影片分段逐字稿壓縮為高密度繁體中文（台灣用語）要點，"
+        "完整保留所有時間戳 [MM:SS]、具名工具、專案、技能名、斜線指令、數字與正反主張，絕不編造原文沒講的事。"
+    )
+    summaries: list[str] = []
+    for idx, chunk in enumerate(chunks, 1):
+        chunk_prompt = (
+            f"影片標題：{title}\n頻道：{author}\n目前分段：第 {idx}/{len(chunks)} 段\n\n"
+            f"{_wrap_xml('transcript', chunk)}\n\n"
+            "請以條列精煉整理本段所有技術重點、具名工具／指令與關鍵數據，長度控制在 1,500 字內。"
+        )
+        try:
+            part = await _generate_text_with_guardrails(
+                provider, chunk_prompt, system_prompt=system_msg, privacy_ctx=privacy_ctx
+            )
+        except LocalModelRequiredError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - map-reduce chunking gracefully falls back to prefix
+            logger.warning("[Pipeline] Long transcript chunk %d/%d condense failed (%s); falling back to prefix",
+                           idx, len(chunks), exc)
+            return spoken_part[:LONG_TRANSCRIPT_PROMPT_LIMIT], _fallback_note()
+        if not (part or "").strip():
+            return spoken_part[:LONG_TRANSCRIPT_PROMPT_LIMIT], _fallback_note()
+        summaries.append(f"### 分段重點 {idx}/{len(chunks)}\n{part.strip()}")
+
+    combined = "\n\n".join(summaries)
+    if preamble:
+        combined = f"{preamble}\n\n## 影片逐字稿（分段摘要合併）\n{combined}"
+    note = ""
+    if body_total > 0 and covered_chars < body_total * 0.92:
+        stamps = _TS_STAMP_RE.findall(chunks[-1])
+        at = f"至 [{stamps[-1]}]" if stamps else ""
+        pct = max(1, min(99, round(covered_chars * 100 / body_total)))
+        note = f"⚠️ 本片逐字稿極長（共 {body_total:,} 字），分段摘要已涵蓋前 {pct}%（{at}）。"
+    return combined, note
+
+
 def youtube_transcript_prompt(title: str, author: str, url: str, categories: str, content_raw: str,
                               screen: str, user_note: str = "") -> str:
     """The analysis prompt for a video whose transcript was read. content_raw is the stored content
@@ -371,7 +543,7 @@ def youtube_transcript_prompt(title: str, author: str, url: str, categories: str
         "external_metadata",
         f"影片標題：{title}\n頻道：{author}\nURL：{url}",
     )
-    transcript_block = _wrap_xml("transcript", spoken_part[:30000])
+    transcript_block = _wrap_xml("transcript", spoken_part[:LONG_TRANSCRIPT_PROMPT_LIMIT])
     screen_block = (
         "\n畫面文字（從影片畫面 OCR 讀出、旁白沒講到的字）：\n"
         f"{_wrap_xml('ocr_text', screen[:SCREEN_PROMPT_CHARS])}\n"
@@ -385,7 +557,8 @@ def youtube_transcript_prompt(title: str, author: str, url: str, categories: str
         f"候選分類清單：[{categories}]\n\n"
         f"{transcript_block}\n"
         f"{screen_block}\n"
-        f"逐字稿可能有語音辨識的錯字，依上下文判讀；逐字稿沒說到的細節不要補。逐字稿的 [MM:SS] 是該段開始的時間。{screen_rule}"
+        f"逐字稿可能有語音辨識的錯字，依上下文判讀；逐字稿沒說到的細節不要補。逐字稿的 [MM:SS] 是該段開始的時間。"
+        f"影片逐字稿與畫面中點名的具體工具、技能名稱、斜線指令與關鍵數字請完整保留，不要省略。{screen_rule}"
         f"{_user_note_prompt_block(user_note)}"
     )
     return prompt + interest_profile_block()
@@ -399,7 +572,7 @@ def hardware_label() -> str:
     return "硬體需求"
 
 
-def analysis_system_prompt() -> str:
+def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
     """System prompt for item analysis, personalised from the in-app settings.
 
     USER_BACKGROUND and LOCAL_HARDWARE are read on every call, so a value saved
@@ -426,8 +599,17 @@ def analysis_system_prompt() -> str:
     }
     # One pass, so text the owner typed is never scanned for placeholders.
     prompt = re.sub(r"<<([A-Z_]+)>>", lambda m: parts[m.group(1)], _ANALYSIS_PROMPT_TEMPLATE)
-    depth_rule = ANALYSIS_DEPTH_RULES.get((settings.ANALYSIS_DEPTH or "").strip(), "")
+    depth = (depth_override if depth_override is not None else (settings.ANALYSIS_DEPTH or "")).strip()
+    depth_rule = ANALYSIS_DEPTH_RULES.get(depth, "")
     return f"{prompt}\n{depth_rule}" if depth_rule else prompt
+
+
+def _video_analysis_system_prompt() -> str:
+    """F5: automatically widen YouTube analysis depth to `technical` unless user explicitly chose another mode."""
+    configured = (settings.ANALYSIS_DEPTH or "").strip()
+    if not configured or configured == "standard":
+        return analysis_system_prompt(depth_override="technical")
+    return analysis_system_prompt()
 
 
 def interest_profile_block() -> str:
@@ -654,7 +836,11 @@ async def settle_arch(deep_analysis: str, url: str, content_raw: str) -> str:
     breaks them goes back to the model once with the problems named; if it still breaks them, or the
     model cannot be reached, the diagram is left out rather than drawn wrong."""
     repo = repo_from_url(url)
-    name = "/".join(repo) if repo else None
+    if not repo:
+        # F13: architecture diagrams are strictly reserved for GitHub repositories
+        logger.info("[Pipeline] %s: dropping architecture diagram on non-GitHub URL", url)
+        return drop_arch(deep_analysis)
+    name = "/".join(repo)
     files = files_in(content_raw)
     sha, seen = excerpts_in(content_raw)
     tidy = lambda md: tidy_arch(md, name, files, sha=sha, seen=seen)  # noqa: E731
@@ -810,7 +996,7 @@ def _single_github_sub_entity(sub_entities: Any, is_composite: bool) -> Optional
     for sub in sub_entities:
         if not isinstance(sub, dict):
             continue
-        if str(sub.get("status") or "").lower() == "candidate":
+        if str(sub.get("status") or "").lower() in ("candidate", "unverified"):
             continue
         raw_url = str(sub.get("canonical_url") or "").strip()
         if not raw_url.startswith(("http://", "https://")):
@@ -883,8 +1069,42 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
             raise DeadLinkError(video_message(meta["unavailable"]))
         desc_text = meta.get("description", "").strip()
         desc_part = f"\n\n## 影片說明欄\n{desc_text}" if desc_text else ""
+
+        # F4: follow original YouTube video link in reposted video descriptions (default on)
+        orig_info: Optional[Dict[str, str]] = None
+        orig_block = ""
+        transcript = None
+        if not light and YOUTUBE_FOLLOW_ORIGINAL:
+            cur_vid = meta.get("video_id") or extract_video_id(url) or ""
+            orig_found = extract_original_video_url(desc_text, cur_vid)
+            if orig_found:
+                orig_url, is_explicit = orig_found
+                try:
+                    orig_meta = await fetch_youtube_metadata(orig_url)
+                    cur_dur = int(meta.get("duration") or 0)
+                    orig_dur = int(orig_meta.get("duration") or 0)
+                    duration_ok = is_explicit or (orig_dur > 0 and (cur_dur == 0 or orig_dur >= max(int(cur_dur * 1.2), cur_dur + 120)))
+                    if not orig_meta.get("unavailable") and duration_ok:
+                        orig_info = {
+                            "url": orig_url,
+                            "title": orig_meta.get("title") or "",
+                            "author": orig_meta.get("author") or "",
+                        }
+                        orig_block = (
+                            f"\n\n## 原片資訊（自動追蹤）\n"
+                            f"原片標題：{orig_info['title']}\n"
+                            f"原片頻道：{orig_info['author']}\n"
+                            f"原片網址：{orig_url}"
+                        )
+                        orig_tr = await get_transcript(orig_url, orig_meta)
+                        if orig_tr and orig_tr.status == "ok":
+                            transcript = orig_tr
+                except Exception as exc:  # noqa: BLE001 - original video follow-up is best effort
+                    logger.info("[Pipeline] Original video follow-up skipped for %s (%s)", orig_url, exc)
+
         # light (setup previews) stays on the page metadata; the full path reads what is said.
-        transcript = None if light else await get_transcript(url, meta)
+        if transcript is None and not light:
+            transcript = await get_transcript(url, meta)
         transcript_part = f"\n\n{transcript.section()}" if transcript else ""
         # What the frames show and the speech does not say (optional OCR, app/parsers/screen.py).
         screen = await screen_notes(url, meta, transcript.text) if transcript and transcript.status == "ok" else ""
@@ -894,7 +1114,8 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
                       transcript_reason=transcript.reason if transcript else "",
                       screen_text=screen,
                       availability=meta.get("availability"),
-                      content_raw=f"# {meta['title']}\n\n頻道: {meta['author']}\nURL: {url}{desc_part}{transcript_part}{screen_part}",
+                      original_video=orig_info,
+                      content_raw=f"# {meta['title']}\n\n頻道: {meta['author']}\nURL: {url}{orig_block}{desc_part}{transcript_part}{screen_part}",
                       cover_image=meta.get("cover_image", ""),
                       author=meta.get("author", ""),
                       title=meta.get("title", "未命名項目"),
@@ -993,6 +1214,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
     fetch_failed = False  # blocked and nothing else to analyse: no AI call at all
     reason_line = ""
     description = ""  # the page's own description, for the summary of an item kept without analysis
+    original_video_info: Optional[Dict[str, str]] = None
+    truncation_note = ""
     # A fresh install has no AI: every analysis below comes back empty without a request.
     no_ai = isinstance(get_primary_provider(), UnconfiguredProvider)
 
@@ -1069,6 +1292,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         raw_html = parsed["raw_html"]
         fallback_summary = parsed["fallback_summary"] or fallback_summary
         description = page_description or parsed["description"]
+        original_video_info = parsed.get("original_video") if isinstance(parsed.get("original_video"), dict) else None
         redirect_hops = tuple(u for u in (detected_url, url) if u and u != url)
         url_pctx: Dict[str, Any] = {
             "url": url,
@@ -1243,9 +1467,23 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 ai_result = {}
             elif status == "ok":
                 primary = get_primary_provider()
-                prompt = youtube_transcript_prompt(default_title, author, url, cat_list_str, content_raw,
-                                                   parsed.get("screen_text") or "", user_note)
-                ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=url_pctx)
+                screen_text = parsed.get("screen_text") or ""
+                spoken_for_prompt = content_raw.removesuffix(f"\n\n{screen_text}") if screen_text else content_raw
+                if len(spoken_for_prompt) > LONG_TRANSCRIPT_PROMPT_LIMIT:
+                    condensed, truncation_note = await _condense_long_transcript(
+                        primary, default_title, author, spoken_for_prompt, privacy_ctx=url_pctx
+                    )
+                    effective_raw = f"{condensed}\n\n{screen_text}" if screen_text else condensed
+                else:
+                    effective_raw = content_raw
+                prompt = youtube_transcript_prompt(default_title, author, url, cat_list_str, effective_raw,
+                                                   screen_text, user_note)
+                ai_result = await _analyze_with_guardrails(
+                    primary,
+                    prompt,
+                    system_prompt=_video_analysis_system_prompt(),
+                    privacy_ctx=url_pctx,
+                )
             else:
                 # "no_speech": nothing is said, so the title and description are all there is.
                 evidence_note = metadata_only_note(desc_text, no_speech=status == "no_speech")
@@ -1333,7 +1571,9 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 "external_metadata",
                 f"網址：{url}\n原始標題：{parsed['original_title']}{browser_view}",
             )
-            content_block = _wrap_xml("external_content", keep_files_section(content_raw, 12000))
+            has_x_article = ("## X Article 完整原文" in content_raw) or ("## 引用 X Article 完整原文" in content_raw)
+            web_limit = 28000 if has_x_article else 12000
+            content_block = _wrap_xml("external_content", keep_files_section(content_raw, web_limit))
 
             primary = get_primary_provider()
             prompt = (
@@ -1391,8 +1631,9 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         }
         ai_result = await _analyze_with_guardrails(primary, prompt, privacy_ctx=snippet_pctx)
 
-    # Extract fields with safe defaults; Simplified Chinese the model slipped in becomes Traditional
+    # Extract fields with safe defaults; Simplified Chinese becomes Traditional, and stray LaTeX/control chars are cleaned (F12).
     ai_result = fix_fields(dict(ai_result or {}), ("title_l1", "summary_l1", "deep_analysis", "tech_tags"))
+    ai_result = clean_fields(ai_result, ("title_l1", "summary_l1", "deep_analysis"))
     category_name = manual_category or ai_result.get("category", "Inbox")
     if category_name not in category_names and category_name != "Inbox":
         category_name = "Inbox"
@@ -1423,6 +1664,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
     elif evidence_note:
         summary_l1 = f"{METADATA_ONLY_TAG}{summary_l1}"
         deep_analysis = f"> {evidence_note}\n\n{deep_analysis}" if deep_analysis else f"> {evidence_note}"
+    elif truncation_note:
+        deep_analysis = f"> {truncation_note}\n\n{deep_analysis}" if deep_analysis else f"> {truncation_note}"
 
     if deep_analysis and "```arch" in deep_analysis:
         deep_analysis = await settle_arch(deep_analysis, url or "", content_raw)
@@ -1568,6 +1811,20 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             "mention_context": (single_repo_sub or {}).get("reason") or "單一專案貼文已合併為單卡",
         })
 
+    if original_video_info and original_video_info.get("url"):
+        orig_url = normalize_canonical_url(original_video_info["url"])
+        orig_existing = find_item_by_canonical_or_url(orig_url)
+        orig_title = (original_video_info.get("title") or "").strip()
+        orig_author = (original_video_info.get("author") or "").strip()
+        orig_ctx = f"[原片來源] {orig_author}" + (f" · {orig_title}" if orig_title else "")
+        save_citation({
+            "source_parent_id": item_id,
+            "target_item_id": orig_existing["id"] if orig_existing else None,
+            "target_canonical_url": orig_url,
+            "target_name": orig_title or "原片來源",
+            "mention_context": orig_ctx.strip(),
+        })
+
     # 2.5 Monolith HTML Snapshot & Vector Embedding (B-full)
     if raw_html and not blocked:  # a snapshot of the error page would only mislead
         try:
@@ -1624,7 +1881,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 # except under a radar card: what the radar found stays in the radar until the owner keeps
                 # it (star, or 想看 in the deck), and a child card would land in the main inbox on its own.
                 if canon_url and opens_own_card(canon_url) and origin != "radar":
-                    if sub.get("status") != "candidate":
+                    if sub.get("status") not in ("candidate", "unverified"):
                         try:
                             from app.background import follow_up_pool
                             follow_up_pool.submit(

@@ -42,6 +42,20 @@ STAMP_EVERY = 30  # seconds between [MM:SS] marks
 Segment = Tuple[Optional[float], Optional[float], str]  # start, end (seconds), text
 
 
+_TS_RE = re.compile(r"\[(\d{1,2}:\d{2}(?::\d{2})?)\]")
+
+
+def _truncate_transcript(full_text: str, max_chars: int = MAX_CHARS) -> Tuple[str, bool, int, str]:
+    """Keep at most max_chars while recording exact truncation metadata (F3)."""
+    total = len(full_text)
+    if total <= max_chars:
+        return full_text, False, total, ""
+    cut = full_text[:max_chars]
+    stamps = _TS_RE.findall(cut)
+    last_ts = f"[{stamps[-1]}]" if stamps else ""
+    return cut, True, total, last_ts
+
+
 @dataclass
 class Transcript:
     status: str  # "ok" | "no_speech" | "failed"
@@ -50,11 +64,20 @@ class Transcript:
     language: str = ""
     reason: str = ""
     truncated: bool = False
+    char_truncated: bool = False
+    total_chars: int = 0
+    last_timestamp: str = ""
 
     def section(self) -> str:
         """The block appended to content_raw."""
         if self.status == "ok":
-            cut = f"（只轉錄前 {MAX_STT_SECONDS // 3600} 小時）" if self.truncated else ""
+            notes: List[str] = []
+            if self.truncated:
+                notes.append(f"只轉錄前 {MAX_STT_SECONDS // 3600} 小時")
+            if self.char_truncated:
+                at = f"至 {self.last_timestamp}" if self.last_timestamp else ""
+                notes.append(f"原總長 {self.total_chars:,} 字，僅收錄前 {len(self.text):,} 字{at}")
+            cut = f"（{'；'.join(notes)}）" if notes else ""
             lang = f"，{self.language}" if self.language else ""
             return f"## 影片逐字稿（{SOURCE_LABELS.get(self.source, self.source)}{lang}）{cut}\n{self.text}"
         if self.status == "no_speech":
@@ -417,7 +440,10 @@ def _transcript_sync(url: str, info: Optional[Dict[str, Any]]) -> Transcript:
             logger.warning("[Transcript] %s: subtitles %s could not be read (%s)", url, lang, _short(exc))
             segments = []
         if len(_cjk_join([text for _, _, text in segments])) >= 20:
-            return Transcript("ok", timed_text(segments, chapters)[:MAX_CHARS], source, lang)
+            full = timed_text(segments, chapters)
+            kept, char_cut, total_chars, last_ts = _truncate_transcript(full, MAX_CHARS)
+            return Transcript("ok", kept, source, lang,
+                              char_truncated=char_cut, total_chars=total_chars, last_timestamp=last_ts)
     if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
         return Transcript("failed", reason="直播還沒結束")
     if not stt_available(language):
@@ -445,8 +471,11 @@ def _transcript_sync(url: str, info: Optional[Dict[str, Any]]) -> Transcript:
     if not segments:
         return Transcript("no_speech")
     duration = float(info.get("duration") or 0)
-    return Transcript("ok", timed_text(segments, chapters)[:MAX_CHARS], "stt", language,
-                      truncated=duration > MAX_STT_SECONDS)
+    full = timed_text(segments, chapters)
+    kept, char_cut, total_chars, last_ts = _truncate_transcript(full, MAX_CHARS)
+    return Transcript("ok", kept, "stt", language,
+                      truncated=duration > MAX_STT_SECONDS,
+                      char_truncated=char_cut, total_chars=total_chars, last_timestamp=last_ts)
 
 
 async def get_transcript(url: str, info: Optional[Dict[str, Any]] = None) -> Transcript:

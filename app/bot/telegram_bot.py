@@ -575,9 +575,14 @@ class TelegramBot:
         if not sub_entities:
             return ""
 
+        from app.parsers.github_repo import repo_from_url
+        from app.research.tool_resolver import is_valid_http_url
+
         competitor_items: List[str] = []
         taiwan_items: List[str] = []
-        verified_items: List[str] = []
+        original_video_items: List[str] = []
+        oss_items: List[str] = []
+        service_items: List[str] = []
         candidate_items: List[str] = []
 
         for sub in sub_entities:
@@ -589,9 +594,10 @@ class TelegramBot:
             if not raw_name and not t_url and not raw_ctx:
                 continue
 
+            safe_url = t_url if is_valid_http_url(t_url) else ""
             t_name = html.escape(raw_name or "開源專案")
             ctx = html.escape(raw_ctx)
-            link_markup = f"<a href=\"{html.escape(t_url)}\">{t_name}</a>" if t_url else f"<b>{t_name}</b>"
+            link_markup = f"<a href=\"{html.escape(safe_url)}\">{t_name}</a>" if safe_url else f"<b>{t_name}</b>"
 
             if "[庫內競品]" in ctx:
                 ctx_clean = ctx.replace("[庫內競品]", "").strip(" ·-")
@@ -608,6 +614,11 @@ class TelegramBot:
                 competitor_items.append(
                     f"• <b>重複收錄</b>：{link_markup}" + (f"\n  <i>💡 {ctx_clean}</i>" if ctx_clean else "")
                 )
+            elif "[原片來源]" in ctx:
+                ctx_clean = ctx.replace("[原片來源]", "").strip(" ·-")
+                original_video_items.append(
+                    f"• {link_markup}" + (f" — {ctx_clean}" if ctx_clean else "")
+                )
             elif "[台灣對等資源]" in ctx:
                 ctx_clean = ctx.replace("[台灣對等資源]", "").strip(" ·-")
                 taiwan_items.append(
@@ -619,11 +630,21 @@ class TelegramBot:
                     f"• {link_markup}" + (f" — {ctx_clean}" if ctx_clean else "")
                 )
             else:
-                verified_items.append(
-                    f"• {link_markup}" + (f" — {ctx}" if ctx else "")
+                line = f"• {link_markup}" + (f" — {ctx}" if ctx else "")
+                is_oss = bool(
+                    safe_url and (repo_from_url(safe_url) or "huggingface.co" in safe_url.lower())
                 )
+                if is_oss:
+                    oss_items.append(line)
+                elif safe_url:
+                    service_items.append(line)
+                else:
+                    candidate_items.append(line)
 
         tools_section = ""
+        if original_video_items:
+            tools_section += "\n\n🎬 <b>原片來源</b>\n" + "\n".join(original_video_items[:2])
+
         if competitor_items:
             shown_comp = competitor_items if detail_mode else competitor_items[:3]
             tools_section += "\n\n⚖️ <b>庫內競品與關聯提醒</b>\n" + "\n".join(shown_comp)
@@ -632,10 +653,10 @@ class TelegramBot:
             shown_tw = taiwan_items if detail_mode else taiwan_items[:3]
             tools_section += "\n\n🇹🇼 <b>台灣/在地對等資源</b>\n" + "\n".join(shown_tw)
 
-        if verified_items:
-            has_hf = any("huggingface.co" in x for x in verified_items)
-            has_gh = any("github.com" in x for x in verified_items)
-            count_suffix = f" ({len(verified_items)})" if (detail_mode or len(verified_items) > 1) else ""
+        if oss_items:
+            has_hf = any("huggingface.co" in x for x in oss_items)
+            has_gh = any("github.com" in x for x in oss_items)
+            count_suffix = f" ({len(oss_items)})" if (detail_mode or len(oss_items) > 1) else ""
             list_suffix = "清單" if detail_mode else ""
             if has_hf and has_gh:
                 section_title = f"📦 🤗 <b>提及專案與 AI 模型{list_suffix}{count_suffix}</b>"
@@ -644,11 +665,20 @@ class TelegramBot:
             else:
                 section_title = f"📦 <b>提及開源專案{list_suffix}{count_suffix}</b>"
 
-            max_verified = len(verified_items) if detail_mode else 8
-            tools_section += f"\n\n{section_title}\n" + "\n".join(verified_items[:max_verified])
-            if not detail_mode and len(verified_items) > max_verified:
-                rem = len(verified_items) - max_verified
+            max_verified = len(oss_items) if detail_mode else 8
+            tools_section += f"\n\n{section_title}\n" + "\n".join(oss_items[:max_verified])
+            if not detail_mode and len(oss_items) > max_verified:
+                rem = len(oss_items) - max_verified
                 tools_section += f"\n<i>...以及另外 {rem} 個專案（可點擊「深入剖析」查看全貌）</i>"
+
+        if service_items:
+            count_svc = f" ({len(service_items)})" if (detail_mode or len(service_items) > 1) else ""
+            list_suffix = "清單" if detail_mode else ""
+            max_svc = len(service_items) if detail_mode else 6
+            tools_section += f"\n\n🔧 <b>提及工具與服務{list_suffix}{count_svc}</b>\n" + "\n".join(service_items[:max_svc])
+            if not detail_mode and len(service_items) > max_svc:
+                rem_svc = len(service_items) - max_svc
+                tools_section += f"\n<i>...以及另外 {rem_svc} 個工具與服務（可點擊「深入剖析」查看全貌）</i>"
 
         if candidate_items:
             count_cand = f" ({len(candidate_items)})" if len(candidate_items) > 1 else ""
@@ -759,28 +789,42 @@ class TelegramBot:
                 "callback_data": f"detail:{item_id}"
             }
 
+        from app.parsers.github_repo import repo_from_url
+        from app.research.tool_resolver import sanitize_telegram_button_url
+
         row1 = [toggle_btn]
         url = item.get("url", "")
-        if url.startswith("http"):
-            clean_url = url.split("#")[0]
+        safe_main_url = sanitize_telegram_button_url(url)
+        if safe_main_url:
             row1.append({
                 "text": "原始來源 ↗",
-                "url": clean_url
+                "url": safe_main_url
             })
 
-        # Extra tool repository buttons if verified GitHub project attached (up to 4, max 2 per row)
+        # Extra tool repository buttons if verified project/service attached (up to 4, max 2 per row)
         rows = [row1]
         if item_id:
             try:
                 sub_entities = get_sub_entities_for_parent(item_id)
+                orig_btn = None
                 tool_btns = []
                 for sub in sub_entities:
-                    t_url = sub.get("target_canonical_url") or ""
+                    t_url = sanitize_telegram_button_url(sub.get("target_canonical_url") or "")
                     t_name = sub.get("target_name") or ""
                     ctx = sub.get("mention_context") or ""
-                    if t_url.startswith("http") and "[疑似候選]" not in ctx and "[待確認]" not in ctx:
-                        clean_name = re.sub(r'^[📦🤗\s]+', '', t_name).strip()
-                        prefix = "🤗" if "huggingface.co" in t_url else "📦"
+                    if not t_url:
+                        continue
+                    if "[原片來源]" in ctx and orig_btn is None:
+                        orig_btn = {"text": "🎬 原片 ↗", "url": t_url}
+                        continue
+                    if "[疑似候選]" not in ctx and "[待確認]" not in ctx:
+                        clean_name = re.sub(r'^[📦🤗🔗\s]+', '', t_name).strip()
+                        if "huggingface.co" in t_url.lower():
+                            prefix = "🤗"
+                        elif repo_from_url(t_url):
+                            prefix = "📦"
+                        else:
+                            prefix = "🔗"
                         btn_label = f"{prefix} {clean_name[:12]} ↗"
                         tool_btns.append({
                             "text": btn_label,
@@ -788,6 +832,8 @@ class TelegramBot:
                         })
                         if len(tool_btns) >= 4:
                             break
+                if orig_btn is not None:
+                    row1.append(orig_btn)
                 if tool_btns:
                     for i in range(0, len(tool_btns), 2):
                         rows.append(tool_btns[i:i + 2])

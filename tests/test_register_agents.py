@@ -114,7 +114,10 @@ def test_user_edited_skill_is_not_overwritten(home):
 
     register_agents.install_skill(_ctx(home, force=True), "claude")
     assert skill.read_bytes() == (ROOT / "skills" / "omnikeep-setup" / "SKILL.md").read_bytes()
-    assert (skill.parent.with_name("omnikeep-setup.bak") / "SKILL.md").read_text(encoding="utf-8") == "my own notes"
+    # Backup must live outside the host's skill scan directory to prevent duplicate-skill collisions
+    assert not skill.parent.with_name("omnikeep-setup.bak").exists()
+    backup_skill = home / ".omnikeep" / "backups" / "skills" / "claude" / "omnikeep-setup.bak" / "SKILL.md"
+    assert backup_skill.read_text(encoding="utf-8") == "my own notes"
 
 
 def test_cli_mode_uses_official_commands(home):

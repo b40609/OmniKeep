@@ -85,6 +85,10 @@ async def test_only_repositories_mentioned_in_a_saved_page_are_opened_and_marked
     monkeypatch.setattr(pipeline, "parse_web_page", AsyncMock(return_value=page))
     monkeypatch.setattr(pipeline, "get_primary_provider", lambda: FakeProvider())
     monkeypatch.setattr("app.research.competitor_detector.detect_competitors_and_alternatives", AsyncMock())
+    monkeypatch.setattr(
+        "app.research.tool_resolver.verify_explicit_url",
+        AsyncMock(side_effect=lambda u, **kw: {"ok": True, "canonical_url": u}),
+    )
     monkeypatch.setattr("app.background.follow_up_pool.submit", lambda fn: submitted.append(fn) or True)
 
     parent = await pipeline.run_pipeline("https://blog.example.com/agent-hub")

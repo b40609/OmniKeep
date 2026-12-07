@@ -10,10 +10,11 @@ Features:
 import logging
 import re
 from typing import List, Dict, Any, Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus, urlparse, urlunparse
 
 from app.config import settings
-from app.network import public_http_client
+from app.network import public_http_client, validate_url, UnsafeURL
+from app.parsers.github_repo import repo_from_url
 from app.providers import get_primary_provider
 from app.schemas.intelligence import sanitize_and_validate_judge, sanitize_and_validate_query
 
@@ -24,6 +25,162 @@ _GITHUB_SEARCH_CACHE: Dict[str, List[Dict[str, Any]]] = {}
 
 HUGGINGFACE_SEARCH_API = "https://huggingface.co/api/models"
 _HUGGINGFACE_SEARCH_CACHE: Dict[str, List[Dict[str, Any]]] = {}
+
+_URL_VERIFY_CACHE: Dict[str, Dict[str, Any]] = {}
+_URL_VERIFY_CACHE_MAX = 512
+_BAD_URL_CHARS_RE = re.compile(r'[\s\x00-\x1f\x7f\u2026<>"{}|\\^`]')
+
+
+def _cache_url_verify(key: str, value: Dict[str, Any]) -> None:
+    """Cache only definitive verification outcomes (ok / 404 / invalid) with bounded size."""
+    if len(_URL_VERIFY_CACHE) >= _URL_VERIFY_CACHE_MAX:
+        _URL_VERIFY_CACHE.pop(next(iter(_URL_VERIFY_CACHE)))
+    _URL_VERIFY_CACHE[key] = dict(value)
+
+
+def is_valid_http_url(url: str) -> bool:
+    """Deterministic syntax guard for external HTTP(S) URLs (blocks truncated `…`, whitespace, bad hosts).
+
+    Prevents truncated URLs such as `https://github.com/minglink/dsh-j…` from entering citations
+    or triggering Telegram `Bad Request: BUTTON_URL_INVALID`.
+    """
+    u = (url or "").strip()
+    if not u or len(u) > 2048:
+        return False
+    if _BAD_URL_CHARS_RE.search(u):
+        return False
+    if u.endswith("...") or "/..." in u:
+        return False
+    try:
+        parsed = urlparse(u)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip()
+    if not host or "." not in host or host.startswith(".") or host.endswith("."):
+        return False
+    if any(ord(ch) > 127 for ch in host):
+        return False
+    return True
+
+
+def sanitize_telegram_button_url(url: str) -> str:
+    """Return a Telegram-safe HTTP(S) URL for inline keyboard buttons, or empty string if invalid."""
+    clean = (url or "").strip().split("#")[0]
+    if not is_valid_http_url(clean):
+        return ""
+    parsed = urlparse(clean)
+    safe_path = quote(parsed.path, safe="/:@!$&'()*+,;=-._~%")
+    safe_query = quote(parsed.query, safe="=&/:@!$'()*+,;?-._~%")
+    encoded = urlunparse((parsed.scheme, parsed.netloc, safe_path, parsed.params, safe_query, ""))
+    if len(encoded) > 2048 or any(ord(ch) > 127 for ch in encoded):
+        return ""
+    return encoded
+
+
+def _url_appears_in_source(url: str, content_raw: str) -> bool:
+    """True when the URL (ignoring scheme/trailing slash) literally appeared in the fetched source text."""
+    if not url or not content_raw:
+        return False
+    norm = re.sub(r"^https?://(?:www\.)?", "", url.strip(), flags=re.IGNORECASE).rstrip("/").lower()
+    if not norm:
+        return False
+    return norm in content_raw.lower()
+
+
+async def verify_explicit_url(url: str, *, in_source: bool = False) -> Dict[str, Any]:
+    """Verify an LLM-supplied canonical_url before marking it verified (F1②).
+
+    - Rejects syntactically invalid or truncated URLs immediately.
+    - For GitHub repository URLs, checks GitHub Repo API (with HEAD fallback on 403/429).
+    - For non-GitHub URLs, sends a lightweight HEAD (fallback GET headers) check; 404/invalid
+      never becomes verified. On 403 anti-bot challenges, preserves verified only when the URL
+      appeared verbatim in the source text (`in_source=True`).
+    """
+    clean_url = (url or "").strip()
+    if not is_valid_http_url(clean_url):
+        return {"ok": False, "drop_url": True, "reason": "網址格式無效或遭截斷"}
+
+    cache_key = f"{clean_url.lower()}|src={int(in_source)}"
+    if cache_key in _URL_VERIFY_CACHE:
+        return dict(_URL_VERIFY_CACHE[cache_key])
+
+    try:
+        validate_url(clean_url)
+    except (UnsafeURL, ValueError):
+        res = {"ok": False, "drop_url": True, "reason": "非公開安全網址"}
+        _cache_url_verify(cache_key, res)
+        return dict(res)
+
+    gh_repo = repo_from_url(clean_url)
+    if gh_repo:
+        owner, repo_name = gh_repo
+        headers = {
+            "User-Agent": "OmniKeep-ToolResolver/1.0",
+            "Accept": "application/vnd.github.v3+json",
+        }
+        if settings.GITHUB_TOKEN:
+            headers["Authorization"] = f"Bearer {settings.GITHUB_TOKEN}"
+        api_url = f"https://api.github.com/repos/{owner}/{repo_name}"
+        try:
+            async with public_http_client(timeout=6.0, follow_redirects=True) as client:
+                resp = await client.get(api_url, headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    res = {
+                        "ok": True,
+                        "canonical_url": data.get("html_url") or clean_url,
+                        "full_name": data.get("full_name") or f"{owner}/{repo_name}",
+                        "stars": int(data.get("stargazers_count") or 0),
+                    }
+                    _cache_url_verify(cache_key, res)
+                    return dict(res)
+                if resp.status_code in (404, 410):
+                    res = {"ok": False, "drop_url": True, "reason": "GitHub 倉庫不存在"}
+                    _cache_url_verify(cache_key, res)
+                    return dict(res)
+                # Rate limited (403/429) or transient GitHub API error: verify repo page via HEAD
+                head_resp = await client.head(f"https://github.com/{owner}/{repo_name}")
+                if 200 <= head_resp.status_code < 400:
+                    res = {"ok": True, "canonical_url": clean_url, "full_name": f"{owner}/{repo_name}"}
+                    _cache_url_verify(cache_key, res)
+                    return dict(res)
+                if head_resp.status_code in (404, 410):
+                    res = {"ok": False, "drop_url": True, "reason": "GitHub 倉庫不存在"}
+                    _cache_url_verify(cache_key, res)
+                    return dict(res)
+        except Exception as exc:  # noqa: BLE001 - transient errors are not cached
+            logger.debug("[ToolResolver] GitHub URL verify error for %s: %s", clean_url, exc)
+        # Transient rate-limit / network failures are intentionally NOT cached
+        return {"ok": False, "drop_url": not in_source, "reason": "無法確認 GitHub 倉庫存在"}
+
+    # Non-GitHub URL: HEAD check (fallback GET if 405/501)
+    try:
+        async with public_http_client(timeout=6.0, follow_redirects=True) as client:
+            resp = await client.head(clean_url)
+            status = resp.status_code
+            if status in (405, 501):
+                async with client.stream("GET", clean_url) as get_resp:
+                    status = get_resp.status_code
+            if 200 <= status < 400:
+                res = {"ok": True, "canonical_url": clean_url}
+                _cache_url_verify(cache_key, res)
+                return dict(res)
+            if status in (404, 410):
+                res = {"ok": False, "drop_url": True, "reason": f"目標頁不存在 (HTTP {status})"}
+                _cache_url_verify(cache_key, res)
+                return dict(res)
+            if status in (401, 403) and in_source:
+                # Anti-bot/login wall on a URL explicitly cited by the source itself
+                res = {"ok": True, "canonical_url": clean_url}
+                _cache_url_verify(cache_key, res)
+                return dict(res)
+            # Non-definitive 4xx/5xx: do not cache permanently
+            return {"ok": False, "drop_url": not in_source, "reason": f"無法驗證目標頁 (HTTP {status})"}
+    except Exception as exc:  # noqa: BLE001 - transient network failure is not cached
+        logger.debug("[ToolResolver] URL verify error for %s: %s", clean_url, exc)
+        return {"ok": False, "drop_url": not in_source, "reason": "目標網址連線驗證失敗"}
 
 TOOL_JUDGE_SYSTEM_PROMPT = """你是一位嚴謹的軟體架構、開源生態與 AI 模型評審官。
 你的任務是判定社群貼文所提及的開源工具、技術專案或 AI 模型，是否吻合 GitHub 或 Hugging Face 搜尋出的候選專案。
@@ -412,13 +569,28 @@ async def resolve_mentioned_tools(
         url = (sub.get("canonical_url") or "").strip()
         reason = (sub.get("reason") or "").strip()
 
-        # If already has a valid URL, preserve as-is with platform annotation
+        # If LLM supplied a URL, validate syntax and existence before trusting as verified (F1②).
         if url.startswith("http://") or url.startswith("https://"):
-            sub["status"] = "verified"
-            if "huggingface.co" in url and not sub["name"].startswith("🤗"):
-                sub["name"] = f"🤗 {sub['name']}"
-            elif "github.com" in url and not sub["name"].startswith("📦"):
-                sub["name"] = f"📦 {sub['name']}"
+            in_source = _url_appears_in_source(url, content_raw)
+            check = await verify_explicit_url(url, in_source=in_source)
+            if check.get("ok"):
+                verified_url = check.get("canonical_url") or url
+                sub["canonical_url"] = verified_url
+                sub["status"] = "verified"
+                if check.get("stars"):
+                    sub["stars"] = check["stars"]
+                if "huggingface.co" in verified_url and not sub["name"].startswith("🤗"):
+                    sub["name"] = f"🤗 {sub['name']}"
+                elif repo_from_url(verified_url) and not sub["name"].startswith("📦"):
+                    sub["name"] = f"📦 {sub['name']}"
+            else:
+                if check.get("drop_url", True):
+                    sub["canonical_url"] = ""
+                    sub["status"] = "unverified"
+                else:
+                    sub["status"] = "candidate"
+                if "[待確認]" not in reason and "[疑似候選]" not in reason:
+                    sub["reason"] = f"[待確認] {reason}" if reason else "[待確認] 網址尚未驗證"
             enriched.append(sub)
             continue
 

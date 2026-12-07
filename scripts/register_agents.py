@@ -315,7 +315,7 @@ def _install_single_skill(ctx: Context, agent: str, source: Path) -> None:
         if not untouched and not ctx.force:
             ctx.report(agent, label, f"{target} 被改過或不是這個腳本裝的，沒有覆蓋；要換成新版，加 --force")
             return
-        action = "更新" if untouched else "取代（舊版留在 .bak）"
+        action = "更新" if untouched else "取代（舊版備份至 ~/.omnikeep/backups/skills/）"
     else:
         action = "安裝"
         untouched = True
@@ -327,10 +327,12 @@ def _install_single_skill(ctx: Context, agent: str, source: Path) -> None:
         if untouched:
             _remove_tree(target)
         else:
-            backup = target.with_name(target.name + ".bak")
+            backup_dir = ctx.home / ".omnikeep" / "backups" / "skills" / agent
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            backup = backup_dir / f"{skill_name}.bak"
             if backup.exists():
                 _remove_tree(backup)
-            target.rename(backup)
+            shutil.move(str(target), str(backup))
     shutil.copytree(source, target)
     marker.write_text(json.dumps({"source": str(source), "files": wanted}, ensure_ascii=False, indent=2),
                       encoding="utf-8")

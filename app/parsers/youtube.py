@@ -1,9 +1,70 @@
 import re
 import time
 import asyncio
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 from urllib.parse import urlparse, parse_qs
 from app.network import public_http_client, validate_url
+
+_YT_URL_IN_TEXT_RE = re.compile(
+    r"https?://(?:(?:www|m|music)\.)?(?:youtube\.com/(?:watch\?[^\s<>\"'）】]+|shorts/[A-Za-z0-9_-]{11}[^\s<>\"'）】]*|live/[A-Za-z0-9_-]{11}[^\s<>\"'）】]*)|youtu\.be/[A-Za-z0-9_-]{11}[^\s<>\"'）】]*)",
+    re.IGNORECASE,
+)
+_ORIG_LABEL_RE = re.compile(
+    r"(?:原视频|原視頻|原片链接|原片連結|原影片|原版视频|原版影片|原片地址|原版链接|原版連結|original\s+video)\s*[:：]?\s*$",
+    re.IGNORECASE,
+)
+_BGM_CONTEXT_RE = re.compile(
+    r"(?:\b(?:music|bgm|soundtrack|audio\s+source|background\s+music)\b|配樂|配乐|背景音樂|背景音乐|片尾曲|片頭曲|片头曲)",
+    re.IGNORECASE,
+)
+_NON_ORIG_CONTEXT_RE = re.compile(
+    r"(?:下一集|上一集|上期|下期|推薦|推荐|更多影片|更多视频|相關影片|相关视频|播放清單|播放列表|playlist|next\s+video|prev(?:ious)?\s+video|subscribe|訂閱|订阅)\s*[:：]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def extract_original_video_url(description: str, current_video_id: str = "") -> Optional[Tuple[str, bool]]:
+    """Extract an original YouTube video link from a reposted video's description (F4).
+
+    Returns `(canonical_watch_url, is_explicit_label)` or `None`:
+    - Explicit Chinese original-video labels (`原视频：`, `原片链接：`, `原影片：`) and exact
+      `original video:` return `is_explicit_label=True`.
+    - Bare/generic links (including English `Source:` / `Original:`) require passing the caller's
+      duration check (`is_explicit_label=False`), and links annotated as BGM/music/next-episode
+      are ignored altogether.
+    """
+    desc = (description or "").strip()
+    if not desc:
+        return None
+
+    candidates: list[Tuple[str, int, str]] = []  # (video_id, start_pos, clean_url)
+    seen_ids: set[str] = set()
+    for match in _YT_URL_IN_TEXT_RE.finditer(desc):
+        raw_u = match.group(0).rstrip(".,);!?'\"】）")
+        vid = extract_video_id(raw_u) or ""
+        if not vid or len(vid) != 11 or vid == (current_video_id or ""):
+            continue
+        watch_url = f"https://www.youtube.com/watch?v={vid}"
+        prefix = desc[max(0, match.start() - 60):match.start()]
+        # Check same line or immediately preceding non-empty line
+        recent_lines = [ln.strip() for ln in prefix.splitlines() if ln.strip()][-2:]
+        if any(_BGM_CONTEXT_RE.search(ln) for ln in recent_lines):
+            continue
+        tail_ctx = "\n".join(recent_lines)
+        if _ORIG_LABEL_RE.search(tail_ctx) or any(_ORIG_LABEL_RE.search(ln) for ln in recent_lines):
+            return watch_url, True
+        if vid not in seen_ids:
+            seen_ids.add(vid)
+            candidates.append((vid, match.start(), watch_url))
+
+    if len(candidates) == 1:
+        _, pos, watch_url = candidates[0]
+        prefix = desc[max(0, pos - 60):pos]
+        recent_lines = [ln.strip() for ln in prefix.splitlines() if ln.strip()][-2:]
+        if any(_NON_ORIG_CONTEXT_RE.search(ln) or _BGM_CONTEXT_RE.search(ln) for ln in recent_lines):
+            return None
+        return watch_url, False
+    return None
 
 def is_youtube_url(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()

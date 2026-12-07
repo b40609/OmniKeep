@@ -1327,7 +1327,7 @@ def get_items(
                    (SELECT COUNT(*) FROM item_citations WHERE source_parent_id = i.id) AS sub_entities_count
             FROM items i
             WHERE {" AND ".join(conditions) or "1=1"}
-            ORDER BY i.created_at {direction}, i.rowid {direction}
+            ORDER BY COALESCE(NULLIF(i.updated_at, ''), i.created_at) {direction}, i.rowid {direction}
             LIMIT :limit OFFSET :offset
         """, {**params, "limit": limit, "offset": offset})
         db_rows = cursor.fetchall()
@@ -1376,8 +1376,11 @@ def update_item_field(item_id: str, updates: Dict[str, Any]) -> bool:
     for json_col in ("tech_tags", "community_counterpoints"):
         if json_col in clean_updates and isinstance(clean_updates[json_col], list):
             clean_updates[json_col] = json.dumps(clean_updates[json_col], ensure_ascii=False)
+    content_fields = {"title_l1", "summary_l1", "tech_tags", "deep_analysis", "content_raw", "community_counterpoints"}
     now = datetime.now(timezone.utc).isoformat()
-    updates = {**clean_updates, "updated_at": now}
+    # Only bump updated_at when substantive content changes; metadata toggles (is_starred,
+    # is_read, agent_status, etc.) must keep list ordering and offset pagination stable.
+    updates = {**clean_updates, "updated_at": now} if (set(clean_updates) & content_fields) else dict(clean_updates)
     fields = ", ".join(f"{k} = ?" for k in updates.keys())
     values = list(updates.values()) + [item_id]
     cursor.execute(f"UPDATE items SET {fields} WHERE id = ?", values)
