@@ -307,9 +307,10 @@ if ($NoWatchdog) {
     $pointsHere = $false
     $legacyHere = $false
     if ($existing) {
+        # Windows paths ignore case, and $InstallDir keeps whatever case the user typed (cd omnikeep).
         $taskArgs = @($existing.Actions | ForEach-Object { [string]$_.Arguments })
-        $pointsHere = @($taskArgs | Where-Object { $_.Contains($LauncherPath) }).Count -gt 0
-        $legacyHere = @($taskArgs | Where-Object { $_.Contains($LegacyVbsPath) }).Count -gt 0
+        $pointsHere = @($taskArgs | Where-Object { $_.IndexOf($LauncherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
+        $legacyHere = @($taskArgs | Where-Object { $_.IndexOf($LegacyVbsPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
     }
     if ($existing -and $pointsHere) {
         Write-Note '排程已存在並指向這次的安裝。'

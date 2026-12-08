@@ -94,6 +94,17 @@ def test_install_ps1_moves_an_old_wscript_task_over_without_force():
     assert "} elseif ($existing -and -not $legacyHere -and -not $Force) {" in text
 
 
+def test_install_ps1_matches_the_task_path_ignoring_case():
+    # $InstallDir keeps the case the user typed (cd omnikeep); String.Contains is case-sensitive, so a
+    # rerun from the same folder spelled differently took the old task for another folder's.
+    text = INSTALL_PS1.read_text(encoding="utf-8-sig")
+    start = text.index("$taskArgs = @($existing.Actions")
+    block = text[start:text.index("if ($existing -and $pointsHere)", start)]
+    assert ".Contains(" not in block
+    for path in ("$LauncherPath", "$LegacyVbsPath"):
+        assert f".IndexOf({path}, [StringComparison]::OrdinalIgnoreCase) -ge 0" in block
+
+
 def test_install_ps1_shows_the_task_result_when_the_service_does_not_come_up():
     text = INSTALL_PS1.read_text(encoding="utf-8-sig")
     start = text.index("90 秒內沒等到")
