@@ -86,6 +86,12 @@ def default_python(project_dir: Path) -> str:
     return str(venv) if venv.is_file() else sys.executable
 
 
+# Nothing was wrong, there was just no agent to register with. Its own code, so the install
+# scripts can finish with "安裝完成" instead of a failed command: OmniKeep works from the
+# browser without any agent (2026-12-08 fresh-install review, L2).
+EXIT_NO_AGENTS = 3
+
+
 def detect_agents(ctx: Context) -> list[str]:
     found = []
     if ctx.which("claude") or (ctx.home / ".claude").is_dir():
@@ -403,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
         agents = detect_agents(ctx)
     if not agents:
         print("沒有偵測到 Claude Code、Codex 或 Antigravity；裝好之後再執行一次。")
-        return 1
+        return EXIT_NO_AGENTS
 
     print(f"OmniKeep：{project_dir}")
     print(f"MCP 指令：{ctx.python} {ctx.server_script}")

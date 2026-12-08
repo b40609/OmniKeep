@@ -293,14 +293,20 @@ class FakeOpenAI:
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
         FakeOpenAI.instances.append(self)
 
-    async def _list(self):
+    def _refuse_bad_key(self, path: str):
+        # As a real service does: a wrong key is refused on every endpoint, not on the model
+        # list alone. (A 401 on the list alone is a keyless service; tests/test_fresh_install_gaps.py.)
         if self.api_key == "sk-bad-key-1234567890":
-            response = httpx.Response(401, request=httpx.Request("GET", f"{self.base_url}/models"))
+            response = httpx.Response(401, request=httpx.Request("GET", f"{self.base_url}{path}"))
             raise openai.AuthenticationError(f"Incorrect API key provided: {self.api_key}",
                                              response=response, body=None)
+
+    async def _list(self):
+        self._refuse_bad_key("/models")
         return SimpleNamespace(data=[SimpleNamespace(id="gpt-4o-mini")])
 
     async def _create(self, **kwargs):
+        self._refuse_bad_key("/chat/completions")
         FakeOpenAI.requests.append(kwargs)
         message = SimpleNamespace(content='{"回覆": "連線成功", "數字": 42}')
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])

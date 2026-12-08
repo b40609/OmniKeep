@@ -62,7 +62,7 @@ def _ffmpeg_step() -> str:
     # 2026-11-26 review (KEEP-B-04): the installer and this page never mentioned ffmpeg, so a
     # machine without it showed short videos as good while every reel came back as text only.
     if os.name == "nt":
-        command = "winget install --id Gyan.FFmpeg -e"
+        command = "winget install --id Gyan.FFmpeg -e --source winget"
     elif Path("/Applications").exists():
         command = "brew install ffmpeg"
     else:

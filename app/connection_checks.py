@@ -67,8 +67,14 @@ def _fail(status: Optional[int], detail: str = "", secrets: Optional[List[str]] 
           message: str = "") -> Dict[str, Any]:
     detail = _scrub(detail, secrets or [])
     info = translate(status, detail)
+    hint = info["hint"]
+    if status is None and not detail and message:
+        # Nothing was sent (a token not filled in yet, a value that did not validate): the
+        # message is the whole diagnosis. translate() reads "no status" as a failed connection,
+        # and its "連不上服務商" under "還沒有設定機器人權杖" sent people to check their network.
+        hint = message
     return {"ok": False, "status": status, "message": message or _explain(status, detail),
-            "detail": detail, "hint": info["hint"], "action_required": info["action_required"],
+            "detail": detail, "hint": hint, "action_required": info["action_required"],
             "fix_url": info["fix_url"]}
 
 
@@ -117,10 +123,12 @@ async def check_chat(base_url: str, key: str, model: str, secrets: Optional[List
             page = await client.models.list()
             listed = [str(m.id).removeprefix("models/") for m in page.data]
             extra["models"] = listed[:300]
-        except APIStatusError as exc:
-            if exc.status_code in (401, 403):
-                return {**_fail(exc.status_code, str(exc), secrets), **extra}
-            # Some compatible servers do not list models; the request below settles it.
+        except APIStatusError:
+            # Some compatible servers do not list models, and some keyless ones answer 401 to
+            # the list alone while serving chat (JarvisClaw, 2026-12-08: the card then said
+            # "金鑰無效" about a key that does not exist). The request below settles it: a key
+            # that really is wrong gets its 401 there.
+            pass
         except APIConnectionError:
             raise
         except Exception:
