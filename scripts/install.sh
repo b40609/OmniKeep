@@ -296,6 +296,19 @@ fi
 
 # ── 8. 註冊到 agent ──────────────────────────────────────────────
 
+NO_AGENT_FOUND=0
+# Exit 3 means "no agent on this computer": OmniKeep is installed and works from the
+# browser, so it is not a failed install (scripts/register_agents.py EXIT_NO_AGENTS).
+run_register() {
+  local runner="$1"; shift
+  local status=0
+  "$runner" "$REGISTER" --project-dir "$INSTALL_DIR" --python "$VENV_PYTHON" "$@" ${REGISTER_ARGS[@]+"${REGISTER_ARGS[@]}"} || status=$?
+  if [ "$status" -eq 3 ]; then
+    NO_AGENT_FOUND=1
+  elif [ "$status" -ne 0 ]; then
+    exit "$status"
+  fi
+}
 if [ "$NO_REGISTER" -eq 1 ]; then
   step "略過 agent 註冊（--no-register）"
 else
@@ -304,12 +317,12 @@ else
   if [ "$DRY_RUN" -eq 1 ]; then
     if [ -f "$REGISTER" ]; then
       runner="$VENV_PYTHON"; [ -x "$runner" ] || runner="${BASE_PYTHON:-python3}"
-      "$runner" "$REGISTER" --project-dir "$INSTALL_DIR" --python "$VENV_PYTHON" --dry-run ${REGISTER_ARGS[@]+"${REGISTER_ARGS[@]}"}
+      run_register "$runner" --dry-run
     else
       printf '    [dry-run] python scripts/register_agents.py --project-dir %s\n' "$INSTALL_DIR"
     fi
   else
-    "$VENV_PYTHON" "$REGISTER" --project-dir "$INSTALL_DIR" --python "$VENV_PYTHON" ${REGISTER_ARGS[@]+"${REGISTER_ARGS[@]}"}
+    run_register "$VENV_PYTHON"
   fi
 fi
 
@@ -325,5 +338,10 @@ else
     echo "在這台電腦用瀏覽器打開 http://127.0.0.1:5000 就能使用，預設不用登入。"
     echo "看到登入頁的話（例如 .env 裡寫了 LOCAL_AUTO_LOGIN=false），輸入 .env 的 API_KEY。"
   fi
-  echo "下一步：開一個新的 agent session（Claude Code、Codex 或 Antigravity），說「幫我設定 OmniKeep」。"
+  if [ "$NO_AGENT_FOUND" -eq 1 ]; then
+    echo "這台電腦沒有 Claude Code、Codex 或 Antigravity，所以沒有註冊到 agent；網頁照常可以用，設定都在右上角頭像選單的「設定」。"
+    echo "之後裝了 agent，再執行一次：\"$VENV_PYTHON\" \"$INSTALL_DIR/scripts/register_agents.py\""
+  else
+    echo "下一步：開一個新的 agent session（Claude Code、Codex 或 Antigravity），說「幫我設定 OmniKeep」。"
+  fi
 fi

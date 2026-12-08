@@ -136,12 +136,19 @@ function Get-Prerequisites {
 }
 
 $WingetIds = @{ git = 'Git.Git'; python = 'Python.Python.3.14'; node = 'OpenJS.NodeJS.LTS' }
+# --source winget: with no source named, winget searches msstore too, and when that source cannot be
+# reached (a fresh Windows Sandbox, a company PC with the Store blocked) the whole install fails with
+# 0x8a15003b and asks for --source (2026-12-08 fresh-install review, L1).
+function Get-WingetArgs([string]$id) {
+    return @('install', '--id', $id, '-e', '--source', 'winget',
+        '--accept-source-agreements', '--accept-package-agreements')
+}
 
 Write-Step '檢查 git、Python 3.12+、Node.js 20.19+'
 $prereq = Get-Prerequisites
 if ($prereq.Missing.Count -gt 0) {
     $commands = $prereq.Missing | ForEach-Object {
-        "winget install --id $($WingetIds[$_]) -e --accept-source-agreements --accept-package-agreements"
+        'winget ' + ((Get-WingetArgs $WingetIds[$_]) -join ' ')
     }
     if ($InstallPrereqs -and -not $DryRun) {
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
@@ -149,8 +156,7 @@ if ($prereq.Missing.Count -gt 0) {
         }
         foreach ($name in $prereq.Missing) {
             Write-Note "用 winget 安裝 $name（$($WingetIds[$name])）"
-            Invoke-Native 'winget' @('install', '--id', $WingetIds[$name], '-e',
-                '--accept-source-agreements', '--accept-package-agreements')
+            Invoke-Native 'winget' (Get-WingetArgs $WingetIds[$name])
         }
         Update-SessionPath
         $prereq = Get-Prerequisites
@@ -180,15 +186,14 @@ if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
 } elseif ($InstallPrereqs -and -not $DryRun -and (Get-Command winget -ErrorAction SilentlyContinue)) {
     Write-Note "用 winget 安裝 ffmpeg（$FfmpegId）"
     try {
-        Invoke-Native 'winget' @('install', '--id', $FfmpegId, '-e',
-            '--accept-source-agreements', '--accept-package-agreements')
+        Invoke-Native 'winget' (Get-WingetArgs $FfmpegId)
         Update-SessionPath
     } catch {
         Write-Warn "ffmpeg 沒裝成功（$($_.Exception.Message)）：網頁連結照常收，影片之後可以再裝。"
     }
 } else {
     Write-Warn "沒有 ffmpeg：網頁連結照常收，短影音與影片的畫面、聲音讀不到。要用就執行："
-    Write-Note "winget install --id $FfmpegId -e --accept-source-agreements --accept-package-agreements"
+    Write-Note ('winget ' + ((Get-WingetArgs $FfmpegId) -join ' '))
 }
 
 # ── 2. 取得程式碼 ────────────────────────────────────────────────
@@ -351,6 +356,7 @@ function Test-Health {
 }
 
 $serviceUp = $false
+$RegisterResult = @{ NoAgent = $false }
 if ($NoStart) {
     Write-Step '略過啟動（-NoStart）'
 } else {
@@ -402,12 +408,25 @@ if ($NoRegister) {
     $RegisterArgs = @()
     if ($Agents) { $RegisterArgs += @('--agents', $Agents) }
     if ($AgentHome) { $RegisterArgs += @('--home', $AgentHome) }
+    # Not Invoke-Native: exit 3 means "no agent on this computer", which leaves OmniKeep
+    # installed and usable from the browser (scripts\register_agents.py EXIT_NO_AGENTS).
+    function Invoke-Register([string]$python, [string[]]$arguments) {
+        & $python @arguments
+        if ($LASTEXITCODE -eq 3) {
+            # A hashtable: Invoke-Action runs this in a child scope, where assigning a
+            # variable would only make a local copy.
+            $RegisterResult.NoAgent = $true
+            $global:LASTEXITCODE = 0
+        } elseif ($LASTEXITCODE -ne 0) {
+            throw "指令失敗（exit $LASTEXITCODE）：$python $($arguments -join ' ')"
+        }
+    }
     if ($DryRun -and (Test-Path $registerScript -PathType Leaf)) {
         $runner = if (Test-Path $VenvPython -PathType Leaf) { $VenvPython } elseif ($prereq.Python) { $prereq.Python.Exe } else { 'python' }
-        Invoke-Native $runner (@($registerScript, '--project-dir', $InstallDir, '--python', $VenvPython, '--dry-run') + $RegisterArgs)
+        Invoke-Register $runner (@($registerScript, '--project-dir', $InstallDir, '--python', $VenvPython, '--dry-run') + $RegisterArgs)
     } else {
         Invoke-Action "python scripts\register_agents.py --project-dir `"$InstallDir`"" {
-            Invoke-Native $VenvPython (@($registerScript, '--project-dir', $InstallDir, '--python', $VenvPython) + $RegisterArgs)
+            Invoke-Register $VenvPython (@($registerScript, '--project-dir', $InstallDir, '--python', $VenvPython) + $RegisterArgs)
         }
     }
 }
@@ -424,5 +443,10 @@ if ($DryRun) {
         Write-Host "在這台電腦用瀏覽器打開 http://127.0.0.1:$Port 就能使用，預設不用登入。"
         Write-Host '看到登入頁的話（例如 .env 裡寫了 LOCAL_AUTO_LOGIN=false），輸入 .env 的 API_KEY。'
     }
-    Write-Host '下一步：開一個新的 agent session（Claude Code、Codex 或 Antigravity），說「幫我設定 OmniKeep」。'
+    if ($RegisterResult.NoAgent) {
+        Write-Host '這台電腦沒有 Claude Code、Codex 或 Antigravity，所以沒有註冊到 agent；網頁照常可以用，設定都在右上角頭像選單的「設定」。'
+        Write-Host "之後裝了 agent，再執行一次：`"$VenvPython`" `"$(Join-Path $InstallDir 'scripts\register_agents.py')`""
+    } else {
+        Write-Host '下一步：開一個新的 agent session（Claude Code、Codex 或 Antigravity），說「幫我設定 OmniKeep」。'
+    }
 }
