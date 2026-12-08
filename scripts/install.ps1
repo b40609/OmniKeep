@@ -29,6 +29,7 @@ OmniKeep 安裝腳本（Windows）。
 
 .PARAMETER Force
 watchdog 排程已存在、但指向別的資料夾時，改成指向這次的安裝。
+同一個資料夾的舊版排程（wscript 跑 watchdog-hidden.vbs）不用加，重跑就會換成新版。
 
 .PARAMETER Agents
 只註冊這些 agent，逗號分隔：claude,codex,antigravity。預設：偵測到的全部。
@@ -287,49 +288,42 @@ Invoke-Action 'npm ci; npm run build' {
 
 # ── 6. watchdog 排程 ─────────────────────────────────────────────
 
-$VbsPath = Join-Path $InstallDir 'scripts\watchdog-hidden.vbs'
-$VbsContent = @'
-Option Explicit
-
-Dim shell, files, quote, watchdog, powerShellExe, command, result
-Set shell = CreateObject("WScript.Shell")
-Set files = CreateObject("Scripting.FileSystemObject")
-
-quote = Chr(34)
-watchdog = files.BuildPath(files.GetParentFolderName(WScript.ScriptFullName), "watchdog.ps1")
-powerShellExe = shell.ExpandEnvironmentStrings("%SystemRoot%") & "\System32\WindowsPowerShell\v1.0\powershell.exe"
-command = quote & powerShellExe & quote & " -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File " & quote & watchdog & quote
-result = shell.Run(command, 0, True)
-WScript.Quit result
-'@
+# 排程用 .venv 的 pythonw.exe 跑 scripts\watchdog_launcher.py，由它不開視窗地執行 watchdog.ps1。
+# 以前是 wscript 跑 watchdog-hidden.vbs；Windows 沒有 VBScript 時（選用功能，微軟預計之後改成預設不裝），
+# 排程每分鐘都失敗、服務永遠起不來。舊安裝留下的 .vbs 不再使用，重跑本腳本會把排程改成新版。
+$VenvPythonw = Join-Path $InstallDir '.venv\Scripts\pythonw.exe'
+$LauncherPath = Join-Path $InstallDir 'scripts\watchdog_launcher.py'
+$LegacyVbsPath = Join-Path $InstallDir 'scripts\watchdog-hidden.vbs'
 
 $watchdogReady = $false
 if ($NoWatchdog) {
     Write-Step '略過 watchdog（-NoWatchdog）'
+} elseif (-not $DryRun -and -not (Test-Path $VenvPythonw -PathType Leaf)) {
+    Write-Step "略過 watchdog 排程「$TaskName」"
+    Write-Warn "找不到 $VenvPythonw；這次直接啟動 OmniKeep，但開機後不會自動啟動。刪掉 .venv 資料夾後重跑本腳本會重建。"
 } else {
     Write-Step "建立 watchdog 排程「$TaskName」（每分鐘檢查、登入時啟動）"
-    if (Test-Path $VbsPath -PathType Leaf) {
-        Write-Note 'watchdog-hidden.vbs 已存在。'
-    } else {
-        Invoke-Action '產生 scripts\watchdog-hidden.vbs（不進 git）' {
-            [IO.File]::WriteAllText($VbsPath, ($VbsContent -replace "`r?`n", "`r`n") + "`r`n", [Text.Encoding]::ASCII)
-        }
-    }
-
     $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     $pointsHere = $false
+    $legacyHere = $false
     if ($existing) {
-        $pointsHere = @($existing.Actions | Where-Object { $_.Arguments -and $_.Arguments.Contains($VbsPath) }).Count -gt 0
+        # Windows paths ignore case, and $InstallDir keeps whatever case the user typed (cd omnikeep).
+        $taskArgs = @($existing.Actions | ForEach-Object { [string]$_.Arguments })
+        $pointsHere = @($taskArgs | Where-Object { $_.IndexOf($LauncherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
+        $legacyHere = @($taskArgs | Where-Object { $_.IndexOf($LegacyVbsPath, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
     }
     if ($existing -and $pointsHere) {
         Write-Note '排程已存在並指向這次的安裝。'
         $watchdogReady = $true
-    } elseif ($existing -and -not $Force) {
+    } elseif ($existing -and -not $legacyHere -and -not $Force) {
         Write-Warn "排程「$TaskName」已存在，但指向別的資料夾；沒有改動。要改成這次的安裝，加 -Force 重跑。"
     } else {
-        Invoke-Action "Register-ScheduledTask `"$TaskName`" → wscript `"$VbsPath`"" {
-            $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') `
-                -Argument "//B //Nologo `"$VbsPath`""
+        if ($legacyHere) {
+            Write-Note '排程是舊版（wscript 跑 watchdog-hidden.vbs），改成不需要 VBScript 的新版。'
+        }
+        Invoke-Action "Register-ScheduledTask `"$TaskName`" → pythonw `"$LauncherPath`"" {
+            $action = New-ScheduledTaskAction -Execute $VenvPythonw -Argument "-I `"$LauncherPath`"" `
+                -WorkingDirectory $InstallDir
             $everyMinute = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
                 -RepetitionInterval (New-TimeSpan -Minutes 1)
             $atLogon = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
@@ -387,6 +381,13 @@ if ($NoStart) {
             Write-Note "OmniKeep 已啟動：http://127.0.0.1:$Port"
         } else {
             Write-Warn "90 秒內沒等到 $HealthUrl 回應。看 %LOCALAPPDATA%\OmniKeep\logs 的 service-*.stderr.log。"
+            if ($watchdogReady) {
+                # No logs at all means the task never got as far as watchdog.ps1; its exit code says why.
+                $taskInfo = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue
+                if ($taskInfo) {
+                    Write-Note "排程「$TaskName」上次結果：$($taskInfo.LastTaskResult)（0 是正常；logs 資料夾裡連 watchdog.log 都沒有時，把這個數字貼給 agent）。"
+                }
+            }
         }
     }
 }

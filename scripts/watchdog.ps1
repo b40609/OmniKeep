@@ -1,7 +1,7 @@
 # Runs under the interactive Windows user via Task Scheduler, once per minute.
 # Recovers both crashed processes and hung processes (after consecutive failed /health probes),
 # notifying the owner via OmniKeep's configured channels when a hung process is restarted.
-# Pure ASCII so Windows PowerShell 5.1 (invoked by watchdog-hidden.vbs) never mis-decodes UTF-8.
+# Pure ASCII so Windows PowerShell 5.1 (started by scripts/watchdog_launcher.py) never mis-decodes UTF-8.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
