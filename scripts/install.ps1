@@ -54,6 +54,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# A PowerShell 7 profile can turn every non-zero exit code into an error. This script reads
+# $LASTEXITCODE itself: a Python that is not there, or exit 3 from register_agents.py, is not one.
+$PSNativeCommandUseErrorActionPreference = $false
 
 $TaskName = 'OmniKeep Watchdog'
 # Set once the install folder is known: the port is PORT in its .env, 5000 when not set there.
@@ -445,7 +448,7 @@ if ($DryRun) {
     }
     if ($RegisterResult.NoAgent) {
         Write-Host '這台電腦沒有 Claude Code、Codex 或 Antigravity，所以沒有註冊到 agent；網頁照常可以用，設定都在右上角頭像選單的「設定」。'
-        Write-Host "之後裝了 agent，再執行一次：`"$VenvPython`" `"$(Join-Path $InstallDir 'scripts\register_agents.py')`""
+        Write-Host "之後裝了 agent，再執行一次：& `"$VenvPython`" `"$(Join-Path $InstallDir 'scripts\register_agents.py')`""
     } else {
         Write-Host '下一步：開一個新的 agent session（Claude Code、Codex 或 Antigravity），說「幫我設定 OmniKeep」。'
     }

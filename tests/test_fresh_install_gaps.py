@@ -8,6 +8,7 @@ L4  "not set up yet" came with the hint of a failed connection.
 import asyncio
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -64,19 +65,38 @@ def test_install_ps1_builds_every_winget_command_in_one_place():
     assert script.count("Invoke-Native 'winget' (Get-WingetArgs ") == 2
 
 
-def _run_powershell(isolated_runtime: Path, body: str) -> subprocess.CompletedProcess:
+# Windows PowerShell 5.1 and PowerShell 7, whichever is here: people run install.ps1 in either,
+# and the Linux CI image has pwsh. With neither, pytest skips the tests that take `shell`.
+POWERSHELLS = [name for name in (["powershell"] if sys.platform == "win32" else []) + ["pwsh"]
+               if shutil.which(name)]
+
+
+def _ps_settings() -> str:
+    """install.ps1's own settings: from Set-StrictMode to the blank line after them."""
+    lines = INSTALL_PS1.read_text(encoding="utf-8-sig").splitlines()
+    start = lines.index("Set-StrictMode -Version Latest")
+    return "\n".join(lines[start:lines.index("", start)])
+
+
+def _ps_quote(value: object) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _run_powershell(shell: str, isolated_runtime: Path, body: str) -> subprocess.CompletedProcess:
     script = isolated_runtime / "case.ps1"
     # With a BOM, as install.ps1 has: Windows PowerShell 5.1 reads Chinese text only then.
-    script.write_text("Set-StrictMode -Version Latest\n$ErrorActionPreference = 'Stop'\n" + body,
-                      encoding="utf-8-sig")
-    return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+    # The first line is what a PowerShell 7 profile may hold when the one-line install runs.
+    script.write_text("$PSNativeCommandUseErrorActionPreference = $true\n"
+                      "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+                      + _ps_settings() + "\n" + body, encoding="utf-8-sig")
+    return subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
                           capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=120, check=False)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="runs the real powershell.exe")
-def test_install_ps1_winget_arguments_as_powershell_builds_them(isolated_runtime):
-    result = _run_powershell(isolated_runtime, _ps_function("Get-WingetArgs") + """
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_install_ps1_winget_arguments_as_powershell_builds_them(shell, isolated_runtime):
+    result = _run_powershell(shell, isolated_runtime, _ps_function("Get-WingetArgs") + """
 'winget ' + ((Get-WingetArgs 'Git.Git') -join ' ')
 """)
     assert result.returncode == 0, result.stderr
@@ -97,31 +117,62 @@ def test_register_agents_has_its_own_exit_code_for_no_agent(isolated_runtime, mo
     assert register_agents.main(["--home", str(home), "--agents", "cursor", "--dry-run"]) == 2
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="runs the real powershell.exe")
-def test_install_ps1_goes_on_when_no_agent_was_found(isolated_runtime):
-    result = _run_powershell(isolated_runtime, """
-$RegisterResult = @{ NoAgent = $false }
-function Invoke-Action([string]$description, [scriptblock]$action) { & $action }
-""" + _ps_function("Invoke-Register") + """
-Invoke-Action 'register' { Invoke-Register 'cmd.exe' @('/c', 'exit 3') }
-"noagent=$($RegisterResult.NoAgent)"
-$RegisterResult.NoAgent = $false
-Invoke-Action 'register' { Invoke-Register 'cmd.exe' @('/c', 'exit 0') }
-"registered-noagent=$($RegisterResult.NoAgent)"
-try { Invoke-Register 'cmd.exe' @('/c', 'exit 1'); 'failure=ignored' } catch { 'failure=thrown' }
-$global:LASTEXITCODE = 0
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_install_ps1_goes_on_when_no_agent_was_found(shell, isolated_runtime):
+    exit_with = isolated_runtime / "exit_with.py"
+    exit_with.write_text("import sys\nsys.exit(int(sys.argv[1]))\n", encoding="utf-8")
+    # The script's own Invoke-Action and Invoke-Register, run the way the install runs them.
+    # The exit code is read where the install ends: what the caller of a one-line install sees.
+    result = _run_powershell(shell, isolated_runtime, f"""
+$DryRun = $false
+$python = {_ps_quote(sys.executable)}
+$exitWith = {_ps_quote(exit_with)}
+$RegisterResult = @{{ NoAgent = $false }}
+function Write-Note([string]$message) {{ }}
+""" + _ps_function("Invoke-Action") + "\n" + _ps_function("Invoke-Register") + """
+try { Invoke-Register $python @($exitWith, '1'); 'failure=ignored' } catch { 'failure=thrown' }
+Invoke-Action 'register' { Invoke-Register $python @($exitWith, '0') }
+"registered: noagent=$($RegisterResult.NoAgent) exit=$LASTEXITCODE"
+Invoke-Action 'register' { Invoke-Register $python @($exitWith, '3') }
+"none: noagent=$($RegisterResult.NoAgent) exit=$LASTEXITCODE"
 """)
-    assert result.stdout.split() == ["noagent=True", "registered-noagent=False", "failure=thrown"], result.stderr
+    assert result.stdout.splitlines() == [
+        "failure=thrown",
+        "registered: noagent=False exit=0",
+        "none: noagent=True exit=0",
+    ], result.stderr
     assert result.returncode == 0
 
 
 def test_install_ps1_says_what_to_do_without_an_agent():
     script = INSTALL_PS1.read_text(encoding="utf-8-sig")
     # Both the real run and the dry run go through the function that knows exit 3.
-    assert script.count("Invoke-Register $") == 2
-    assert "register_agents.py') + $RegisterArgs" not in script.replace("Invoke-Register", "")
+    calls = [line.strip() for line in script.splitlines() if "$registerScript," in line]
+    assert len(calls) == 2 and all(call.startswith("Invoke-Register $") for call in calls), calls
     done = script[script.index("Write-Host '安裝完成。'"):]
     assert "if ($RegisterResult.NoAgent)" in done and "網頁照常可以用" in done
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="install.ps1 builds a Windows path")
+@pytest.mark.parametrize("shell", POWERSHELLS)
+def test_install_ps1_prints_a_command_that_powershell_runs(shell, isolated_runtime):
+    install_dir = isolated_runtime / "Omni Keep"  # a space, as in C:\Users\First Last
+    (install_dir / "scripts").mkdir(parents=True)
+    (install_dir / "scripts" / "register_agents.py").write_text("print('registered')\n", encoding="utf-8")
+    [line] = [line.strip() for line in INSTALL_PS1.read_text(encoding="utf-8-sig").splitlines()
+              if "之後裝了 agent" in line]
+    printed = _run_powershell(shell, isolated_runtime, f"""
+$VenvPython = {_ps_quote(sys.executable)}
+$InstallDir = {_ps_quote(install_dir)}
+{line}
+""")
+    assert printed.returncode == 0, printed.stderr
+    command = printed.stdout.strip().partition("：")[2]
+    # Pasted into the PowerShell window the install ran in.
+    ran = subprocess.run([shell, "-NoProfile", "-Command", command],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         timeout=120, check=False)
+    assert (ran.returncode, ran.stdout.strip()) == (0, "registered"), (command, ran.stderr)
 
 
 def _sh_function(name: str) -> str:
