@@ -4,8 +4,16 @@ Every address the web app asks for is served with that method. Every /api route 
 caller in the web app or is listed here with who calls it instead, so a route nobody calls is found
 by this test, not by a reader of the code. And the answers the first screen is drawn from carry
 every field the web app's own types declare.
+
+api.ts is read with the TypeScript parser (tests/read_api_calls.mjs, run by node with the
+frontend's own typescript), so comments, strings and regular expressions are never taken for
+requests.
 """
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -15,176 +23,29 @@ from app import database
 from app.config import settings
 from app.main import app
 
-API_TS = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib" / "api.ts"
-
-_METHOD = re.compile(r"""method:\s*['"]([A-Z]+)['"]""")
-_ONE_OF_TWO = re.compile(r"""[^?]+\?\s*'([\w-]+)'\s*:\s*'([\w-]+)'""")
-
-
-def _address(source: str, start: int) -> tuple[list[str], int]:
-    """The paths an address written at `start` (just past its opening quote) can stand for, and where
-    it ends. `*` stands for a `${…}` that fills a whole segment; one that picks between two names
-    gives both paths; one glued to a segment is a query string and is left out."""
-    quote = source[start - 1]
-    if quote != "`":
-        end = source.index(quote, start)
-        return [source[start:end]], end
-    paths, at = [""], start
-    while source[at] != "`":
-        if source.startswith("${", at):
-            depth, end = 1, at + 2
-            while depth:
-                depth += {"{": 1, "}": -1}.get(source[end], 0)
-                end += 1
-            names = _ONE_OF_TWO.fullmatch(source[at + 2:end - 1])
-            if not paths[0].endswith("/"):
-                fill = [""]
-            elif names:
-                fill = list(names.groups())
-            else:
-                fill = ["*"]
-            paths, at = [path + name for path in paths for name in fill], end
-        else:
-            paths, at = [path + source[at] for path in paths], at + 1
-    return paths, at
-
-
-_CLOSE = {"(": ")", "[": "]", "{": "}"}
-
-
-def _regex_end(source: str, at: int) -> int | None:
-    """Just past the regular expression literal that opens at `at`, if a `/` there opens one."""
-    before = source[:at].rstrip()[-1:]
-    if source.startswith(("//", "/*"), at) or (before and before not in "(,=:[!&|?{};+-"):
-        return None
-    end, in_class = at + 1, False
-    while in_class or source[end] != "/":
-        if source[end] == "\\":
-            end += 1
-        elif source[end] == "[":
-            in_class = True
-        elif source[end] == "]":
-            in_class = False
-        end += 1
-    return end + 1
-
-
-def _next(source: str, at: int) -> int:
-    """Past the character at `at`, or past the whole bracket, string, comment or regular expression that opens there."""
-    if source[at] in "([{'\"`":
-        return _end(source, at)
-    if source.startswith("//", at):
-        return source.index("\n", at)
-    if source.startswith("/*", at):
-        return source.index("*/", at) + 2
-    if source[at] == "/":
-        return _regex_end(source, at) or at + 1
-    return at + 1
-
-
-def _end(source: str, at: int) -> int:
-    """Just past the bracket, string or template literal that opens at `at`."""
-    opener = source[at]
-    if opener in "'\"`":
-        end = at + 1
-        while source[end] != opener:
-            if source[end] == "\\":
-                end += 2
-            elif opener == "`" and source.startswith("${", end):
-                end = _end(source, end + 1)
-            else:
-                end += 1
-        return end + 1
-    close, end = _CLOSE[opener], at + 1
-    while source[end] != close:
-        end = _next(source, end)
-    return end + 1
-
-
-def _arguments(source: str, at: int) -> list[str]:
-    """The arguments of the call whose `(` is at `at` (or the entries of the object whose `{` is), as written."""
-    close, args, start, end = _end(source, at) - 1, [], at + 1, at + 1
-    while end < close:
-        if source[end] == ",":
-            args.append(source[start:end].strip())
-            start = end = end + 1
-        else:
-            end = _next(source, end)
-    args.append(source[start:close].strip())
-    return [arg for arg in args if arg]
-
-
-def _body(source: str, name: str) -> str | None:
-    """The source of `function name` in api.ts, which ends where a line starts with "}"."""
-    found = re.search(rf"^(?:export )?(?:async )?function {name}\b", source, flags=re.MULTILINE)
-    return source[found.start():source.index("\n}", found.start()) + 2] if found else None
-
-
-def _paths(source: str, address: str) -> list[str] | None:
-    """The paths the first argument of a request can stand for, or None when this test cannot tell."""
-    if address[:1] in "'\"`" and address[1:].startswith("/api/"):
-        paths, end = _address(address, 1)
-        return paths if end == len(address) - 1 else None  # a literal and nothing added to it
-    helper = re.fullmatch(r"(\w+)\(.*\)", address, flags=re.DOTALL)
-    body = _body(source, helper.group(1)) if helper else None
-    if body is None:
-        return None
-    paths = [path for found in re.finditer(r"""['"`](?=/api/)""", body) for path in _address(body, found.end())[0]]
-    return paths or None
-
-
-def _method(options: str | None) -> str | None:
-    """GET when a request has no options; the method written in them; None when they are not written out."""
-    if options is None or options == "undefined":
-        return "GET"
-    if not options.startswith("{"):
-        return None
-    method = "GET"
-    for entry in _arguments(options, 0):
-        if entry.startswith("..."):
-            return None
-        if re.match(r"method\b", entry):
-            written = re.fullmatch(r"""method\s*:\s*['"]([A-Z]+)['"]""", entry)
-            if not written:
-                return None
-            method = written.group(1)
-    return method
+FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
+API_TS = FRONTEND / "src" / "lib" / "api.ts"
+READER = Path(__file__).with_name("read_api_calls.mjs")
 
 
 def web_app_calls(source: str) -> set[tuple[str, str]]:
-    """(method, path) for every request written in api.ts: each call of `request` or `fetch`.
+    """(method, path) for every request written in `source` (api.ts): each call of `request` or `fetch`.
 
-    A call whose address or method this test cannot read fails it, so that no request goes unseen:
-    write the address as a literal (or return one from a function in api.ts) and the method in
-    the options of the call itself."""
-    defined = re.search(r"^async function request\b", source, flags=re.MULTILINE)
-    own = range(defined.start(), source.index("\n}", defined.start())) if defined else range(0)
-    calls, unread = set(), []
-    for found in re.finditer(r"(?<![\w.$])(?:request|fetch)\s*(?=[<(])", source):
-        if found.start() in own:
-            continue  # request itself, and the fetch it makes for every call above
-        at = found.end()
-        if source[at] == "<":  # the type of the answer
-            depth = 0
-            while depth or at == found.end():
-                if source[at] in "{(['\"`":
-                    at = _end(source, at)
-                elif source.startswith("=>", at):
-                    at += 2
-                else:
-                    depth += {"<": 1, ">": -1}.get(source[at], 0)
-                    at += 1
-            while source[at].isspace():
-                at += 1
-        args = _arguments(source, at)
-        paths = _paths(source, args[0]) if args else None
-        method = _method(args[1] if len(args) > 1 else None)
-        if paths is None or method is None:
-            unread.append(" ".join(source[found.start():_end(source, at)].split())[:120])
-            continue
-        calls.update((method, path.split("?")[0].rstrip("/")) for path in paths)
-    assert unread == [], f"requests in api.ts whose address or method this test cannot read: {unread}"
-    return calls
+    A call whose address or method cannot be read fails this, so that no request goes unseen:
+    write the address as a literal (or return one from a function in api.ts) and the method in the
+    options of the call itself."""
+    node = shutil.which("node")
+    run = node and subprocess.run([node, str(READER), str(FRONTEND)], input=source, capture_output=True,
+                                  text=True, encoding="utf-8", check=False)
+    if not run or run.returncode == 3:  # no node, or no typescript for it
+        reason = run.stderr.strip() if run else "node is not installed"
+        if os.environ.get("CI"):
+            pytest.fail(f"CI installs node and frontend/node_modules before the backend tests: {reason}")
+        pytest.skip(f"reading api.ts needs node and the frontend's typescript: {reason}")
+    assert run.returncode == 0, run.stderr
+    found = json.loads(run.stdout)
+    assert found["unread"] == [], f"requests in api.ts whose address or method this test cannot read: {found['unread']}"
+    return {(call["method"], path.split("?")[0].rstrip("/")) for call in found["calls"] for path in call["paths"]}
 
 
 def server_routes() -> set[tuple[str, str]]:
@@ -276,10 +137,25 @@ export async function e() {
 export function f() {
   return request(query(''), { method: 'PUT' })
 }
+/** request() and fetch() in a comment, or a string, are not requests: 'fetch() failed' */
+export function h(n: number) {
+  // return request('/api/never-asked')
+  const said = 'request("/api/never-asked")'
+  const half = n++ / 2
+  return request<
+    // the server's count, >= 0
+    Stats
+  >('/api/categories', {
+    /* how */ 'method': 'PATCH', // written with quotes
+  })
+}
+export function k(header: string) {
+  return /filename="([^;]+)/.exec(header)
+}
 """
     assert web_app_calls(source) == {
         ("GET", "/api/items/*"), ("POST", "/api/items/archive"), ("POST", "/api/items/unarchive"), ("GET", "/api/items"),
-        ("DELETE", "/api/rules/*"), ("GET", "/api/items/stats"), ("PUT", "/api/items")}
+        ("DELETE", "/api/rules/*"), ("GET", "/api/items/stats"), ("PUT", "/api/items"), ("PATCH", "/api/categories")}
     assert _matches("/api/items/*", "/api/items/{item_id}") and _matches("/api/items/stats", "/api/items/stats")
     assert not _matches("/api/items/*", "/api/items") and not _matches("/api/items/*", "/api/items/{item_id}/cover")
     assert not _matches("/api/items/statz", "/api/items/{item_id}")  # a misspelt name is not an id
@@ -293,10 +169,15 @@ export function f() {
     "const init = { method: 'PUT' }\n  return request('/api/items/stats', init)",
     "return request(`/api/items/${id}`, { ...init })",
     "return request(`/api/items/${id}`, { method: archived ? 'POST' : 'DELETE' })",
+    "return request(`/api/items/${id}`, { [key]: 'POST' })",
+    "return request(path(id) + encodeURIComponent(String(id)))",
+    "return request(path(id).replace('items', 'rules'))",
+    "return request(joined(id))",
 ])
 def test_a_request_whose_address_or_method_cannot_be_read_is_not_passed_over(call):
+    helpers = "function path(id: number) {\n  return `/api/items/${id}`\n}\nfunction joined(id: number) {\n  return '/api/items/' + id\n}\n"
     with pytest.raises(AssertionError, match="cannot read"):
-        web_app_calls(f"export function g(id: number, archived: boolean) {{\n  {call}\n}}\n")
+        web_app_calls(f"{helpers}export function g(id: number, archived: boolean, key: string) {{\n  {call}\n}}\n")
 
 
 def test_every_address_the_web_app_asks_for_is_served():
