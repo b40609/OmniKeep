@@ -1,6 +1,7 @@
 """HTTP egress: public addresses only, including redirects and DNS rebinding."""
 import asyncio
 import ipaddress
+import re
 import socket
 from urllib.parse import urlsplit
 
@@ -8,6 +9,9 @@ import httpcore
 import httpx
 from httpcore._backends.auto import AutoBackend
 from httpcore._backends.sync import SyncBackend
+
+
+_NUMBER = re.compile(r"\d+|0x[0-9a-f]*")
 
 
 class UnsafeURL(ValueError):
@@ -32,8 +36,12 @@ def validate_url(url: str) -> str:
         try:
             address = ipaddress.ip_address(parsed.hostname)
         except ValueError:
-            if parsed.hostname.lower() in ("localhost", "localhost.localdomain"):
-                raise UnsafeURL("Local destinations are not allowed")
+            name = parsed.hostname.rstrip(".").lower()
+            # A name that ends in a number is an address in an older spelling that resolvers still
+            # read (`127.1`, `0x7f.0.0.1`, `2130706433`). No public name ends that way.
+            if (name in ("", "localhost", "localhost.localdomain") or name.endswith(".localhost")
+                    or _NUMBER.fullmatch(name.rsplit(".", 1)[-1])):
+                raise UnsafeURL("Local destinations are not allowed") from None
         else:
             if not _is_public(address):
                 raise UnsafeURL("Non-public destinations are not allowed")

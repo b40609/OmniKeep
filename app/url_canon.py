@@ -38,7 +38,10 @@ _YOUTUBE_HOSTS = {"youtube.com", "m.youtube.com", "music.youtube.com", "youtube-
 _X_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com"}
 _NO_QUERY_HOSTS = {"instagram.com", "tiktok.com", "threads.net", "threads.com"}
 _YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
-_URL_IN_TEXT = re.compile(r'https?://[^\s()<>"]+')
+_BARE_LINK = re.compile(r'https?://[^\s<>"]+', re.IGNORECASE)
+# A link inside a sentence ends at a space, a quote or Chinese punctuation.
+_LINK_IN_TEXT = re.compile(r'https?://[^\s<>"（）「」『』，。、；！？]+', re.IGNORECASE)
+_ASCII_RUN = re.compile(r"[!-~]+")
 
 
 def _bare(host: str) -> str:
@@ -61,6 +64,24 @@ def _youtube_id(host: str, path: str, params: list) -> Optional[str]:
     return candidate if _YOUTUBE_ID.match(candidate or "") else None
 
 
+def _link_in(text: str) -> str:
+    """The link in `text`, or `text` itself when it holds none.
+
+    A link on its own is taken whole: brackets belong to it (.../wiki/Rust_(video_game)), and
+    cutting it at the first one made every such page of a site the same page. Out of a sentence
+    it loses what the sentence put after it: full stops, commas and a bracket it did not open."""
+    if _BARE_LINK.fullmatch(text):
+        return text
+    found = _LINK_IN_TEXT.search(text)
+    if not found:
+        return text
+    link = found.group(0)
+    while link and (link[-1] in ".,;:!?'" or (link[-1] == ")" and link.count(")") > link.count("("))
+                    or (link[-1] == "]" and link.count("]") > link.count("["))):
+        link = link[:-1]
+    return link
+
+
 def canonical_url(url: str, repo_level: bool = True) -> str:
     """The canonical form of `url`; '' for empty input. Text around a link is ignored.
 
@@ -70,24 +91,23 @@ def canonical_url(url: str, repo_level: bool = True) -> str:
     """
     if not url:
         return ""
-    clean = url.strip()
-    found = _URL_IN_TEXT.search(clean)
-    if found:
-        clean = found.group(0)
+    clean = _link_in(url.strip())
     try:
         parts = urlsplit(clean)
     except ValueError:
         return clean
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or not parts.hostname:
-        return clean.split("#", 1)[0].rstrip("/")
+        return re.sub(r"[/\s]+$", "", clean.split("#", 1)[0])
     host = parts.hostname.lower()
     bare = _bare(host)
     try:
         port = parts.port
     except ValueError:
         port = None
-    netloc = host if port in (None, 80, 443) else f"{host}:{port}"
+    netloc = f"[{host}]" if ":" in host else host  # an IPv6 address keeps its brackets
+    if port not in (None, 80, 443):
+        netloc += f":{port}"
     path = parts.path or ""
     params = parse_qsl(parts.query, keep_blank_values=True)
 
@@ -105,17 +125,15 @@ def canonical_url(url: str, repo_level: bool = True) -> str:
             return f"https://www.threads.net/{m.group(1).lower()}/post/{m.group(2)}"
     if bare == "github.com":
         m = re.match(r"^/([^/]+)/([^/]+)(/.*)?$", path)
-        if m:
-            repo = m.group(2)[:-4] if m.group(2).lower().endswith(".git") else m.group(2)
+        repo = (m.group(2)[:-4] if m.group(2).lower().endswith(".git") else m.group(2)) if m else ""
+        if m and repo:
             if repo_level:
                 return f"https://github.com/{m.group(1).lower()}/{repo.lower()}"
             # Owner and repository names ignore case; the rest of the path (tags, files) may not.
             scheme, netloc = "https", "github.com"
             path = f"/{m.group(1).lower()}/{repo.lower()}{m.group(3) or ''}"
 
-    path = path.rstrip("/")
-    if path.endswith(".git"):
-        path = path[:-4]
+    path = re.sub(r"(?:/|\.git)+$", "", path)
     if bare in _NO_QUERY_HOSTS:
         params = []
     kept = sorted((k, v) for k, v in params if not _is_tracking(k))
@@ -133,12 +151,16 @@ def search_key(canon: str) -> str:
         return m.group(1).lower()
     m = re.match(r"^https://x\.com/[^/]+/status/(\d+)$", canon)
     if m:
-        return f"/status/{m.group(1)}"
-    m = re.match(r"^https://www\.threads\.net/@[^/]+/post/([^/]+)$", canon)
+        return m.group(1)  # the number alone: older links say /statuses/
+    m = re.match(r"^https://www\.threads\.net/@[^/]+/post/([!-.0-~]+)$", canon)
     if m:
         return f"/post/{m.group(1).lower()}"
     try:
         parts = urlsplit(canon)
+        host, path = _bare((parts.hostname or "").lower()), parts.path or ""
     except ValueError:
-        return canon.lower()
-    return (_bare((parts.hostname or "").lower()) + (parts.path or "")).lower()
+        host, path = "", canon
+    # Host and path are not always side by side in a stored link (":443" may stand between
+    # them), and SQLite's lower() and LIKE fold ASCII letters only (/wiki/Москва stays as
+    # typed): the longest piece of plain ASCII in either is in every one of them.
+    return max(_ASCII_RUN.findall(host) + _ASCII_RUN.findall(path), key=len, default="").lower()

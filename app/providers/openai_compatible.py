@@ -83,18 +83,30 @@ def json_part(raw: str) -> str:
     A fence counts only when the answer starts with it: an analysis carries ```arch / ```flow blocks
     inside its strings, and taking the first fence anywhere handed back the diagram's source instead
     of the object. Every analysis with a diagram failed that way on Kilo and fell through to a
-    slower connection (2026-11-17)."""
-    text = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
+    slower connection (2026-11-17).
+
+    The same goes for a <think> block: only the one the answer opens with is thinking. One
+    inside a string is text the object quotes. And the object ends where it ends: a sentence
+    after it ("Let me know if...") is not part of it, whatever the answer starts with."""
+    text = _LEADING_THINKING.sub("", raw).strip()
     if text.startswith("```"):
         # the opening line goes, and the closing fence is the last one (the object may hold fences)
         body = text.split("\n", 1)[1] if "\n" in text else ""
         end = body.rfind("```")
         text = (body[:end] if end != -1 else body).strip()
-    if not text.startswith("{"):
-        start, end = text.find("{"), text.rfind("}")
-        if start != -1 and end > start:
-            text = text[start:end + 1]
-    return text
+    start = text.find("{")
+    while start != -1:
+        try:
+            return text[start:_OBJECT.raw_decode(text, start)[1]]
+        except ValueError:  # this brace opens no object ("{placeholder}" in a sentence): try the next
+            start = text.find("{", start + 1)
+    # Nothing readable (cut short, or not JSON at all): the widest candidate, for the caller's error.
+    start, end = text.find("{"), text.rfind("}")
+    return text[start:end + 1] if start != -1 and end > start else text
+
+
+_LEADING_THINKING = re.compile(r"^(?:\s*<think>[\s\S]*?</think>)+")
+_OBJECT = json.JSONDecoder(strict=False)
 
 
 # Longest 429 backoff _chat sits out before asking the same service again.

@@ -859,6 +859,7 @@ _CJK_RUN = re.compile(f"[{_CJK_CHARS}]+")
 _CJK_STOP_WORDS = sorted((
     "我收藏過", "我收藏的", "收藏過", "收藏的", "收藏了", "收藏", "有沒有", "是不是", "能不能", "可不可以",
     "有哪些", "哪一些", "哪些", "哪個", "哪裡", "哪邊", "什麼", "甚麼", "怎麼", "怎樣", "如何", "為什麼", "為何",
+    "是什麼", "是甚麼", "什麼是", "甚麼是", "是什么", "什么是",
     "多少", "有關", "相關", "關於", "內容", "東西", "文章", "幫我", "請問", "請幫", "告訴我", "找出", "找到",
     "列出", "一下", "可以", "以及", "還有", "或是", "或者", "之前", "以前", "那些", "這些", "那個", "這個",
     "一些", "所有", "全部", "之類", "等等", "方面", "的話", "是否", "曾經", "看過", "存過", "提到", "介紹",
@@ -3208,7 +3209,8 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
                 topic_snapshots[tag] = dict(wrow) if wrow else None
         prev_state["topic_weights"] = topic_snapshots
         stored_meta = dict(meta or {})
-        stored_meta["_undo"] = prev_state
+        # updated_at orders the lists and tells the digest what is newly analysed: undo puts it back too.
+        stored_meta["_undo"] = {**prev_state, "updated_at": item["updated_at"]}
         cursor = conn.execute(
             "INSERT INTO behavior_events (event_type, item_id, source, meta, created_at) VALUES (?, ?, ?, ?, ?)",
             (event_type, item_id, source, json.dumps(stored_meta, ensure_ascii=False), now),
@@ -3291,7 +3293,7 @@ def undo_swipe_event(event_id: int) -> Optional[Dict[str, Any]]:
                     int(prev.get("is_starred", 0)),
                     prev.get("archived_at"),
                     str(prev.get("intent") or "read"),
-                    now,
+                    prev.get("updated_at", item["updated_at"]),  # swipes recorded before this kept none
                     item_id,
                 ),
             )

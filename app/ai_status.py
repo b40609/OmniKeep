@@ -45,19 +45,18 @@ def register_secret(name: str, secret: str) -> None:
 
 def redact(message: str) -> str:
     """Strip anything that looks like a credential, including the configured ones."""
-    text = _KEYLIKE.sub("***", message or "")
     secrets = list(_extra_secrets.values())
     try:
         from app.config import settings
         secrets += [settings.OPENAI_API_KEY, *settings.gemini_keys]
     except Exception:  # noqa: BLE001 - redacting must never fail; saved connections' keys still apply
         pass
-    for secret in secrets:
-        for part in str(secret).split(","):
-            part = part.strip()
-            if part and len(part) >= 8:
-                text = text.replace(part, "***")
-    return text[:300]
+    text = message or ""
+    # Saved keys first, longest first: one that holds `sk-`, or begins with another key, goes whole.
+    for part in sorted({part.strip() for secret in secrets for part in str(secret).split(",")}, key=len, reverse=True):
+        if len(part) >= 8:
+            text = text.replace(part, "***")
+    return _KEYLIKE.sub("***", text)[:300]
 
 
 def record_success(service: str, label: str = "") -> None:

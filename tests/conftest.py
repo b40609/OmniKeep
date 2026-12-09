@@ -159,6 +159,19 @@ _install_network_guard()
 _ROOT = Path(__file__).parent / ".tmp"
 _ROOT.mkdir(exist_ok=True)
 _SESSION = Path(tempfile.mkdtemp(prefix="pytest-", dir=_ROOT)).resolve()
+
+# Property tests (Hypothesis): the same examples on every run, so a red build is a bug and not
+# a draw of the dice; HYPOTHESIS_PROFILE=explore tries new ones. Its files stay out of the repo.
+from hypothesis import HealthCheck, configuration as _hypothesis_configuration, settings as _hypothesis_settings  # noqa: E402
+
+_hypothesis_configuration.set_hypothesis_home_dir(str(_SESSION / "hypothesis"))
+_hypothesis_settings.register_profile(
+    "gate", derandomize=True, database=None, deadline=None, max_examples=100,
+    suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow])
+_hypothesis_settings.register_profile(
+    "explore", deadline=None, max_examples=2000,
+    suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow])
+_hypothesis_settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "gate"))
 os.environ.update({
     "OMNIKEEP_TESTING": "1",
     "OMNIKEEP_TEST_ROOT": str(_SESSION),
