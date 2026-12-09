@@ -92,6 +92,9 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  // Closing the reader unmounts this pane before its watcher sees the item go: answers still on
+  // their way belong to it, and must not land in a pane opened after it, even on the same item.
+  detailRequest++
   ro?.disconnect()
   lgQuery?.removeEventListener?.('change', onLg)
   if (typeof window !== 'undefined') {

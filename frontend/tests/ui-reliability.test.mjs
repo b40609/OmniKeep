@@ -558,6 +558,54 @@ test('reader shows the item first, then adds what is related to the item as it i
   } finally { view.unmount() }
 })
 
+test('a reader closed and opened again on the same item ignores what the closed one was waiting for', async () => {
+  const ctx = reset()
+  const items = [], related = []
+  ctx.api.getItem = () => { const d = deferred(); items.push(d); return d.promise }
+  ctx.api.getItemRelated = () => { const d = deferred(); related.push(d); return d.promise }
+  const ReaderPane = (await loadSource('components/reader/ReaderPane.vue')).default
+  ctx.ui.activeItem = { id: 1 }
+  const first = mount(ReaderPane)
+  items[0].resolve({ id: 1, title_l1: '第一次', is_starred: 0 })
+  await items[0].promise
+  await nextTick()
+  // App.vue shows the pane with v-if="ui.activeItem": closing unmounts it at once.
+  ctx.ui.activeItem = null
+  first.unmount()
+  ctx.ui.activeItem = { id: 1 }
+  const second = mount(ReaderPane)
+  try {
+    items[1].resolve({ id: 1, title_l1: '第二次', is_starred: 1 })
+    related[1].resolve({ related_items: [{ id: 9 }], graph: { nodes: [{ id: 1 }, { id: 9 }], edges: [] } })
+    await Promise.all([items[1].promise, related[1].promise])
+    await nextTick(); await nextTick()
+    assert.deepEqual(ctx.ui.activeItem.related_items, [{ id: 9 }])
+    related[0].resolve({ related_items: [], graph: { nodes: [{ id: 1 }], edges: [] } })   // the closed pane's, late
+    await related[0].promise
+    await nextTick(); await nextTick()
+    assert.deepEqual(ctx.ui.activeItem.related_items, [{ id: 9 }])
+    assert.equal(ctx.ui.activeItem.title_l1, '第二次')
+    assert.equal(ctx.ui.activeItem.is_starred, 1)
+  } finally { second.unmount() }
+
+  // The item itself arriving late from a closed pane does not replace the one shown either.
+  ctx.ui.activeItem = { id: 2 }
+  const third = mount(ReaderPane)
+  ctx.ui.activeItem = null
+  third.unmount()
+  ctx.ui.activeItem = { id: 2 }
+  const fourth = mount(ReaderPane)
+  try {
+    items[3].resolve({ id: 2, title_l1: '新的', is_starred: 1 })
+    await items[3].promise
+    await nextTick()
+    items[2].resolve({ id: 2, title_l1: '舊的', is_starred: 0 })
+    await items[2].promise
+    await nextTick(); await nextTick()
+    assert.equal(ctx.ui.activeItem.title_l1, '新的')
+  } finally { fourth.unmount() }
+})
+
 test('keyboard shortcuts preserve browser actions and native button activation', async () => {
   const ctx = reset()
   const { useKeyboard } = await loadSource('composables/useKeyboard.ts')

@@ -243,6 +243,59 @@ def test_a_connection_to_the_old_file_is_closed_wherever_it_lies_among_the_kept_
         stale.execute("SELECT 1")
 
 
+def test_a_connection_opened_while_the_database_path_changes_is_used_once_and_not_kept(isolated_runtime, monkeypatch):
+    """Opened on one file and labelled with the next, it would answer every later read from the
+    old file. Which file it is on is unclear, so it is not kept."""
+    _item("in the first database")
+    first = settings.DATABASE_PATH
+    second = str(isolated_runtime / "other.db")
+    monkeypatch.setattr(settings, "DATABASE_PATH", second)
+    database.init_db()
+    _item("in the second database")
+    monkeypatch.setattr(settings, "DATABASE_PATH", first)
+    database.close_kept_connections()
+    opened = database.get_db_connection
+    switched = []
+
+    def open_then_switch():
+        conn = opened()
+        if not switched:  # the path changes between this open and the read's label for it
+            switched.append(conn)
+            settings.DATABASE_PATH = second
+        return conn
+
+    monkeypatch.setattr(database, "get_db_connection", open_then_switch)
+
+    assert _titles() == ["in the first database"]  # the read it was opened for
+    assert _kept() == []
+    with pytest.raises(sqlite3.ProgrammingError):
+        switched[0].execute("SELECT 1")
+    assert _titles() == ["in the second database"]
+
+
+def test_the_first_read_of_a_file_that_its_own_open_made_is_not_kept(isolated_runtime, monkeypatch):
+    monkeypatch.setattr(settings, "DATABASE_PATH", str(isolated_runtime / "made-by-the-read.db"))
+    with database.read_connection() as conn:
+        conn.execute("SELECT 1").fetchone()
+    assert _kept() == []
+    with database.read_connection() as conn:
+        conn.execute("SELECT 1").fetchone()
+    assert len(_kept()) == 1  # the next read knows the file, and keeps its connection
+
+
+def test_a_read_that_began_while_connections_were_held_off_is_not_kept_when_it_ends_after(isolated_runtime):
+    _item("kept")
+    let_go = threading.Event()
+    with database.no_kept_connections():
+        thread, held = _reading_until(let_go)
+    let_go.set()
+    thread.join(timeout=10)
+
+    assert _kept() == []
+    with pytest.raises(sqlite3.ProgrammingError):
+        held.execute("SELECT 1")
+
+
 def test_no_connection_is_kept_while_the_database_file_is_being_replaced():
     database.get_items()
     (kept,) = _kept()
@@ -368,6 +421,7 @@ async def test_one_item_comes_without_what_no_screen_shows_when_asked_so():
     assert [node["id"] for node in full["graph"]["nodes"]][:2] == [parent, child]
     assert isinstance(full["related_items"], list)
     assert missing.status_code == 404
+    assert _one(parent)["last_accessed_at"]  # opening an item still records the access
 
 
 async def test_what_is_related_to_an_item_can_be_asked_for_apart_from_it():
@@ -385,4 +439,3 @@ async def test_what_is_related_to_an_item_can_be_asked_for_apart_from_it():
     assert [item["id"] for item in related.json()["related_items"]] == [child]
     assert [node["id"] for node in related.json()["graph"]["nodes"]][:2] == [parent, child]
     assert missing.status_code == 404
-    assert _one(parent)["last_accessed_at"]  # opening an item still records the access

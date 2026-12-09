@@ -85,7 +85,11 @@ def read_connection():
         conn = get_db_connection()
         conn.execute(f"PRAGMA cache_size = -{_KEPT_READER_CACHE_KIB}")
         conn.create_function("item_kind", 2, item_kind, deterministic=True)
-        wanted = _database_file()  # the file exists from here on
+        # Kept only if DATABASE_PATH named the same file before and after it was opened: then this
+        # is a connection to that file. A file made by this very open (there was none before), or
+        # a path that changed meanwhile, leaves it unclear which file it is on: used once, not kept.
+        if _database_file() != wanted:
+            wanted = None
     try:
         yield conn
         if conn.in_transaction:  # nothing read through here may hold the database
@@ -93,7 +97,7 @@ def read_connection():
     except BaseException:
         conn.close()
         raise
-    if wanted == _database_file():
+    if wanted is not None and wanted == _database_file():
         with _readers_lock:
             if closed_before == _readers_closed and not _readers_held_off and len(_readers) < _KEPT_READERS:
                 _readers.append((wanted, conn))
@@ -118,7 +122,7 @@ def no_kept_connections():
     """For as long as the database file is being moved or replaced: no idle connection is open
     on it when the block starts, and a read that happens inside the block closes its
     connection as reads did before connections were kept."""
-    global _readers_held_off
+    global _readers_held_off, _readers_closed
     with _readers_lock:
         _readers_held_off += 1
     try:
@@ -127,6 +131,7 @@ def no_kept_connections():
     finally:
         with _readers_lock:
             _readers_held_off -= 1
+            _readers_closed += 1  # a read that began inside the block and ends after it is not kept either
 
 
 def init_db():
