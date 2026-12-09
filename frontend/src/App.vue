@@ -10,6 +10,7 @@ import { useEvaluationsStore } from '@/stores/evaluations'
 import { getSessionStatus, getStats, setApiKey, logBehaviorEvent, checkLocalAuth, redeemPairingCode, exchangeOpenRouterOAuth, type AiCaps, type AiSlotId, type SessionBridgeSnapshot } from '@/lib/api'
 import { asPairingCode } from '@/lib/pairing'
 import { onceAtATime } from '@/lib/localRetry'
+import { openWithKey } from '@/lib/signIn'
 import { linkedTarget, OPEN_LINK_MESSAGE } from '@/lib/push'
 import { readClipRequest } from '@/lib/bookmarklet'
 import { readOpenRouterCallback, takePendingOpenRouterOAuth } from '@/lib/openrouterOAuth'
@@ -85,17 +86,22 @@ async function login(explicitKey?: string, isAuto = false): Promise<boolean> {
   }
   setApiKey(targetKey)
   try {
-    await getStats()
-    if (rememberKey.value) {
-      localStorage.setItem(STORAGE_KEY, targetKey)
-    } else {
-      localStorage.removeItem(STORAGE_KEY)
-    }
-    credential.value = ''
-    signedIn.value = true
-    void experiments.load()
-    await items.refreshAll()
-    await maybeShowSessionHint()
+    // The counts check the key (a wrong one fails here); the list is asked for at the same
+    // time, and the app shows as soon as the key is accepted.
+    await openWithKey(getStats, () => Promise.all([items.loadCategories(), items.loadItems()]), (counts) => {
+      items.stats = counts
+      if (rememberKey.value) {
+        localStorage.setItem(STORAGE_KEY, targetKey)
+      } else {
+        localStorage.removeItem(STORAGE_KEY)
+      }
+      credential.value = ''
+      signedIn.value = true
+      void experiments.load()
+    })
+    // Not waited for: its request takes most of a second when no login browser is running,
+    // and the screen used to stay on the spinner until it answered.
+    void maybeShowSessionHint()
     await checkOpenRouterOAuthCallback()
     await checkUrlParamIngest()
     if (openLinkedPanel(window.location.href)) {
@@ -406,7 +412,8 @@ onUnmounted(() => {
 
 <template>
   <!-- Auth initializing spinner (avoids login modal flashing on localhost) -->
-  <div v-if="isCheckingAuth" class="relative z-10 flex h-[100dvh] w-full items-center justify-center">
+  <!-- Once the key is accepted the app shows, with the list still loading in it. -->
+  <div v-if="isCheckingAuth && !signedIn" class="relative z-10 flex h-[100dvh] w-full items-center justify-center">
     <div class="flex flex-col items-center gap-3">
       <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
       <span class="text-xs text-muted-foreground tracking-wide">載入 OmniKeep...</span>

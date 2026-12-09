@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from app.database import get_db_connection
+from app.database import get_db_connection, read_connection
 from app.eval.security import badge_meta
 
 _STATUS_TO_AGENT_STATUS = {
@@ -118,7 +118,7 @@ def get_evaluation(eval_id: str) -> Optional[Dict[str, Any]]:
 
 
 def get_latest_evaluation_for_item(item_id: str) -> Optional[Dict[str, Any]]:
-    with closing(get_db_connection()) as conn:
+    with read_connection() as conn:  # read each time an item is opened
         row = conn.execute(
             f"{_SELECT_JOIN} WHERE e.item_id = ? ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1",
             (item_id,),

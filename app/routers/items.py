@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 import asyncio
 import io
@@ -72,8 +72,12 @@ async def seed_demo():
     }
 
 
+# The read endpoints below are plain `def` on purpose: SQLite blocks, and FastAPI runs a
+# plain function on a worker thread. As `async def` they ran on the event loop, so the
+# requests a page opens with were answered one after another, each waiting for the rest.
+
 @router.get("/stats", response_model=Dict[str, int])
-async def get_stats():
+def get_stats():
     return get_status_counts()
 
 @router.get("/search/semantic")
@@ -90,7 +94,8 @@ async def search_semantic(
     return results
 
 @router.get("", response_model=List[Dict[str, Any]])
-async def list_items(
+def list_items(
+    background: BackgroundTasks,
     category: Optional[str] = Query(None, description="Category filter"),
     q: Optional[str] = Query(None, description="Full-text search query"),
     starred: Optional[bool] = Query(None, description="Filter starred items only"),
@@ -117,7 +122,8 @@ async def list_items(
         response.headers["X-Archived-Count"] = str(count_items(**{**filters, "is_read": None}, archived="only"))
     rows = get_items(**filters, sort=sort, limit=limit, offset=offset, include_body=include_body, archived=archived)
     if searching and rows:
-        await asyncio.to_thread(_touch_quietly, [r["id"] for r in rows])
+        # Bookkeeping, written once the answer is on its way.
+        background.add_task(_touch_quietly, [r["id"] for r in rows])
     return rows
 
 
@@ -300,20 +306,35 @@ async def delete_deep_diagram(item_id: str):
 
 
 @router.get("/{item_id}")
-async def get_item(item_id: str):
+def get_item(
+    item_id: str,
+    background: BackgroundTasks,
+    related: bool = Query(True, description="Include related_items and graph. Each takes a vector search and tag "
+                                            "searches; the web reader passes false and asks /related for them"),
+):
     item = get_item_by_id(item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
-    await asyncio.to_thread(_touch_quietly, [item_id])
+    background.add_task(_touch_quietly, [item_id])  # bookkeeping, written once the answer is on its way
 
     # Enrich with citations, sub_entities, semantic related items & knowledge graph
     item["citations"] = get_citations_for_target(item_id)
     item["sub_entities"] = get_sub_entities_for_parent(item_id)
-    item["related_items"] = get_related_items(item_id, limit=4)
-    item["graph"] = get_item_knowledge_graph(item_id)
+    if related:
+        item["related_items"] = get_related_items(item_id, limit=4)
+        item["graph"] = get_item_knowledge_graph(item_id)
     from app.eval.store import get_latest_evaluation_for_item
     item["latest_evaluation"] = get_latest_evaluation_for_item(item_id)
     return item
+
+@router.get("/{item_id}/related")
+def get_item_related(item_id: str):
+    """What the reader shows beside an item, asked for apart from it so that the item does not wait.
+    A plain def: both parts search the database, in a worker thread."""
+    if not get_item_by_id(item_id):
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {"related_items": get_related_items(item_id, limit=4), "graph": get_item_knowledge_graph(item_id)}
+
 
 @router.get("/{item_id}/graph")
 async def get_item_graph_endpoint(item_id: str):

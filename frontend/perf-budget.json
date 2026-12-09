@@ -1,0 +1,37 @@
+{
+  "_about": "Ceilings for `npm run perf:gate` (scripts/perf_gate.py); scroll_fps is a floor. Times are set between what main measured before 2026-12-09 and what the app measures now, with room for a busy machine: see docs/reports/2026-12-09-perceived-speed.md. Counts and sizes do not depend on the machine and are set tight.",
+  "server": {
+    "api_items_page_ms": 50,
+    "api_stats_ms": 12,
+    "api_categories_ms": 6,
+    "api_search_ms": 90
+  },
+  "desktop": {
+    "cold_first_card_ms": 900,
+    "reload_first_card_ms": 600,
+    "open_item_again_ms": 200,
+    "switch_view_ms": 250,
+    "cold_api_requests": 7,
+    "cold_js_decoded_kb": 560,
+    "cold_css_decoded_kb": 200,
+    "cold_transfer_kb": 300,
+    "cold_cls": 0.05,
+    "scroll_fps": 45
+  },
+  "phone_slow": {
+    "cold_first_card_ms": 4500,
+    "reload_first_card_ms": 2000,
+    "open_item_again_ms": 600,
+    "cold_api_requests": 7,
+    "cold_js_decoded_kb": 560,
+    "cold_css_decoded_kb": 200,
+    "cold_transfer_kb": 300,
+    "cold_cls": 0.05
+  },
+  "phone_webkit": {
+    "cold_first_card_ms": 900,
+    "reload_first_card_ms": 850,
+    "open_item_again_ms": 400,
+    "cold_api_requests": 8
+  }
+}

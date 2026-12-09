@@ -8,7 +8,7 @@ import TelegramGuide from '@/components/settings/TelegramGuide.vue'
 import TelegramPairing from '@/components/settings/TelegramPairing.vue'
 import ProviderPicker from '@/components/settings/ProviderPicker.vue'
 import {
-  createAiConnection, getAiCatalog, getAiFeatures, getServiceStatus, getStats, getTelegramStatus, saveSettings,
+  createAiConnection, getAiCatalog, getAiFeatures, getServiceStatus, getTelegramStatus, saveSettings,
   startOpenRouterOAuth, testAiDraft,
   type AiCard, type AiCardGroup, type AiFeature, type AiRecommendation, type AiTestResult, type TelegramStatus,
 } from '@/lib/api'
@@ -17,6 +17,7 @@ import {
   cardById, connectionDraft, formProblem, guideStart, initialForm, sameValues, type ConnectionDraft, type SetupForm,
 } from '@/lib/setup'
 import { TELEGRAM_TOKEN_EXAMPLE, tokenProblem } from '@/lib/telegramGuide'
+import { useItemsStore } from '@/stores/items'
 import { useUiStore } from '@/stores/ui'
 
 /**
@@ -30,6 +31,7 @@ import { useUiStore } from '@/stores/ui'
  * how well, then Telegram, then the first link. It is shown once per browser.
  */
 const ui = useUiStore()
+const items = useItemsStore()
 const LATER_KEY = 'omnikeep-setup-later'
 const WELCOMED_KEY = 'omnikeep-welcomed'
 
@@ -286,14 +288,8 @@ onMounted(async () => {
   if (later) return
   try {
     const status = await getServiceStatus()
-    let total: number | null = null
-    if (!status.needs_setup) {
-      try {
-        total = (await getStats()).total
-      } catch {
-        total = null
-      }
-    }
+    // Signing in loaded the counts a moment ago (App.vue login); no need to ask again.
+    const total = status.needs_setup ? null : items.stats.total
     // A key that cannot be decrypted is a different problem; the banner explains that one.
     const start = guideStart({
       needsSetup: status.needs_setup,

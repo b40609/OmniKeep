@@ -29,7 +29,7 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from app import __version__
 from app.config import settings
-from app.database import log_backup_run, optimize_fts, vacuum_if_fragmented
+from app.database import log_backup_run, no_kept_connections, optimize_fts, vacuum_if_fragmented
 from app.file_lock import FileLock
 
 logger = logging.getLogger("omnikeep.backup")
@@ -302,7 +302,9 @@ def restore_backup(source) -> Dict[str, Any]:
         backup_dir = Path(settings.BACKUP_DIR)
         backup_dir.mkdir(parents=True, exist_ok=True)
         keep = backup_dir / f"omnikeep-prerestore-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
-        with tempfile.TemporaryDirectory(prefix="restore-", dir=backup_dir) as tmp:
+        # This process may have read the database it is about to move (the tests do), and may read
+        # it again while the backup is unpacked: none of its connections may be open when it moves.
+        with tempfile.TemporaryDirectory(prefix="restore-", dir=backup_dir) as tmp, no_kept_connections():
             items = _stage_database(source, Path(tmp))
             moved = _set_aside_database(keep)
             db = Path(settings.DATABASE_PATH)

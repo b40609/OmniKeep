@@ -9,7 +9,7 @@ from app.static_assets import CurrentBuildFiles
 from fastapi.responses import FileResponse
 from app import __version__, build_info
 from app.config import settings
-from app.database import init_db
+from app.database import close_kept_connections, init_db
 from app.routers import (
     items_router, categories_router, ingest_router, line_router,
     radar_router, session_router, watch_router, behavior_router, rules_router, push_router,
@@ -35,12 +35,16 @@ async def lifespan(app: FastAPI):
     # setup tools served from here call the service's own routes in-process. Its task
     # group sits inside the service lifespan, so a shutdown error there is raised as it
     # is instead of wrapped in an ExceptionGroup.
-    async with _service_lifespan(app), streamable_http_session():
-        setup_flow.bind_in_process(app)
-        try:
-            yield
-        finally:
-            setup_flow.unbind_in_process()
+    try:
+        async with _service_lifespan(app), streamable_http_session():
+            setup_flow.bind_in_process(app)
+            try:
+                yield
+            finally:
+                setup_flow.unbind_in_process()
+    finally:
+        # The last connection to close folds the write-ahead log back into the database file.
+        close_kept_connections()
 
 
 @asynccontextmanager

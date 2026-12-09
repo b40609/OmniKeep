@@ -84,3 +84,82 @@ test('a current 401 clears credentials and requests login once', async () => {
     window.removeEventListener('omnikeep-auth-required', count)
   }
 })
+
+test('requests sent together with a refused key each report the refusal, and login is requested once', async () => {
+  api.setApiKey('synthetic-wrong-key')
+  const answers = []
+  globalThis.fetch = () => {
+    const answer = deferred()
+    answers.push(answer)
+    return answer.promise
+  }
+  let events = 0
+  const count = () => events++
+  window.addEventListener('omnikeep-auth-required', count)
+  try {
+    const counts = api.getStats()
+    const categories = api.getCategories()
+    const list = api.getItemsPage()
+    const refused = () => new Response('{"error":"Unauthorized"}', { status: 401 })
+    answers[1].resolve(refused())   // not the one signing in waits on: that one hears of it second
+    await assert.rejects(categories, /Unauthorized/)
+    answers[0].resolve(refused())
+    answers[2].resolve(refused())
+    await assert.rejects(counts, /Unauthorized/)   // what the login form shows, not 登入狀態已變更
+    await assert.rejects(list, /Unauthorized/)
+    assert.equal(events, 1)
+    await assert.rejects(api.getStats(), /請先登入/)
+  } finally {
+    window.removeEventListener('omnikeep-auth-required', count)
+  }
+})
+
+test('a 401 for a refused key that arrives after the next login does not sign that login out', async () => {
+  api.setApiKey('synthetic-wrong-key')
+  const answers = []
+  globalThis.fetch = () => {
+    const answer = deferred()
+    answers.push(answer)
+    return answer.promise
+  }
+  let events = 0
+  const count = () => events++
+  window.addEventListener('omnikeep-auth-required', count)
+  try {
+    const first = api.getStats()
+    const late = api.getCategories()
+    answers[0].resolve(new Response('{"error":"Unauthorized"}', { status: 401 }))
+    await assert.rejects(first, /Unauthorized/)
+    api.setApiKey('synthetic-session-b')
+    answers[1].resolve(new Response('{"error":"Unauthorized"}', { status: 401 }))
+    await assert.rejects(late, /Unauthorized/)
+    assert.equal(events, 1)
+    globalThis.fetch = async (url, init) => {
+      assert.equal(init.headers.Authorization, 'Bearer synthetic-session-b')
+      return new Response('{}')
+    }
+    await api.getStats()   // still signed in
+  } finally {
+    window.removeEventListener('omnikeep-auth-required', count)
+  }
+})
+
+test('a status request still on its way when the session ends is not shared with the next session', async () => {
+  api.setApiKey('synthetic-session-a')
+  const first = deferred(), second = deferred()
+  let calls = 0
+  globalThis.fetch = () => (++calls === 1 ? first.promise : second.promise)
+  const before = api.getServiceStatus()
+  before.catch(() => {})
+  api.setApiKey('')
+  api.setApiKey('synthetic-session-b')
+  const banner = api.getServiceStatus()
+  assert.equal(calls, 2)   // asked again for the new session
+  first.resolve(new Response('{"needs_setup":false}'))
+  await assert.rejects(before, /登入狀態已變更/)
+  // The old request ending leaves the new session's in place: one more caller still shares it.
+  const wizard = api.getServiceStatus()
+  assert.equal(calls, 2)
+  second.resolve(new Response('{"needs_setup":true}'))
+  assert.deepEqual([await banner, await wizard], [{ needs_setup: true }, { needs_setup: true }])
+})

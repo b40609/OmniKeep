@@ -1,6 +1,8 @@
 import sqlite3
 import logging
 import json
+import os
+import threading
 import uuid
 import re
 from contextlib import closing, contextmanager
@@ -12,7 +14,6 @@ from urllib.parse import urlparse
 from app.config import settings
 
 def get_db_connection() -> sqlite3.Connection:
-    import os
     if os.environ.get("OMNIKEEP_TESTING") == "1":
         root = Path(os.environ["OMNIKEEP_TEST_ROOT"]).resolve()
         if not Path(settings.DATABASE_PATH).resolve().is_relative_to(root):
@@ -25,6 +26,113 @@ def get_db_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA cache_size = -64000")  # 64MB memory page cache
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+# ── Connections kept open for the reads a screen waits on ────────
+#
+# Opening a connection costs more than the read it is opened for: five PRAGMAs, and the
+# first statement on a new connection parses the whole schema again (measured with 1,500
+# items: one list page 38.6 ms on a new connection, 3.9 ms on one already open). The list,
+# its count, the sidebar counts, the categories and one item are read through
+# read_connection(), which keeps a few connections open between requests.
+#
+# Only reads go through here. Whatever writes keeps opening its own connection, so a
+# transaction never outlives the function that began it.
+
+_KEPT_READERS = 3
+# A kept connection keeps its page cache as well: 16 MB each instead of 64.
+_KEPT_READER_CACHE_KIB = 16000
+_readers: List[tuple] = []  # (which file, connection), idle ones only
+_readers_lock = threading.Lock()
+_readers_closed = 0  # times close_kept_connections() has run
+_readers_held_off = 0  # no_kept_connections() blocks open right now
+
+
+def _database_file() -> tuple:
+    """Which file DATABASE_PATH is right now. A database deleted and made again, or
+    restored, at the same path is a different file, and a connection to the old one
+    would go on reading the old one."""
+    path = os.path.abspath(settings.DATABASE_PATH)
+    try:
+        found = os.stat(path)
+    except OSError:
+        return (path, None, None)
+    return (path, found.st_dev, found.st_ino)
+
+
+@contextmanager
+def read_connection():
+    """A connection for reading only, handed to one caller at a time and kept open for the
+    next. After an error it is closed, not kept; nor is it kept when the connections were
+    closed while it was out (a restore, the service stopping) or DATABASE_PATH is another
+    file by the time it comes back."""
+    wanted = _database_file()
+    conn = None
+    stale = []
+    with _readers_lock:
+        closed_before = _readers_closed
+        for at in range(len(_readers) - 1, -1, -1):  # newest first; every one on another file goes
+            file, kept = _readers[at]
+            if file != wanted:
+                stale.append(kept)
+                del _readers[at]
+            elif conn is None:
+                conn = kept
+                del _readers[at]
+    for old in stale:
+        old.close()
+    if conn is None:
+        conn = get_db_connection()
+        conn.execute(f"PRAGMA cache_size = -{_KEPT_READER_CACHE_KIB}")
+        conn.create_function("item_kind", 2, item_kind, deterministic=True)
+        # Kept only if DATABASE_PATH named the same file before and after it was opened: then this
+        # is a connection to that file. A file made by this very open (there was none before), or
+        # a path that changed meanwhile, leaves it unclear which file it is on: used once, not kept.
+        if _database_file() != wanted:
+            wanted = None
+    try:
+        yield conn
+        if conn.in_transaction:  # nothing read through here may hold the database
+            conn.rollback()
+    except BaseException:
+        conn.close()
+        raise
+    if wanted is not None and wanted == _database_file():
+        with _readers_lock:
+            if closed_before == _readers_closed and not _readers_held_off and len(_readers) < _KEPT_READERS:
+                _readers.append((wanted, conn))
+                return
+    conn.close()
+
+
+def close_kept_connections() -> None:
+    """Close every idle kept connection, and have those out on a read closed when they come
+    back: before the database file is moved or replaced (an open file cannot be moved on
+    Windows), and when the service stops."""
+    global _readers_closed
+    with _readers_lock:
+        _readers_closed += 1
+        kept, _readers[:] = list(_readers), []
+    for _file, conn in kept:
+        conn.close()
+
+
+@contextmanager
+def no_kept_connections():
+    """For as long as the database file is being moved or replaced: no idle connection is open
+    on it when the block starts, and a read that happens inside the block closes its
+    connection as reads did before connections were kept."""
+    global _readers_held_off, _readers_closed
+    with _readers_lock:
+        _readers_held_off += 1
+    try:
+        close_kept_connections()
+        yield
+    finally:
+        with _readers_lock:
+            _readers_held_off -= 1
+            _readers_closed += 1  # a read that began inside the block and ends after it is not kept either
+
 
 def init_db():
     conn = get_db_connection()
@@ -605,20 +713,16 @@ def _ensure_archive_columns(cursor) -> None:
 # ── Categories DAO ──────────────────────────────────────────────
 
 def get_all_categories() -> List[Dict[str, Any]]:
-    conn = get_db_connection()
-    cursor = conn.cursor()
     # Also fetch count of items for each category: what the category lists, so 封存 items are left out
-    cursor.execute("""
-        SELECT c.id, c.name, c.icon, c.sort_order, COUNT(i.id) AS item_count
-        FROM categories c
-        LEFT JOIN items i ON i.category_name = c.name AND (i.merged_into_id IS NULL OR i.merged_into_id = '')
-            AND i.archived_at IS NULL
-        GROUP BY c.id
-        ORDER BY c.sort_order ASC, c.name ASC
-    """)
-    rows = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    return rows
+    with read_connection() as conn:
+        return [dict(row) for row in conn.execute("""
+            SELECT c.id, c.name, c.icon, c.sort_order, COUNT(i.id) AS item_count
+            FROM categories c
+            LEFT JOIN items i ON i.category_name = c.name AND (i.merged_into_id IS NULL OR i.merged_into_id = '')
+                AND i.archived_at IS NULL
+            GROUP BY c.id
+            ORDER BY c.sort_order ASC, c.name ASC
+        """).fetchall()]
 
 def add_category(name: str, icon: str = "tag") -> Optional[Dict[str, Any]]:
     conn = get_db_connection()
@@ -1278,8 +1382,7 @@ def count_items(
 ) -> int:
     """How many items get_items would list in all under the same filters, pages aside."""
     filters = _item_filters(category, is_starred, is_read, origin, kind, archived)
-    with closing(get_db_connection()) as conn:
-        conn.create_function("item_kind", 2, item_kind, deterministic=True)
+    with read_connection() as conn:
         cursor = conn.cursor()
         words = search_words(query)
         if words:
@@ -1309,47 +1412,38 @@ def get_items(
     if sort not in ITEM_SORTS:
         raise ValueError(f"unknown sort order: {sort!r}")
     filters = _item_filters(category, is_starred, is_read, origin, kind, archived)
-    conn = get_db_connection()
-    conn.create_function("item_kind", 2, item_kind, deterministic=True)
-    cursor = conn.cursor()
+    with read_connection() as conn:
+        cursor = conn.cursor()
+        # A query of nothing but quotes or spaces has no words: it lists like no query at all.
+        words = search_words(query)
+        if words:
+            # Ranked by relevance (see _search_statement); the list below is ordered by date.
+            db_rows = _search_items(cursor, words, filters, limit, offset, include_body=include_body)
+        else:
+            conditions, params = filters
+            # rowid breaks ties, so items saved in the same instant keep one order across pages.
+            direction = "ASC" if sort == "oldest" else "DESC"
+            cursor.execute(f"""
+                SELECT {_item_select_expr(include_body)},
+                       (SELECT COUNT(*) FROM item_citations WHERE target_item_id = i.id) AS citations_count,
+                       (SELECT COUNT(*) FROM item_citations WHERE source_parent_id = i.id) AS sub_entities_count
+                FROM items i
+                WHERE {" AND ".join(conditions) or "1=1"}
+                ORDER BY COALESCE(NULLIF(i.updated_at, ''), i.created_at) {direction}, i.rowid {direction}
+                LIMIT :limit OFFSET :offset
+            """, {**params, "limit": limit, "offset": offset})
+            db_rows = cursor.fetchall()
+    return [_hydrate_item_row(r) for r in db_rows]
 
-    # A query of nothing but quotes or spaces has no words: it lists like no query at all.
-    words = search_words(query)
-    if words:
-        # Ranked by relevance (see _search_statement); the list below is ordered by date.
-        db_rows = _search_items(cursor, words, filters, limit, offset, include_body=include_body)
-    else:
-        conditions, params = filters
-        # rowid breaks ties, so items saved in the same instant keep one order across pages.
-        direction = "ASC" if sort == "oldest" else "DESC"
-        cursor.execute(f"""
-            SELECT {_item_select_expr(include_body)},
+def get_item_by_id(item_id: str) -> Optional[Dict[str, Any]]:
+    with read_connection() as conn:
+        row = conn.execute(f"""
+            SELECT {_item_select_expr(True)},
                    (SELECT COUNT(*) FROM item_citations WHERE target_item_id = i.id) AS citations_count,
                    (SELECT COUNT(*) FROM item_citations WHERE source_parent_id = i.id) AS sub_entities_count
             FROM items i
-            WHERE {" AND ".join(conditions) or "1=1"}
-            ORDER BY COALESCE(NULLIF(i.updated_at, ''), i.created_at) {direction}, i.rowid {direction}
-            LIMIT :limit OFFSET :offset
-        """, {**params, "limit": limit, "offset": offset})
-        db_rows = cursor.fetchall()
-
-    rows = [_hydrate_item_row(r) for r in db_rows]
-
-    conn.close()
-    return rows
-
-def get_item_by_id(item_id: str) -> Optional[Dict[str, Any]]:
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(f"""
-        SELECT {_item_select_expr(True)},
-               (SELECT COUNT(*) FROM item_citations WHERE target_item_id = i.id) AS citations_count,
-               (SELECT COUNT(*) FROM item_citations WHERE source_parent_id = i.id) AS sub_entities_count
-        FROM items i
-        WHERE i.id = ?
-    """, (item_id,))
-    row = cursor.fetchone()
-    conn.close()
+            WHERE i.id = ?
+        """, (item_id,)).fetchone()
     if not row:
         return None
     return _hydrate_item_row(row)
@@ -1611,22 +1705,21 @@ def bring_back_resent_item(item: Dict[str, Any]) -> Dict[str, Any]:
 def get_status_counts() -> Dict[str, int]:
     """Counts for the sidebar and the bots. Every count but `archived` leaves archived
     items out, as the lists do."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
     unmerged = "(merged_into_id IS NULL OR merged_into_id = '')"
     visible = f"{unmerged} AND archived_at IS NULL"
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_read = 0 AND {curated_sql('items')}")
-    inbox = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_starred = 1")
-    starred = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND origin = 'radar' AND is_read = 0 "
-                   f"AND NOT {kept_by_owner_sql('items')}")
-    radar = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible}")
-    total = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM items WHERE {unmerged} AND archived_at IS NOT NULL")
-    archived = cursor.fetchone()[0]
-    conn.close()
+    with read_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_read = 0 AND {curated_sql('items')}")
+        inbox = cursor.fetchone()[0]
+        cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND is_starred = 1")
+        starred = cursor.fetchone()[0]
+        cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible} AND origin = 'radar' AND is_read = 0 "
+                       f"AND NOT {kept_by_owner_sql('items')}")
+        radar = cursor.fetchone()[0]
+        cursor.execute(f"SELECT COUNT(*) FROM items WHERE {visible}")
+        total = cursor.fetchone()[0]
+        cursor.execute(f"SELECT COUNT(*) FROM items WHERE {unmerged} AND archived_at IS NOT NULL")
+        archived = cursor.fetchone()[0]
     return {"inbox": inbox, "starred": starred, "archived": archived, "radar": radar, "total": total}
 
 # ── Radar Sources & Recommender DAO ──────────────────────────
@@ -2199,36 +2292,29 @@ def save_citation(data: Dict[str, Any]) -> str:
 
 def get_citations_for_target(target_item_id: str) -> List[Dict[str, Any]]:
     """Return all parent digests/videos that cited this target item"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT c.id AS citation_id, c.mention_context, c.created_at AS cited_at,
-               i.id AS parent_id, i.title_l1 AS parent_title, i.url AS parent_url, 
-               i.source_type AS parent_source_type, i.cover_image AS parent_cover,
-               i.author AS parent_author
-        FROM item_citations c
-        JOIN items i ON c.source_parent_id = i.id
-        WHERE c.target_item_id = ?
-        ORDER BY c.created_at DESC
-    """, (target_item_id,))
-    rows = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-    return rows
+    with read_connection() as conn:
+        return [dict(r) for r in conn.execute("""
+            SELECT c.id AS citation_id, c.mention_context, c.created_at AS cited_at,
+                   i.id AS parent_id, i.title_l1 AS parent_title, i.url AS parent_url,
+                   i.source_type AS parent_source_type, i.cover_image AS parent_cover,
+                   i.author AS parent_author
+            FROM item_citations c
+            JOIN items i ON c.source_parent_id = i.id
+            WHERE c.target_item_id = ?
+            ORDER BY c.created_at DESC
+        """, (target_item_id,)).fetchall()]
 
 def get_sub_entities_for_parent(source_parent_id: str) -> List[Dict[str, Any]]:
     """Return all sub-projects cited/unpacked by this parent digest"""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT c.id AS citation_id, c.target_item_id, c.target_canonical_url, c.target_name, c.mention_context,
-               i.title_l1, i.summary_l1, i.tech_tags, i.category_name, i.cover_image, i.url AS item_url
-        FROM item_citations c
-        LEFT JOIN items i ON c.target_item_id = i.id
-        WHERE c.source_parent_id = ?
-        ORDER BY c.created_at ASC
-    """, (source_parent_id,))
-    rows = [dict(r) for r in cursor.fetchall()]
-    conn.close()
+    with read_connection() as conn:
+        rows = [dict(r) for r in conn.execute("""
+            SELECT c.id AS citation_id, c.target_item_id, c.target_canonical_url, c.target_name, c.mention_context,
+                   i.title_l1, i.summary_l1, i.tech_tags, i.category_name, i.cover_image, i.url AS item_url
+            FROM item_citations c
+            LEFT JOIN items i ON c.target_item_id = i.id
+            WHERE c.source_parent_id = ?
+            ORDER BY c.created_at ASC
+        """, (source_parent_id,)).fetchall()]
     for r in rows:
         if r.get("tech_tags"):
             try:

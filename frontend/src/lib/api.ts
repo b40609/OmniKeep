@@ -242,6 +242,15 @@ export interface TriageView {
 
 let apiKey = ''
 let authVersion = 0
+/** The session whose key the server refused; -1 until one is. */
+let refusedVersion = -1
+
+/** The server refused the key of the current session `version`: sign it out and ask for a login, once. */
+function refuseSession(version: number) {
+  refusedVersion = version
+  setApiKey('')
+  window.dispatchEvent(new Event('omnikeep-auth-required'))
+}
 
 export function setApiKey(value: string) {
   if (apiKey !== value) authVersion++
@@ -268,10 +277,12 @@ async function request<T>(
     ...init,
     headers: { 'Content-Type': 'application/json', ...init?.headers, Authorization: `Bearer ${apiKey}` },
   })
-  ensureCurrentSession()
-  if (res.status === 401) {
-    setApiKey('')
-    window.dispatchEvent(new Event('omnikeep-auth-required'))
+  if (res.status === 401 && version === authVersion) {
+    refuseSession(version)
+  } else if (res.status !== 401 || version !== refusedVersion) {
+    // Requests sent together with a key the server refuses all hear 401. The first signs the
+    // session out; the others report the refusal as it is, not as a session that changed.
+    ensureCurrentSession()
   }
   if (!res.ok) {
     let detail = `HTTP ${res.status}`
@@ -367,8 +378,15 @@ export function analyzeItem(id: number | string): Promise<{ success: boolean; it
   return request(`/api/items/${id}/analyze`, { method: 'POST' })
 }
 
+/** One item in full, but for `related_items` and `graph`: each costs the server a vector search, and
+ *  the reader asks for them on their own (getItemRelated) so that the article does not wait. */
 export function getItem(id: number | string): Promise<Item> {
-  return request<Item>(`/api/items/${id}`)
+  return request<Item>(`/api/items/${id}?related=false`)
+}
+
+/** What the reader shows under 相關收藏 and 關聯圖. */
+export function getItemRelated(id: number | string): Promise<Required<Pick<Item, 'related_items' | 'graph'>>> {
+  return request(`/api/items/${id}/related`)
 }
 
 export function patchItem(id: number, patch: Partial<Pick<Item, 'is_read' | 'is_starred' | 'category_name'>>): Promise<Item> {
@@ -752,8 +770,20 @@ export function importEnvSettings(): Promise<SettingsSnapshot> {
   return request<SettingsSnapshot>('/api/settings/import-env', { method: 'POST' })
 }
 
+/** Asked by several components as the page opens: callers that ask while an answer is on its way share it. */
+let serviceStatusAsked: { session: number; answer: Promise<ServiceStatus> } | null = null
 export function getServiceStatus(): Promise<ServiceStatus> {
-  return request<ServiceStatus>('/api/settings/status')
+  // An answer on its way to a session that has ended is refused when it arrives: not shared with the next one.
+  if (serviceStatusAsked?.session !== authVersion) {
+    const asked = {
+      session: authVersion,
+      answer: request<ServiceStatus>('/api/settings/status').finally(() => {
+        if (serviceStatusAsked === asked) serviceStatusAsked = null
+      }),
+    }
+    serviceStatusAsked = asked
+  }
+  return serviceStatusAsked.answer
 }
 
 /** Newest first; pass the last id seen as `before` for the next page. */
@@ -829,10 +859,7 @@ export async function fetchItemCover(itemId: number | string): Promise<CoverAnsw
   const res = await fetch(`/api/items/${encodeURIComponent(String(itemId))}/cover`, {
     headers: { Authorization: `Bearer ${apiKey}` },
   })
-  if (res.status === 401 && version === authVersion) {
-    setApiKey('')
-    window.dispatchEvent(new Event('omnikeep-auth-required'))
-  }
+  if (res.status === 401 && version === authVersion) refuseSession(version)
   if (res.status !== 200) {
     const seconds = Number(res.headers.get('Retry-After') ?? '')
     return { kind: 'none', retryAfter: res.status === 204 && Number.isFinite(seconds) && seconds > 0 ? seconds : null }

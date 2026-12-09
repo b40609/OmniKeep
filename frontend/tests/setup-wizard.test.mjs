@@ -133,6 +133,7 @@ async function loadComponent(path) {
         let value = '{}'
         if (specifier.endsWith('/api')) value = `(...args) => globalThis.__wizard.api.${name}(...args)`
         else if (name === 'useUiStore') value = '() => globalThis.__wizard.ui'
+        else if (name === 'useItemsStore') value = '() => globalThis.__wizard.items'
         else if (name === 'toast') value = '({ success() {}, error: (...a) => globalThis.__wizard.errors.push(a) })'
         mocks.push(`export const ${name} = ${value}`)
       }
@@ -158,9 +159,10 @@ function context(status = { services: {}, needs_setup: true, undecryptable: [] }
       showSetupWizard: false, showSettingsModal: false, settingsVersion: 0,
       openSettings(tab, card, block) { ctx.opened = tab; ctx.openedBlock = block }, openAdd() { ctx.addOpened = true },
     }),
+    // The counts signing in loaded (App.vue login): the wizard reads them, it does not ask again.
+    items: reactive({ stats: { inbox: total, starred: 0, archived: 0, radar: 0, total } }),
     api: {
       getServiceStatus: async () => status,
-      getStats: async () => ({ inbox: total, starred: 0, archived: 0, radar: 0, total }),
       getAiFeatures: async () => ({ features: FEATURES, summary: null }),
       getAiCatalog: async () => ({ verified: '2026-11-05', cards: CARDS }),
       testAiDraft: async (draft) => { ctx.tests.push(draft); return ctx.nextTest },

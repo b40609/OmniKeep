@@ -8,6 +8,7 @@ import AnalysisTab from './AnalysisTab.vue'
 import ReaderTab from './ReaderTab.vue'
 import ReadingProgress from './ReadingProgress.vue'
 import * as api from '@/lib/api'
+import { openItem } from '@/lib/openItem'
 import { sourceName } from '@/lib/wall'
 import { useUiStore } from '@/stores/ui'
 import { useItemsStore } from '@/stores/items'
@@ -28,15 +29,19 @@ async function loadFull(id: number) {
   const request = ++detailRequest
   fetchingFull.value = true
   detailError.value = ''
+  const still = () => request === detailRequest && ui.activeItem?.id === id
   try {
-    const full = await api.getItem(id)
-    if (request === detailRequest && ui.activeItem?.id === id) {
+    await openItem(() => api.getItem(id), () => api.getItemRelated(id), still, (full) => {
       ui.activeItem = full
+      fetchingFull.value = false
       // J/K or next/previous onto an item with no article text: show its analysis, not an empty reader tab
       if (ui.detailTab === 'reader' && !full.content_raw) ui.detailTab = 'analysis'
-    }
+    }, (related) => {
+      // onto the item as it is now: it may have been starred or analysed since it was shown
+      if (ui.activeItem) ui.activeItem = { ...ui.activeItem, ...related }
+    })
   } catch {
-    if (request === detailRequest && ui.activeItem?.id === id) detailError.value = '完整內容載入失敗，目前顯示已儲存的摘要。'
+    if (still()) detailError.value = '完整內容載入失敗，目前顯示已儲存的摘要。'
   } finally {
     if (request === detailRequest) fetchingFull.value = false
   }
@@ -87,6 +92,9 @@ onMounted(() => {
   }
 })
 onBeforeUnmount(() => {
+  // Closing the reader unmounts this pane before its watcher sees the item go: answers still on
+  // their way belong to it, and must not land in a pane opened after it, even on the same item.
+  detailRequest++
   ro?.disconnect()
   lgQuery?.removeEventListener?.('change', onLg)
   if (typeof window !== 'undefined') {
