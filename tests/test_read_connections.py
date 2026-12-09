@@ -400,9 +400,10 @@ async def test_the_list_answers_as_before_through_the_worker_thread():
     assert [c["name"] for c in categories.json()] == ["文章", "影片", "工具", "筆記"]
 
 
-async def test_one_item_comes_without_what_no_screen_shows_when_asked_so():
-    """The web reader passes related=false: related_items and graph each cost a vector search
-    and tag searches, and nothing on the screen shows them. Every other client gets them as before."""
+async def test_one_item_comes_without_what_is_related_when_asked_so():
+    """The web reader passes related=false and asks /related for related_items and graph at the same
+    time: they cost a vector search and tag searches each, and the item is not held up by them.
+    Every other client gets them in the item as before."""
     parent = _item("parent", tech_tags=["sqlite"])
     child = _item("child", tech_tags=["sqlite"])
     database.save_citation({"source_parent_id": parent, "target_item_id": child, "target_name": "child"})
