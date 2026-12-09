@@ -44,7 +44,7 @@
 
 `python scripts/perf_gate.py`（或 `cd frontend && npm run perf:gate`）會自己在臨時埠起一個 OmniKeep，資料庫是暫存資料夾裡的 1,500 筆合成資料（`OMNIKEEP_TESTING=1`，不讀 `.env`、不碰正在跑的服務），量完關掉並刪除。時間取自頁面自己的時鐘：從動作（開始導覽、按下指標或按鍵）到結果進到頁面後的下一個畫格。
 
-- `--no-gate` 只量不比；`--out result.json` 存數字；`--runs 7` 改次數；`--profiles desktop` 只跑一種。
+- `--no-gate` 只量不比；`--out result.json` 存數字；`--runs 7` 改次數；`--profiles desktop` 只跑一種（只比有量的設定的預算；第一版會把沒量的設定全算成失敗，第 1 輪審查抓到）。
 - 需要先 `npm run build`（量的是 `static/dist`）。
 - 比兩個版本：在另一個 worktree 把舊版建好，同一時段各跑一次；慢速手機要交替跑。
 
@@ -64,7 +64,8 @@
 2. **每個查詢都重開一條 SQLite 連線**。開一條要跑 5 個 PRAGMA 並重讀 schema，在這個資料庫上約 30 ms，清單頁一次請求開好幾條。唯讀查詢改走留著的連線（`app/database.py` 的 `read_connection()`）。
 3. **清單、統計、分類、設定狀態是 `async def` 卻直接跑同步的 SQLite**，一個慢查詢會擋住其他所有請求。改成一般的 `def`，FastAPI 會放到工作執行緒。
 4. **同一個請求打好幾次**。開頁時統計打 3 次、設定狀態打 2 次。設定精靈改讀已經載入的統計；設定狀態進行中的請求共用同一個。
-5. **打開一篇時算了畫面沒用到的東西**。`GET /api/items/{id}` 每次都算相關項目與知識圖（兩次向量搜尋加標籤搜尋），網頁版沒有任何畫面顯示它們。加了 `related=false`，網頁版帶這個參數；預設仍是 `true`，MCP 與其他呼叫者拿到的不變。
+5. **打開一篇時，文章要等相關收藏與關聯圖算完才出現**。`GET /api/items/{id}` 每次都在同一個回應裡算相關項目與知識圖（兩次向量搜尋加標籤搜尋），閱讀器的「相關收藏」與「關聯圖」用的就是它們。改成同時發兩個請求：`GET /api/items/{id}?related=false` 先回文章，新的 `GET /api/items/{id}/related` 回這兩項，到了再補進已顯示的文章（`frontend/src/lib/openItem.ts`）。`related` 預設仍是 `true`，MCP 與其他呼叫者拿到的不變。
+   第一版誤判「沒有畫面顯示它們」，直接不要了，等於把這兩塊拿掉；第 1 輪審查抓到，已改成上面的做法。
 6. **存取時間的寫入擋在回應前面**。搜尋與打開一篇會更新 `last_accessed_at`，改成回應送出後才寫（`BackgroundTasks`）。
 
 ## 常開唯讀連線：風險與測試保護
@@ -79,13 +80,16 @@
 |---|---|---|
 | 留著的連線看不到之後的寫入 | WAL 下每個讀交易開始時取最新快照；連線留著但不留交易 | `test_a_kept_connection_sees_what_was_written_after_it_was_opened`、`…_rolled_back_before_it_is_kept` |
 | 兩個請求共用一條連線 | 取用時從清單移除，還回來才能再被取用 | `test_readers_at_the_same_time_each_get_their_own_connection_and_only_a_few_are_kept` |
-| Windows 上開著的檔不能搬，還原備份會失敗 | `restore_backup` 搬檔前先 `close_kept_connections()` | `test_restore_closes_the_kept_connections_before_it_moves_the_database` |
-| 測試或設定換了資料庫路徑，讀到舊的檔 | 認檔比對；`tests/conftest.py` 每個測試結束時關閉 | `test_another_database_path_is_never_read_through_a_connection_to_the_old_one` |
+| Windows 上開著的檔不能搬，還原備份會失敗 | `restore_backup` 整段包在 `no_kept_connections()` 裡：開始時關掉閒置的，期間的讀取讀完就關，不留 | `test_restore_closes_the_kept_connections_before_it_moves_the_database`、`test_restore_succeeds_when_this_process_reads_the_database_while_the_backup_is_unpacked`、`test_no_connection_is_kept_while_the_database_file_is_being_replaced` |
+| 關閉時正在讀的連線，讀完又被放回去 | `close_kept_connections()` 每跑一次記一個號碼；借出時的號碼和還回時不同就關掉不留 | `test_a_connection_out_on_a_read_when_the_others_are_closed_is_closed_when_it_comes_back` |
+| 測試或設定換了資料庫路徑，讀到舊的檔 | 認檔比對；還回時再比一次，不是現在的檔就關掉；借用時掃過全部，不是現在的檔都關掉；`tests/conftest.py` 每個測試結束時關閉 | `test_another_database_path_is_never_read_through_a_connection_to_the_old_one`、`test_a_connection_to_the_old_file_is_closed_wherever_it_lies_among_the_kept_ones` |
 | 壞掉的連線被留下來重複使用 | 例外路徑一律關閉 | `test_a_connection_that_failed_is_closed_instead_of_kept` |
 | 服務結束時 WAL 沒收乾淨 | `lifespan` 結束時關閉全部 | `test_close_kept_connections_closes_them_all` |
 | 記憶體 | 上限 3 條 × 16 MB＝48 MB，只有用到才配置 | 同上「only a few are kept」 |
 
-每一項修改都做過還原測試：把那一行改回去，對應的測試必須轉紅（15 項還原、15 項轉紅）。第一版有 6 項還原後仍是綠的（「慢查詢不擋別人」的測試在阻塞 5 秒後照樣通過），已補上「在時限內放行」的斷言。
+每一項修改都做過還原測試：把那一行改回去，對應的測試必須轉紅。第一版 15 項還原，有 6 項還原後仍是綠的（「慢查詢不擋別人」的測試在阻塞 5 秒後照樣通過），已補上「在時限內放行」的斷言。第 1 輪審查的修正另做 23 項還原，23 項轉紅。
+
+「慢查詢不擋別人」的測試原本先等 50 ms 再發第二個請求，賭第一個請求已經進到慢的那一段；機器慢的時候賭輸，端點擋住事件迴圈也照樣通過（第 1 輪審查抓到）。現在改成等慢的那一段真的開始了才發。
 
 **還沒涵蓋的**：向量搜尋與寫入路徑仍各開各的連線；多個 worker 程序各有各的連線清單（目前正式站是單一程序）。
 

@@ -309,8 +309,8 @@ async def delete_deep_diagram(item_id: str):
 def get_item(
     item_id: str,
     background: BackgroundTasks,
-    related: bool = Query(True, description="Include related_items and graph. Each takes a vector search and "
-                                            "tag searches; the web reader shows neither and passes false"),
+    related: bool = Query(True, description="Include related_items and graph. Each takes a vector search and tag "
+                                            "searches; the web reader passes false and asks /related for them"),
 ):
     item = get_item_by_id(item_id)
     if not item:
@@ -326,6 +326,15 @@ def get_item(
     from app.eval.store import get_latest_evaluation_for_item
     item["latest_evaluation"] = get_latest_evaluation_for_item(item_id)
     return item
+
+@router.get("/{item_id}/related")
+def get_item_related(item_id: str):
+    """What the reader shows beside an item, asked for apart from it so that the item does not wait.
+    A plain def: both parts search the database, in a worker thread."""
+    if not get_item_by_id(item_id):
+        raise HTTPException(status_code=404, detail="Item not found")
+    return {"related_items": get_related_items(item_id, limit=4), "graph": get_item_knowledge_graph(item_id)}
+
 
 @router.get("/{item_id}/graph")
 async def get_item_graph_endpoint(item_id: str):

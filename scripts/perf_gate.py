@@ -398,10 +398,15 @@ def measure(base: str, key: str, runs: int, profiles: list[str]) -> tuple[dict[s
 
 
 def over_budget(results: dict[str, dict[str, float]], budget: dict[str, dict[str, float]]) -> list[str]:
-    """Every budgeted number that came out worse. `scroll_fps` is a floor; everything else a ceiling."""
+    """Every budgeted number that came out worse, among the profiles that were measured (--profiles
+    can leave some out). `scroll_fps` is a floor; everything else a ceiling."""
     failures = []
     for profile, limits in budget.items():
         if profile.startswith("_"):
+            continue
+        if profile not in results:
+            if profile != "server" and profile not in PROFILES:
+                failures.append(f"{profile}: the budget names a profile that does not exist")
             continue
         for metric, limit in limits.items():
             value = results.get(profile, {}).get(metric)

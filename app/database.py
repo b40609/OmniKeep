@@ -44,6 +44,8 @@ _KEPT_READERS = 3
 _KEPT_READER_CACHE_KIB = 16000
 _readers: List[tuple] = []  # (which file, connection), idle ones only
 _readers_lock = threading.Lock()
+_readers_closed = 0  # times close_kept_connections() has run
+_readers_held_off = 0  # no_kept_connections() blocks open right now
 
 
 def _database_file() -> tuple:
@@ -61,17 +63,22 @@ def _database_file() -> tuple:
 @contextmanager
 def read_connection():
     """A connection for reading only, handed to one caller at a time and kept open for the
-    next. After an error it is closed, not kept."""
+    next. After an error it is closed, not kept; nor is it kept when the connections were
+    closed while it was out (a restore, the service stopping) or DATABASE_PATH is another
+    file by the time it comes back."""
     wanted = _database_file()
     conn = None
     stale = []
     with _readers_lock:
-        while _readers and conn is None:
-            file, kept = _readers.pop()
-            if file == wanted:
-                conn = kept
-            else:
+        closed_before = _readers_closed
+        for at in range(len(_readers) - 1, -1, -1):  # newest first; every one on another file goes
+            file, kept = _readers[at]
+            if file != wanted:
                 stale.append(kept)
+                del _readers[at]
+            elif conn is None:
+                conn = kept
+                del _readers[at]
     for old in stale:
         old.close()
     if conn is None:
@@ -86,20 +93,40 @@ def read_connection():
     except BaseException:
         conn.close()
         raise
-    with _readers_lock:
-        if len(_readers) < _KEPT_READERS:
-            _readers.append((wanted, conn))
-            return
+    if wanted == _database_file():
+        with _readers_lock:
+            if closed_before == _readers_closed and not _readers_held_off and len(_readers) < _KEPT_READERS:
+                _readers.append((wanted, conn))
+                return
     conn.close()
 
 
 def close_kept_connections() -> None:
-    """Close every idle kept connection: before the database file is moved or replaced
-    (an open file cannot be moved on Windows), and when the service stops."""
+    """Close every idle kept connection, and have those out on a read closed when they come
+    back: before the database file is moved or replaced (an open file cannot be moved on
+    Windows), and when the service stops."""
+    global _readers_closed
     with _readers_lock:
+        _readers_closed += 1
         kept, _readers[:] = list(_readers), []
     for _file, conn in kept:
         conn.close()
+
+
+@contextmanager
+def no_kept_connections():
+    """For as long as the database file is being moved or replaced: no idle connection is open
+    on it when the block starts, and a read that happens inside the block closes its
+    connection as reads did before connections were kept."""
+    global _readers_held_off
+    with _readers_lock:
+        _readers_held_off += 1
+    try:
+        close_kept_connections()
+        yield
+    finally:
+        with _readers_lock:
+            _readers_held_off -= 1
 
 
 def init_db():

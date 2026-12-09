@@ -16,7 +16,7 @@ const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toStr
 let moduleId = 0
 
 // Rule modules with no runtime imports are loaded for real, so components run the actual rules.
-const REAL = { '@/lib/addInput': 'lib/addInput.ts', '@/lib/omnibox': 'lib/omnibox.ts', '@/lib/wall': 'lib/wall.ts', '@/lib/experiments': 'lib/experiments.ts' }
+const REAL = { '@/lib/addInput': 'lib/addInput.ts', '@/lib/omnibox': 'lib/omnibox.ts', '@/lib/wall': 'lib/wall.ts', '@/lib/experiments': 'lib/experiments.ts', '@/lib/openItem': 'lib/openItem.ts' }
 const realUrls = {}
 async function realModule(specifier) {
   if (!realUrls[specifier]) {
@@ -47,7 +47,7 @@ async function loadSource(path) {
       const bindings = statement.importClause?.namedBindings
       const names = bindings && ts.isNamedImports(bindings)
         ? bindings.elements.map(binding => (binding.propertyName || binding.name).text)
-        : ['getItems', 'getItemsPage', 'searchSemantic', 'getItem', 'getStats', 'getCategories', 'ingest', 'setArchived', 'patchItem', 'logBehaviorEvent']
+        : ['getItems', 'getItemsPage', 'searchSemantic', 'getItem', 'getItemRelated', 'getStats', 'getCategories', 'ingest', 'setArchived', 'patchItem', 'logBehaviorEvent']
       for (const name of names) {
         let value = '() => undefined'
         if (specifier.endsWith('/api')) value = `(...args) => globalThis.__uiTest.api.${name}(...args)`
@@ -516,6 +516,45 @@ test('reader ignores stale detail responses and offers a retry after failure', a
     await view.state.loadFull(2)
     assert.equal(view.state.detailError, '')
     assert.equal(ctx.ui.activeItem.title_l1, '重新取得的文章')
+  } finally { view.unmount() }
+})
+
+test('reader shows the item first, then adds what is related to the item as it is by then', async () => {
+  const ctx = reset()
+  const item = deferred(), related = deferred(), stale = deferred()
+  const asked = []
+  ctx.api.getItem = (id) => { asked.push(`item ${id}`); return item.promise }
+  const unanswered = new Promise(() => {})
+  ctx.api.getItemRelated = (id) => { asked.push(`related ${id}`); return id === 1 ? related.promise : id === 2 ? stale.promise : unanswered }
+  ctx.ui.activeItem = { id: 1 }
+  const view = mount((await loadSource('components/reader/ReaderPane.vue')).default)
+  try {
+    assert.deepEqual(asked, ['item 1', 'related 1'])   // together: the item does not wait for the searches
+    item.resolve({ id: 1, title_l1: '文章', is_starred: 0 })
+    await item.promise
+    await nextTick()
+    assert.equal(ctx.ui.activeItem.title_l1, '文章')
+    assert.equal(view.state.fetchingFull, false)        // the article is readable; nothing spins for what follows
+    assert.equal(ctx.ui.activeItem.related_items, undefined)
+    ctx.ui.activeItem = { ...ctx.ui.activeItem, is_starred: 1 }   // starred while the searches run
+    related.resolve({ related_items: [{ id: 7 }], graph: { nodes: [{ id: 1 }, { id: 7 }], edges: [] } })
+    await related.promise
+    await nextTick(); await nextTick()
+    assert.deepEqual(ctx.ui.activeItem.related_items, [{ id: 7 }])
+    assert.equal(ctx.ui.activeItem.graph.nodes.length, 2)
+    assert.equal(ctx.ui.activeItem.is_starred, 1)       // added onto the item, not put in place of it
+
+    // What is related to an item the reader has left is not added to the one it is on now.
+    ctx.api.getItem = async (id) => ({ id, title_l1: `文章 ${id}` })
+    ctx.ui.activeItem = { id: 2 }
+    await nextTick(); await nextTick()
+    ctx.ui.activeItem = { id: 3 }
+    await nextTick(); await nextTick()
+    stale.resolve({ related_items: [{ id: 99 }], graph: { nodes: [], edges: [] } })
+    await stale.promise
+    await nextTick(); await nextTick()
+    assert.equal(ctx.ui.activeItem.id, 3)
+    assert.equal(ctx.ui.activeItem.related_items, undefined)
   } finally { view.unmount() }
 })
 

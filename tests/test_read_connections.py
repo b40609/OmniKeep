@@ -181,36 +181,142 @@ def test_close_kept_connections_closes_them_all():
         kept.execute("SELECT 1")
 
 
+def _reading_until(let_go):
+    """A thread inside read_connection() until `let_go` is set; returns it with its connection."""
+    inside, held = threading.Event(), []
+
+    def read():
+        with database.read_connection() as conn:
+            conn.execute("SELECT COUNT(*) FROM items").fetchone()
+            held.append(conn)
+            inside.set()
+            let_go.wait(timeout=10)
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    assert inside.wait(timeout=10)
+    return thread, held[0]
+
+
+def test_a_connection_out_on_a_read_when_the_others_are_closed_is_closed_when_it_comes_back():
+    """close_kept_connections() is called so that nothing holds the file. A read that was under
+    way must not put its connection back among the kept ones afterwards."""
+    let_go = threading.Event()
+    thread, held = _reading_until(let_go)
+
+    database.close_kept_connections()
+    let_go.set()
+    thread.join(timeout=10)
+
+    assert _kept() == []
+    with pytest.raises(sqlite3.ProgrammingError):
+        held.execute("SELECT 1")
+    assert _titles() == [] and len(_kept()) == 1  # and the next read keeps its connection as usual
+
+
+def test_a_connection_to_the_old_file_is_closed_wherever_it_lies_among_the_kept_ones(isolated_runtime, monkeypatch):
+    """A read that began before DATABASE_PATH changed comes back after it: its connection is
+    not kept. And one that did get in under a connection to the new file is closed by the
+    next read, not left there holding the old file."""
+    _item("in the first database")
+    first = settings.DATABASE_PATH
+    let_go = threading.Event()
+    thread, held = _reading_until(let_go)
+
+    monkeypatch.setattr(settings, "DATABASE_PATH", str(isolated_runtime / "other.db"))
+    database.init_db()
+    _item("in the second database")
+    assert _titles() == ["in the second database"]
+    let_go.set()
+    thread.join(timeout=10)
+
+    assert [file[0] for file, _conn in database._readers] == [os.path.abspath(settings.DATABASE_PATH)]
+    with pytest.raises(sqlite3.ProgrammingError):
+        held.execute("SELECT 1")
+
+    # However one got there: under a connection to the file in use, where the newest-first search stops.
+    stale = sqlite3.connect(first, check_same_thread=False)
+    database._readers.insert(0, ((os.path.abspath(first), 0, 0), stale))
+    assert _titles() == ["in the second database"]
+    assert [file[0] for file, _conn in database._readers] == [os.path.abspath(settings.DATABASE_PATH)]
+    with pytest.raises(sqlite3.ProgrammingError):
+        stale.execute("SELECT 1")
+
+
+def test_no_connection_is_kept_while_the_database_file_is_being_replaced():
+    database.get_items()
+    (kept,) = _kept()
+
+    with database.no_kept_connections():
+        with pytest.raises(sqlite3.ProgrammingError):  # closed as the block began
+            kept.execute("SELECT 1")
+        assert _titles() == [] and _kept() == []  # a read in here opens and closes its own
+        with database.no_kept_connections():
+            pass
+        assert _titles() == [] and _kept() == []  # still held off: the outer block has not ended
+
+    assert _titles() == [] and len(_kept()) == 1
+
+
+def test_restore_succeeds_when_this_process_reads_the_database_while_the_backup_is_unpacked(monkeypatch):
+    """On Windows the move fails while any connection is open on the file."""
+    monkeypatch.setattr(settings, "BACKUP_SINK", "local")
+    _item("kept")
+    archive = backup.run_backup()["file_path"]
+    _item("saved after the backup")
+    let_go = threading.Event()
+    thread, _held = _reading_until(let_go)  # under way when the restore begins
+    unpack = backup._stage_database
+
+    def unpack_while_read(source, staging):
+        staged = unpack(source, staging)
+        let_go.set()
+        thread.join(timeout=10)
+        assert _titles() == ["kept", "saved after the backup"]  # and one more read, start to finish
+        return staged
+
+    monkeypatch.setattr(backup, "_stage_database", unpack_while_read)
+
+    result = backup.restore_backup(archive)
+
+    assert result["items"] == 1
+    assert _titles() == ["kept"]
+
+
 def _client():
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
                        headers={"Authorization": f"Bearer {settings.API_KEY}"})
 
 
-@pytest.mark.parametrize("path, target", [
-    ("/api/items/stats", "app.routers.items.get_status_counts"),
-    ("/api/items?limit=5", "app.routers.items.get_items"),
-    ("/api/categories", "app.routers.categories.get_all_categories"),
-    ("/api/settings/status", "app.routers.settings._needs_setup"),
+@pytest.mark.parametrize("path, target, answer", [
+    ("/api/items/stats", "app.routers.items.get_status_counts", 200),
+    ("/api/items?limit=5", "app.routers.items.get_items", 200),
+    ("/api/categories", "app.routers.categories.get_all_categories", 200),
+    ("/api/items/no-such-item/related", "app.routers.items.get_item_by_id", 404),
+    ("/api/settings/status", "app.routers.settings._needs_setup", 200),
     # The check of the login browser's port: a blocking connect, here one that finds nothing.
-    ("/api/session/status", "app.routers.session._cdp_reachable"),
+    ("/api/session/status", "app.routers.session._cdp_reachable", 200),
 ])
-async def test_a_slow_read_does_not_hold_up_the_other_requests(path, target, monkeypatch):
+async def test_a_slow_read_does_not_hold_up_the_other_requests(path, target, answer, monkeypatch):
     """The read blocks until the second request has been answered. Run on the event loop it
     would block the loop itself: the second request would be answered only after the read
     gave up waiting."""
-    release = threading.Event()
+    reading, release = threading.Event(), threading.Event()
     released_in_time = []
     module, _, name = target.rpartition(".")
     original = getattr(__import__(module, fromlist=[name]), name)
 
     def slow(*args, **kwargs):
+        reading.set()
         released_in_time.append(release.wait(timeout=5))
         return False if name == "_cdp_reachable" else original(*args, **kwargs)
 
     monkeypatch.setattr(target, slow)
     async with _client() as client:
         blocked = asyncio.create_task(client.get(path))
-        await asyncio.sleep(0.05)
+        # Not a guess at how long the request takes to get there: the second request is sent once
+        # the read has begun. Waited for off the loop, where a read on the loop can begin as well.
+        assert await asyncio.to_thread(reading.wait, 10)
         try:
             other = await asyncio.wait_for(client.get("/health"), timeout=10)
             still_reading = not blocked.done()
@@ -219,7 +325,7 @@ async def test_a_slow_read_does_not_hold_up_the_other_requests(path, target, mon
         slow_answer = await blocked
 
     assert other.status_code == 200 and still_reading
-    assert slow_answer.status_code == 200
+    assert slow_answer.status_code == answer
     assert released_in_time == [True]  # the read was let go by the other request's answer, not by its timeout
 
 
@@ -261,5 +367,22 @@ async def test_one_item_comes_without_what_no_screen_shows_when_asked_so():
     assert {key: full[key] for key in same} == {key: lean[key] for key in same}
     assert [node["id"] for node in full["graph"]["nodes"]][:2] == [parent, child]
     assert isinstance(full["related_items"], list)
+    assert missing.status_code == 404
+
+
+async def test_what_is_related_to_an_item_can_be_asked_for_apart_from_it():
+    """The web reader shows 相關收藏 and 關聯圖 from this answer; it is the same as in the item's own."""
+    parent = _item("parent", tech_tags=["sqlite"])
+    child = _item("child", tech_tags=["sqlite"])
+    database.save_citation({"source_parent_id": parent, "target_item_id": child, "target_name": "child"})
+    async with _client() as client:
+        related = await client.get(f"/api/items/{parent}/related")
+        full = (await client.get(f"/api/items/{parent}")).json()
+        missing = await client.get("/api/items/no-such-item/related")
+
+    assert related.status_code == 200 and set(related.json()) == {"related_items", "graph"}
+    assert related.json() == {"related_items": full["related_items"], "graph": full["graph"]}
+    assert [item["id"] for item in related.json()["related_items"]] == [child]
+    assert [node["id"] for node in related.json()["graph"]["nodes"]][:2] == [parent, child]
     assert missing.status_code == 404
     assert _one(parent)["last_accessed_at"]  # opening an item still records the access
