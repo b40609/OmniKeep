@@ -49,15 +49,141 @@ def _address(source: str, start: int) -> tuple[list[str], int]:
     return paths, at
 
 
+_CLOSE = {"(": ")", "[": "]", "{": "}"}
+
+
+def _regex_end(source: str, at: int) -> int | None:
+    """Just past the regular expression literal that opens at `at`, if a `/` there opens one."""
+    before = source[:at].rstrip()[-1:]
+    if source.startswith(("//", "/*"), at) or (before and before not in "(,=:[!&|?{};+-"):
+        return None
+    end, in_class = at + 1, False
+    while in_class or source[end] != "/":
+        if source[end] == "\\":
+            end += 1
+        elif source[end] == "[":
+            in_class = True
+        elif source[end] == "]":
+            in_class = False
+        end += 1
+    return end + 1
+
+
+def _next(source: str, at: int) -> int:
+    """Past the character at `at`, or past the whole bracket, string, comment or regular expression that opens there."""
+    if source[at] in "([{'\"`":
+        return _end(source, at)
+    if source.startswith("//", at):
+        return source.index("\n", at)
+    if source.startswith("/*", at):
+        return source.index("*/", at) + 2
+    if source[at] == "/":
+        return _regex_end(source, at) or at + 1
+    return at + 1
+
+
+def _end(source: str, at: int) -> int:
+    """Just past the bracket, string or template literal that opens at `at`."""
+    opener = source[at]
+    if opener in "'\"`":
+        end = at + 1
+        while source[end] != opener:
+            if source[end] == "\\":
+                end += 2
+            elif opener == "`" and source.startswith("${", end):
+                end = _end(source, end + 1)
+            else:
+                end += 1
+        return end + 1
+    close, end = _CLOSE[opener], at + 1
+    while source[end] != close:
+        end = _next(source, end)
+    return end + 1
+
+
+def _arguments(source: str, at: int) -> list[str]:
+    """The arguments of the call whose `(` is at `at` (or the entries of the object whose `{` is), as written."""
+    close, args, start, end = _end(source, at) - 1, [], at + 1, at + 1
+    while end < close:
+        if source[end] == ",":
+            args.append(source[start:end].strip())
+            start = end = end + 1
+        else:
+            end = _next(source, end)
+    args.append(source[start:close].strip())
+    return [arg for arg in args if arg]
+
+
+def _body(source: str, name: str) -> str | None:
+    """The source of `function name` in api.ts, which ends where a line starts with "}"."""
+    found = re.search(rf"^(?:export )?(?:async )?function {name}\b", source, flags=re.MULTILINE)
+    return source[found.start():source.index("\n}", found.start()) + 2] if found else None
+
+
+def _paths(source: str, address: str) -> list[str] | None:
+    """The paths the first argument of a request can stand for, or None when this test cannot tell."""
+    if address[:1] in "'\"`" and address[1:].startswith("/api/"):
+        paths, end = _address(address, 1)
+        return paths if end == len(address) - 1 else None  # a literal and nothing added to it
+    helper = re.fullmatch(r"(\w+)\(.*\)", address, flags=re.DOTALL)
+    body = _body(source, helper.group(1)) if helper else None
+    if body is None:
+        return None
+    paths = [path for found in re.finditer(r"""['"`](?=/api/)""", body) for path in _address(body, found.end())[0]]
+    return paths or None
+
+
+def _method(options: str | None) -> str | None:
+    """GET when a request has no options; the method written in them; None when they are not written out."""
+    if options is None or options == "undefined":
+        return "GET"
+    if not options.startswith("{"):
+        return None
+    method = "GET"
+    for entry in _arguments(options, 0):
+        if entry.startswith("..."):
+            return None
+        if re.match(r"method\b", entry):
+            written = re.fullmatch(r"""method\s*:\s*['"]([A-Z]+)['"]""", entry)
+            if not written:
+                return None
+            method = written.group(1)
+    return method
+
+
 def web_app_calls(source: str) -> set[tuple[str, str]]:
-    """(method, path) for every request written in api.ts."""
-    calls = set()
-    for found in re.finditer(r"""['"`](?=/api/)""", source):
-        paths, end = _address(source, found.end())
-        # The options of the same call follow the address, and every function in api.ts ends at "\n}".
-        rest = source[end:]
-        method = _METHOD.search(rest[:rest.index("\n}")] if "\n}" in rest else rest)
-        calls.update((method.group(1) if method else "GET", path.split("?")[0].rstrip("/")) for path in paths)
+    """(method, path) for every request written in api.ts: each call of `request` or `fetch`.
+
+    A call whose address or method this test cannot read fails it, so that no request goes unseen:
+    write the address as a literal (or return one from a function in api.ts) and the method in
+    the options of the call itself."""
+    defined = re.search(r"^async function request\b", source, flags=re.MULTILINE)
+    own = range(defined.start(), source.index("\n}", defined.start())) if defined else range(0)
+    calls, unread = set(), []
+    for found in re.finditer(r"(?<![\w.$])(?:request|fetch)\s*(?=[<(])", source):
+        if found.start() in own:
+            continue  # request itself, and the fetch it makes for every call above
+        at = found.end()
+        if source[at] == "<":  # the type of the answer
+            depth = 0
+            while depth or at == found.end():
+                if source[at] in "{(['\"`":
+                    at = _end(source, at)
+                elif source.startswith("=>", at):
+                    at += 2
+                else:
+                    depth += {"<": 1, ">": -1}.get(source[at], 0)
+                    at += 1
+            while source[at].isspace():
+                at += 1
+        args = _arguments(source, at)
+        paths = _paths(source, args[0]) if args else None
+        method = _method(args[1] if len(args) > 1 else None)
+        if paths is None or method is None:
+            unread.append(" ".join(source[found.start():_end(source, at)].split())[:120])
+            continue
+        calls.update((method, path.split("?")[0].rstrip("/")) for path in paths)
+    assert unread == [], f"requests in api.ts whose address or method this test cannot read: {unread}"
     return calls
 
 
@@ -118,31 +244,59 @@ NO_CALLER_FOUND = {
 
 def test_reading_api_ts_finds_the_method_and_the_path_of_each_request():
     source = """
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, { ...init })
+  return res.json()
+}
 export function a(id: number) {
-  return request(`/api/items/${id}?related=false`)
+  return request<Item>(`/api/items/${id}?related=false`)
 }
 export function b(archived: boolean, target: object) {
-  return request(`/api/items/${archived ? 'archive' : 'unarchive'}`, { method: 'POST', body: JSON.stringify(target) })
+  return request<{ ok: boolean; at: Record<string, number> }>(`/api/items/${archived ? 'archive' : 'unarchive'}`, { method: 'POST', body: JSON.stringify(target) })
 }
-export function c(qs: string) {
+function query(qs: string): string {
   return `/api/items${qs ? `?${qs}` : ''}`
 }
-export function d(id: number) {
-  return request(`/api/rules/${id}`, {
-    method: 'DELETE',
-  })
+export function c(qs: string) {
+  return request<Item[]>(query(qs))
 }
-export function e() {
-  return request('/api/items/stats')
+export function d(id: number) {
+  return request(
+    `/api/rules/${encodeURIComponent(String(id))}`,
+    {
+      headers: { 'X-Note': 'method: GET' },
+      method: 'DELETE',
+    },
+  )
+}
+export async function e() {
+  const res = await fetch('/api/items/stats', { headers: { Authorization: 'Bearer x' } })
+  return res.json()
+}
+export function f() {
+  return request(query(''), { method: 'PUT' })
 }
 """
     assert web_app_calls(source) == {
         ("GET", "/api/items/*"), ("POST", "/api/items/archive"), ("POST", "/api/items/unarchive"), ("GET", "/api/items"),
-        ("DELETE", "/api/rules/*"), ("GET", "/api/items/stats")}
+        ("DELETE", "/api/rules/*"), ("GET", "/api/items/stats"), ("PUT", "/api/items")}
     assert _matches("/api/items/*", "/api/items/{item_id}") and _matches("/api/items/stats", "/api/items/stats")
     assert not _matches("/api/items/*", "/api/items") and not _matches("/api/items/*", "/api/items/{item_id}/cover")
     assert not _matches("/api/items/statz", "/api/items/{item_id}")  # a misspelt name is not an id
     assert not _matches("/api/items/*", "/api/items/stats") and not _matches("/api/item/*", "/api/items/{item_id}")
+
+
+@pytest.mark.parametrize("call", [
+    "const base = '/api'\n  return request(`${base}/items/stats`)",
+    "return request('/api/items/' + id)",
+    "return fetch(where)",
+    "const init = { method: 'PUT' }\n  return request('/api/items/stats', init)",
+    "return request(`/api/items/${id}`, { ...init })",
+    "return request(`/api/items/${id}`, { method: archived ? 'POST' : 'DELETE' })",
+])
+def test_a_request_whose_address_or_method_cannot_be_read_is_not_passed_over(call):
+    with pytest.raises(AssertionError, match="cannot read"):
+        web_app_calls(f"export function g(id: number, archived: boolean) {{\n  {call}\n}}\n")
 
 
 def test_every_address_the_web_app_asks_for_is_served():
