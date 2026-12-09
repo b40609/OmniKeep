@@ -11,7 +11,6 @@ import { getSessionStatus, getStats, setApiKey, logBehaviorEvent, checkLocalAuth
 import { asPairingCode } from '@/lib/pairing'
 import { onceAtATime } from '@/lib/localRetry'
 import { openWithKey } from '@/lib/signIn'
-import { whenIdle } from '@/lib/idle'
 import { linkedTarget, OPEN_LINK_MESSAGE } from '@/lib/push'
 import { readClipRequest } from '@/lib/bookmarklet'
 import { readOpenRouterCallback, takePendingOpenRouterOAuth } from '@/lib/openrouterOAuth'
@@ -32,8 +31,7 @@ import { watchForUpdates } from '@/lib/updateCheck'
 import { useMutations } from '@/composables/useMutations'
 
 // Lazy-load heavy reader, settings, evaluation workspace & secondary modals to keep mobile first paint fast.
-const loadReader = () => import('@/components/reader/ReaderPane.vue')
-const ReaderPane = defineAsyncComponent(loadReader)
+const ReaderPane = defineAsyncComponent(() => import('@/components/reader/ReaderPane.vue'))
 const SettingsPage = defineAsyncComponent(() => import('@/components/settings/SettingsPage.vue'))
 const EvaluationWorkspace = defineAsyncComponent(() => import('@/components/eval/EvaluationWorkspace.vue'))
 const BrainDialog = defineAsyncComponent(() => import('@/components/modals/BrainDialog.vue'))
@@ -104,8 +102,6 @@ async function login(explicitKey?: string, isAuto = false): Promise<boolean> {
     // Not waited for: its request takes most of a second when no login browser is running,
     // and the screen used to stay on the spinner until it answered.
     void maybeShowSessionHint()
-    // The reader's code is fetched while nothing else is going on: the first item opens without waiting for it.
-    whenIdle(() => { loadReader().catch(() => {}) })
     await checkOpenRouterOAuthCallback()
     await checkUrlParamIngest()
     if (openLinkedPanel(window.location.href)) {

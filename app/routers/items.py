@@ -95,6 +95,7 @@ async def search_semantic(
 
 @router.get("", response_model=List[Dict[str, Any]])
 def list_items(
+    background: BackgroundTasks,
     category: Optional[str] = Query(None, description="Category filter"),
     q: Optional[str] = Query(None, description="Full-text search query"),
     starred: Optional[bool] = Query(None, description="Filter starred items only"),
@@ -109,7 +110,6 @@ def list_items(
     include_body: bool = Query(True, description="Include deep_analysis and content_raw; pass false for compact list views"),
     archived: ArchivedScope = Query("exclude", description="exclude: leave archived items out (the default); include: list them too; only: list nothing else (the 封存 view)"),
     response: Response = None,
-    background: BackgroundTasks = None,
 ):
     filters = dict(category=category, query=q, is_starred=starred, is_read=read, origin=origin, kind=kind)
     # The body stays a plain list for existing clients; the size of the whole result

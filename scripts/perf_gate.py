@@ -413,7 +413,7 @@ def over_budget(results: dict[str, dict[str, float]], budget: dict[str, dict[str
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("--seed-only", type=int, metavar="N", help=argparse.SUPPRESS)
     parser.add_argument("--items", type=int, default=1500, help="made-up items in the throwaway database")
     parser.add_argument("--runs", type=int, default=5, help="browser runs per profile; the median is reported")

@@ -23,6 +23,12 @@ def _titles():
     return sorted(item["title_l1"] for item in database.get_items())
 
 
+def _one(item_id):
+    item = database.get_item_by_id(item_id)
+    assert item is not None
+    return item
+
+
 def _kept():
     return [conn for _file, conn in database._readers]
 
@@ -51,7 +57,7 @@ def test_a_kept_connection_sees_what_was_written_after_it_was_opened():
 
     assert _titles() == ["second"]
     assert database.count_items(archived="only") == 1
-    assert database.get_item_by_id(first)["is_starred"] == 1
+    assert _one(first)["is_starred"] == 1
     assert database.get_status_counts() == {"inbox": 1, "starred": 0, "archived": 1, "radar": 0, "total": 1}
 
 
@@ -230,7 +236,7 @@ async def test_the_list_answers_as_before_through_the_worker_thread():
     assert listed.headers["X-Total-Count"] == "2" and "X-Archived-Count" not in listed.headers
     assert [item["id"] for item in searched.json()] == [first]
     assert searched.headers["X-Total-Count"] == "1" and searched.headers["X-Archived-Count"] == "0"
-    assert database.get_item_by_id(first)["last_accessed_at"]  # a search still records the access
+    assert _one(first)["last_accessed_at"]  # a search still records the access
     assert stats.json() == {"inbox": 2, "starred": 1, "archived": 0, "radar": 0, "total": 2}
     assert [c["name"] for c in categories.json()] == ["文章", "影片", "工具", "筆記"]
 
@@ -256,4 +262,4 @@ async def test_one_item_comes_without_what_no_screen_shows_when_asked_so():
     assert [node["id"] for node in full["graph"]["nodes"]][:2] == [parent, child]
     assert isinstance(full["related_items"], list)
     assert missing.status_code == 404
-    assert database.get_item_by_id(parent)["last_accessed_at"]  # opening an item still records the access
+    assert _one(parent)["last_accessed_at"]  # opening an item still records the access
