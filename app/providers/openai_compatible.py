@@ -83,18 +83,64 @@ def json_part(raw: str) -> str:
     A fence counts only when the answer starts with it: an analysis carries ```arch / ```flow blocks
     inside its strings, and taking the first fence anywhere handed back the diagram's source instead
     of the object. Every analysis with a diagram failed that way on Kilo and fell through to a
-    slower connection (2026-11-17)."""
-    text = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip()
-    if text.startswith("```"):
-        # the opening line goes, and the closing fence is the last one (the object may hold fences)
-        body = text.split("\n", 1)[1] if "\n" in text else ""
-        end = body.rfind("```")
-        text = (body[:end] if end != -1 else body).strip()
+    slower connection (2026-11-17).
+
+    The same goes for a <think> block: thinking comes before the object. One inside the object's
+    strings is text the object quotes. And the object ends where it ends: a sentence after it
+    ("Let me know if...") is not part of it.
+
+    An answer that is not one whole object is handed back as it always was, for the caller's
+    parser to refuse: an object cut short must not turn into one of the objects inside it, and
+    one closed too early (`{"a": 1}, "b": 2}`) must not lose the fields after the stray brace."""
+    text = raw.lstrip("\ufeff \t\r\n")
+    while (think := text.find("<think>")) != -1 and (text.find("{") == -1 or think < text.find("{")):
+        end = text.find("</think>", think)
+        if end == -1:
+            break
+        text = text[:think] + text[end + len("</think>"):]
+    text = _unfenced(text)
+    if text.startswith("{"):
+        try:
+            end = _OBJECT.raw_decode(text)[1]
+        except ValueError:
+            end = 0
+        if end and not _MORE_JSON.search(_THINKING.sub("", text[end:])):
+            return text[:end]
+    else:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start and _is_one_object(text[start:end + 1]):
+            return text[start:end + 1]
+    # Not one object any reading finds: every <think> block goes, as before this looked closer.
+    text = _unfenced(_THINKING.sub("", raw))
     if not text.startswith("{"):
         start, end = text.find("{"), text.rfind("}")
         if start != -1 and end > start:
             text = text[start:end + 1]
     return text
+
+
+def _unfenced(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        # the opening line goes, and the closing fence is the last one (the object may hold fences)
+        body = text.split("\n", 1)[1] if "\n" in text else ""
+        end = body.rfind("```")
+        text = (body[:end] if end != -1 else body).strip()
+    return text
+
+
+def _is_one_object(text: str) -> bool:
+    try:
+        return _OBJECT.raw_decode(text)[1] == len(text)
+    except ValueError:
+        return False
+
+
+_THINKING = re.compile(r"<think>[\s\S]*?</think>")
+_OBJECT = json.JSONDecoder(strict=False)
+# After the object, what says the text is more of it and not a closing sentence: a brace, a
+# bracket or a quote anywhere (every field needs one), or a comma or colon right behind it.
+_MORE_JSON = re.compile(r'[{}\[\]"]|^\s*[,:]')
 
 
 # Longest 429 backoff _chat sits out before asking the same service again.
