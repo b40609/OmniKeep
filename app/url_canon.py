@@ -10,7 +10,8 @@ urlcleaner and the ClearURLs rule set:
   YouTube https://www.youtube.com/watch?v=ID, X https://x.com/user/status/ID,
   Threads https://www.threads.net/@user/post/ID, GitHub https://github.com/owner/repo,
   Instagram and TikTok without any query.
-- Scheme and host are lower-cased, default ports, fragments and a trailing slash go.
+- Scheme and host are lower-cased (ASCII letters only, as SQLite does it, so that a stored
+  link can be found by its canonical form), default ports, fragments and a trailing slash go.
 
 Short links (t.co, b23.tv, lnkd.in) are left as they are: telling where they lead
 needs a request.
@@ -39,10 +40,24 @@ _X_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com"}
 _NO_QUERY_HOSTS = {"instagram.com", "tiktok.com", "threads.net", "threads.com"}
 _YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 # A link ends at a space, a quote or Chinese punctuation.
-_LINK_IN_TEXT = re.compile(r'https?://[^\s<>"（）「」『』，。、；！？]+', re.IGNORECASE)
+_LINK_IN_TEXT = re.compile(r'[hH][tT][tT][pP][sS]?://[^\s<>"（）「」『』，。、；！？]+')
 _OPENER = {")": "(", "]": "["}
-_ASCII_RUN = re.compile(r"[!-~]+")
-_ANY_RUN = re.compile(r"[!-~]+|[^\x00-\x7f]+")
+_RUN = re.compile(r"[^\x00-\x20\x7f]+")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _fold(text: str) -> str:
+    """Lower-case the way SQLite's lower() and LIKE do: ASCII letters only. str.lower() also moves
+    letters outside ASCII (the Kelvin sign becomes `k`, a dotted capital I becomes two characters), and a
+    canonical form made with it named text that no stored link holds."""
+    return text.translate(_ASCII_LOWER)
+
+
+def _host(parts) -> str:
+    """The host of a split link, folded. urlsplit's own .hostname lower-cases every letter."""
+    hostinfo = parts.netloc.rpartition("@")[2]
+    _, bracket, inside = hostinfo.partition("[")
+    return _fold(inside.partition("]")[0] if bracket else hostinfo.partition(":")[0])
 
 
 def _bare(host: str) -> str:
@@ -76,7 +91,10 @@ def _link_in(text: str) -> str:
     if not found:
         return text
     link, depth = found.group(0), {"(": 0, "[": 0}
+    user = re.match(r"[^/]*//[^/?#]*@", link)  # "user@" before the host: it is not kept
     for at, char in enumerate(link):
+        if user and at == user.end():
+            depth = dict.fromkeys(depth, 0)  # so a bracket opened in it closes nothing after it
         if char in depth:
             depth[char] += 1
         elif char in _OPENER:
@@ -101,10 +119,13 @@ def canonical_url(url: str, repo_level: bool = True) -> str:
         parts = urlsplit(clean)
     except ValueError:
         return clean
-    scheme = parts.scheme.lower()
-    if scheme not in ("http", "https") or not parts.hostname:
+    scheme, host = parts.scheme, _host(parts)
+    # Only what _link_in took for a link is one; anything else is a note. urlsplit reads more as
+    # a link than that (it takes tabs and line breaks out wherever they are, and lets a host
+    # start with a quote or be a space), and what it made of such text was not what was typed:
+    # it changed when read again, and it named pieces the stored text does not have.
+    if not _LINK_IN_TEXT.match(clean) or not host:
         return re.sub(r"[/\s]+$", "", clean.split("#", 1)[0])
-    host = parts.hostname.lower()
     bare = _bare(host)
     try:
         port = parts.port
@@ -127,16 +148,16 @@ def canonical_url(url: str, repo_level: bool = True) -> str:
     if bare in ("threads.net", "threads.com"):
         m = re.match(r"^/(@[^/]+)/post/([^/]+)", path)
         if m:
-            return f"https://www.threads.net/{m.group(1).lower()}/post/{m.group(2)}"
+            return f"https://www.threads.net/{_fold(m.group(1))}/post/{m.group(2)}"
     if bare == "github.com":
         m = re.match(r"^/([^/]+)/([^/]+)(/.*)?$", path)
-        repo = re.sub(r"(?:\.git)+$", "", m.group(2), flags=re.IGNORECASE) if m else ""
+        repo = re.sub(r"(?:\.[gG][iI][tT])+$", "", m.group(2)) if m else ""
         if m and repo:
             if repo_level:
-                return f"https://github.com/{m.group(1).lower()}/{repo.lower()}"
+                return f"https://github.com/{_fold(m.group(1))}/{_fold(repo)}"
             # Owner and repository names ignore case; the rest of the path (tags, files) may not.
             scheme, netloc = "https", "github.com"
-            path = f"/{m.group(1).lower()}/{repo.lower()}{m.group(3) or ''}"
+            path = f"/{_fold(m.group(1))}/{_fold(repo)}{m.group(3) or ''}"
 
     path = re.sub(r"(?:/|\.git)+$", "", path)
     if bare in _NO_QUERY_HOSTS:
@@ -162,23 +183,21 @@ def search_key(canon: str) -> str:
         return f"/post/{m.group(1).lower()}"
     try:
         parts = urlsplit(canon)
-        host = _bare((parts.hostname or "").lower()) if parts.scheme in ("http", "https") else ""
-        path = parts.path or ""
+        host, path = (_host(parts), parts.path) if _LINK_IN_TEXT.match(canon) else ("", "")
     except ValueError:
         host, path = "", ""
-    # The longest run of characters that every stored link has in one piece. Host and path are
-    # not always side by side (":443" may stand between them), and SQLite's lower() and LIKE
-    # fold ASCII letters only, so a run is either plain ASCII or has none of it (/wiki/Москва
-    # stays as typed). What canonical_url lower-cased whole (the host, a GitHub owner and
-    # repository) is sure to be there only in its ASCII runs.
-    lowered, verbatim = host, path
+    bare = _bare(host)
+    # The longest run of characters that every stored link has in one piece, folded the way
+    # SQLite folds the stored link (canonical_url folds the same way, so a host or a user name
+    # outside ASCII is there as typed). Host and path are not always side by side (":443" may
+    # stand between them), and neither are a repository and the rest of its path (".git").
     if not host:
-        verbatim = canon  # a note, not a link: the text itself
-    elif host == "github.com":
-        # Stored as /Owner/Repo or /Owner/Repo.git, then the rest of the path.
-        m = re.match(r"^(/[^/]+/[^/]+)(.*)$", path)
-        lowered, verbatim = (f"{host} {m.group(1)}", m.group(2)) if m else (host, path)
-    elif host == "threads.net":
-        lowered, verbatim = f"threads. {path}", ""  # stored as threads.net or threads.com; @User lower-cased
-    key = max(_ASCII_RUN.findall(lowered) + _ANY_RUN.findall(verbatim), key=len, default="")
-    return key.lower() if key.isascii() else key
+        pieces = canon  # a note, not a link: the text itself
+    elif bare == "github.com" and (m := re.match(r"^(/[^/]+/[^/]+)(.*)$", path)):
+        pieces = f"{bare} {m.group(1)} {m.group(2)}"
+    elif bare == "threads.net":
+        pieces = f"threads. {path}"  # stored as threads.net or threads.com
+    else:
+        pieces = f"{bare} {path}"
+    # A link whose host and path hold nothing to look for (a control character) still has "://".
+    return _fold(max(_RUN.findall(pieces), key=len, default="://" if host else ""))

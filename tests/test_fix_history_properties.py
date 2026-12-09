@@ -153,7 +153,36 @@ def test_an_ipv6_link_is_still_a_link_to_that_address(address, port, path):
     assert urlsplit(canon).port == (port if port == 8080 else None)
 
 
+@pytest.mark.parametrize("note", [
+    "http://<host>/api/v1\nthe-second-line-of-the-note",
+    'http://"quoted"/x',
+    "h\nttp://example.com/a",
+    "http\u017f://example.com/a 這種寫法",
+])
+def test_text_that_only_looks_like_a_link_is_kept_as_the_note_it_is(note):
+    """Found in review: Python reads more as a link than a link is (it takes line breaks out, and
+    `s` matched the long s when case was ignored). What came out was not what was typed, changed
+    when read again, and was looked for by pieces the stored text does not have."""
+    assert canonical_url(note) == note
+    assert search_key(note) and search_key(note) in _sqlite_lower(note)
+
+
+@given(st.one_of(st.text(max_size=40), st.builds("{}{}/".format, st.sampled_from(["http://", "//", "HTTPS://"]), st.text(max_size=20))))
+def test_the_host_of_a_link_is_the_one_python_reads_but_for_letters_outside_ascii(text):
+    """canonical_url reads the host itself, to leave letters outside ASCII as typed."""
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return
+    assert url_canon._host(parts).lower() == (parts.hostname or "").lower()
+    assert url_canon._host(parts) == _sqlite_lower(url_canon._host(parts))
+
+
 @given(st.one_of(pages().map(_plain), st.text(max_size=60)))
+@example("(HTTP://(u@Example.com/a/b)")
+@example("http://user@example.com/a)")
+@example("Https://\u3000/")
+@example("http://<;B@www.Y9Z>/\xc4")
 @example("https://example.com/a/.git")
 @example("https://github.com/owner/.git")
 @example("https://github.com/owner/repo.git.git")
@@ -232,13 +261,36 @@ _thread_posts = st.builds(
 _notes = st.text(alphabet=_LOWER + "ABC 文筆記Мм/#.", min_size=1, max_size=12)
 
 
-@given(st.one_of(_repo_pages, _thread_posts, _notes, st.text(max_size=40)))
+# Letters that str.lower() moves and SQLite's lower() does not (Kelvin sign, dotted I, dotless i,
+# long s, Ä, М), next to letters both leave alone.
+_odd_word = st.text(alphabet="abAZ09\u212a\u0130\u0131\u017fÄМм中文", min_size=1, max_size=10)
+_odd_links = st.one_of(
+    st.builds("{}://{}{}".format, st.sampled_from(["http", "HTTPS"]), _odd_word,
+              st.sampled_from(["", "/", "?utm_source=x", ":443/a", "/A/b.git"])),
+    st.builds("https://GitHub.com/{}/{}{}".format, _odd_word, _odd_word, st.sampled_from(["", ".git", "/releases/tag/V1"])),
+    st.builds("https://www.threads.com/@{}/post/{}".format, _odd_word, _odd_word),
+    st.builds("https://twitter.com/{}/status/{}".format, _odd_word, st.integers(1, 10**19)),
+)
+
+
+@given(st.one_of(_repo_pages, _thread_posts, _notes, _odd_links, st.text(max_size=40)))
 @example("https://github.com/owner/repo.git/releases/tag/v1.0")
 @example("https://www.threads.com/@a/post/1文")
 @example("中文筆記/")
+@example("http://中文/")
+@example("https://台灣.台灣/")
+@example("http://\u212a")
+@example("http://\u0130")
+@example("https://github.com/aaaaaaaaa\u0130/repo")
+@example("https://www.threads.com/@aaaaaaaaa\u0130/post/1文")
+@example("https://www.:443/a")
+@example("http://\x01/")
+@example("http://<host>/api/v1\nthe-second-line-of-the-note")
 def test_whatever_is_stored_holds_its_own_search_key(stored):
     """Found in review: a repository stored with .git, a Threads post on the other domain and a
-    note with no ASCII in it were never found again, and the second two were kept twice."""
+    note with no ASCII in it were never found again, and the second two were kept twice. Then a
+    host with no ASCII in it (http://中文/) had nothing to be looked for by, and a name with a
+    letter Python lower-cases and SQLite does not was looked for by text that was not stored."""
     for repo_level in (True, False):
         canon = canonical_url(stored, repo_level=repo_level)
         key = search_key(canon)
@@ -310,7 +362,7 @@ _WRAPPERS = ["{}", "```json\n{}\n```", "```\n{}\n```", "<think>\nlet me {{think}
              "<think>plan</think>\n```json\n{}\n```\n", "好的，以下是分析結果：\n```json\n{}\n```",
              "```json\n{}\n```\nThe fence above holds the answer.",
              '\ufeff<think>draft {"draft": 1}</think>\n{}', 'Sure!\n<think>draft {"draft": 1}</think>\n{}',
-             '\ufeff{}', "{}\n<think>was that right? {yes}</think>"]
+             '\ufeff{}', "{}\n<think>was that right? {yes}</think>", "{}\nNote: that is all of it, as asked."]
 
 
 @given(_objects, st.sampled_from(_WRAPPERS), st.booleans())
@@ -338,8 +390,27 @@ def test_an_answer_cut_short_is_refused_not_read_as_something_inside_it(obj, wra
     'Example {"example": true}.\nResult:\n{"real": true}',
     '[{"id": 1}, {"id": 2}]',
     '{"id": 1}\n{"id": 2}',
+    '{"category": "工具", "summary_l1": "摘要"}, "tech_tags": ["AI"], "deep_analysis": "## 深度分析"}',
+    '{"impact": 5, "confidence": 0.9}}, "relevant": false}',
+    '{"ok": true}} extra',
+    '{"a": 1}]',
 ])
 def test_an_answer_that_is_not_one_object_is_refused(answer):
+    with pytest.raises(ValueError):
+        json.loads(json_part(answer), strict=False)
+
+
+_LEFTOVERS = ["}", "]", "}}", "} extra", '"', ', "k": 1}', ": 1}", "\n}\n", " ]", ",", ' "k"']
+
+
+@given(_objects.filter(lambda obj: "<think>" not in json.dumps(obj)),
+       st.one_of(st.sampled_from(_LEFTOVERS), _objects.map(lambda more: ", " + json.dumps(more, ensure_ascii=False)[1:])),
+       st.sampled_from(["{}", "```json\n{}\n```", "<think>plan</think>\n{}", "{}\n\nLet me know if you need anything else."]))
+def test_an_object_closed_too_early_is_refused_not_read_as_its_first_half(obj, leftover, wrapper):
+    """Found in review: `{"a": 1}, "b": 2}` was read as {"a": 1}. The stray brace ended the object
+    and the fields after it went without a word: an analysis lost its second half, and a verdict
+    its `"relevant": false`."""
+    answer = wrapper.replace("{}", json.dumps(obj, ensure_ascii=False) + leftover)
     with pytest.raises(ValueError):
         json.loads(json_part(answer), strict=False)
 
@@ -349,7 +420,7 @@ def test_an_answer_that_is_not_one_object_is_refused(answer):
     ('{"a": 1, <think>one {more} thought</think> "b": 2}', {"a": 1, "b": 2}),
     ('{"a": 1}\n<think>was that right? {yes}</think>', {"a": 1}),
     ('Sure!\n<think>draft {"draft": 1}</think>\n{"real": 2}', {"real": 2}),
-    ('﻿<think>draft {"draft": 1}</think>\n{"real": 2}', {"real": 2}),
+    ('\ufeff<think>draft {"draft": 1}</think>\n{"real": 2}', {"real": 2}),
 ])
 def test_thinking_anywhere_outside_the_strings_is_still_dropped(answer, obj):
     """What this read before it looked closer at <think> blocks, it reads the same now."""
@@ -608,7 +679,8 @@ def test_an_address_in_an_older_spelling_is_refused_before_anything_resolves_it(
 @pytest.mark.parametrize("host", ["localhost.", "LOCALHOST.", "app.localhost", "a.b.localhost.", ".",
                                   "localhost。", "ｌｏｃａｌｈｏｓｔ", "app.localhost｡"])
 def test_every_spelling_of_this_machine_is_refused(host):
-    assert not network.is_safe_url(f"http://{host}/")
+    with pytest.raises(network.UnsafeURL):
+        network.validate_url(f"http://{host}/")
 
 
 @given(_private_v4, st.sampled_from(["。", "．", "｡"]), st.booleans())
@@ -617,16 +689,41 @@ def test_an_address_written_with_other_full_stops_or_digits_is_refused(address, 
     host = str(address).replace(".", stop)
     if wide_digits:
         host = host.translate({ord(digit): ord(digit) + 0xFEE0 for digit in "0123456789"})
-    assert not network.is_safe_url(f"http://{host}/")
-    assert not network.is_safe_url(f"http://{str(address).rsplit('.', 2)[0]}{stop}{int(address) & 0xffff}/")
+    for url in (f"http://{host}/", f"http://{str(address).rsplit('.', 2)[0]}{stop}{int(address) & 0xffff}/"):
+        with pytest.raises(network.UnsafeURL):  # the refusal itself: is_safe_url says no to any error
+            network.validate_url(url)
 
 
-@given(st.text(max_size=80))
+# Hosts the HTTP client reads differently from Python, or cannot read at all: other full stops,
+# full-width digits, a soft hyphen, a zero-width space.
+_odd_hosts = st.text(alphabet="abc0179.-:@[]%\uff11\uff12\uff17\uff10\uff0e\u3002\uff61\xad\u200b\u3000 ", max_size=20)
+
+
+@given(st.one_of(st.text(max_size=80),
+                 st.builds("{}://{}{}".format, st.sampled_from(["http", "https", "HTTP"]), _odd_hosts, st.sampled_from(["", "/", "/a?b=1"]))))
+@example("http://\uff11\uff12\uff17.\uff10.\uff10.\uff11/")
+@example("http://localhost\xad/")
+@example("https://exam\u200bple.com/a")
 def test_a_refusal_is_always_the_same_kind_of_error(text):
+    """Found in review: the HTTP client refuses a name it cannot read with an error of its own.
+    Nothing that asks expects it: /api/ingest answered such an address with a 500."""
     try:
         network.validate_url(text)
     except network.UnsafeURL:
         pass
+
+
+@pytest.mark.parametrize("address", ["http://\uff11\uff12\uff17.\uff10.\uff10.\uff11/", "http://localhost\xad/", "http://127\u30020\u30020\u30021/"])
+def test_an_address_nothing_can_read_is_turned_down_at_the_door(address, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.config import settings
+    from app.main import app
+    from app.routers import ingest
+
+    monkeypatch.setattr(ingest, "run_pipeline", lambda *args, **kwargs: pytest.fail("the address was let in"))
+    with TestClient(app, headers={"Authorization": f"Bearer {settings.API_KEY}"}) as client:
+        assert client.post("/api/ingest", json={"url": address}).status_code == 400
 
 
 @pytest.mark.parametrize("url", ["https://example.com/", "https://1.1.1.1/", "https://[2606:4700:4700::1111]/",

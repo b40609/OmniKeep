@@ -5,8 +5,8 @@
 ## 結論
 
 - 140 個 fix 之中，27 個寫成屬性測試，79 個由當初隨 commit 附上的測試鎖住，34 個沒有任何測試。「每個 bug 都變成屬性測試」沒有做到，差距列在「沒做到的」。
-- 新增兩個測試檔（`tests/test_fix_history_properties.py`、`tests/test_store_invariants.py`，共 96 個測試），找到 11 個反例，全部修掉並留下測試。
-- 第 1 輪跨家審查在這些修正裡又找到 8 項問題（其中 3 項是修正本身帶進的回歸），都已修掉，見「審查找到的」。
+- 新增兩個測試檔（`tests/test_fix_history_properties.py`、`tests/test_store_invariants.py`，共 110 個測試），找到 11 個反例，全部修掉並留下測試。
+- 跨家審查兩輪在這些修正裡又找到 11 項問題（第 1 輪 8 項、第 2 輪 3 項，其中 5 項是修正本身帶進的回歸），都已修掉，見「審查找到的」。第 2 輪的修正改了正規形的定義，見「第 2 輪修正帶來的行為改變」。
 - 這裡的「成立」指屬性測試在固定 100 例與探索 2,000 例下都找不到反例，不是數學證明。資料層測試每條 30 例（每例都要重建資料庫）。
 
 | 歸類 | 後端邏輯 | 介面 | 安裝、腳本、CI 或文件 | 只改測試 | 合計 |
@@ -48,11 +48,13 @@
 | IPv6 位址的連結正規化後仍指向同一個位址 | `test_an_ipv6_link_is_still_a_link_to_that_address` | 修掉反例 3 之後成立 |
 | 不同頁面的正規形不同 | `test_different_pages_never_share_a_canonical_form`、`test_pages_with_brackets_in_the_address_stay_apart` | 修掉反例 1 之後成立 |
 | 句子裡的連結只去掉句子的標點，不去掉連結自己的括號 | `test_a_link_inside_a_sentence_loses_the_sentence_not_its_own_brackets` | 成立 |
-| 正規形再正規一次不變 | `test_canonical_form_is_stable` | 修掉反例 3、4 之後成立 |
+| 正規形再正規一次不變 | `test_canonical_form_is_stable` | 修掉反例 3、4 與第 2 輪順帶找到的兩處之後成立 |
+| 只有連結樣式認得的才是連結；其餘文字是筆記，原樣保留 | `test_text_that_only_looks_like_a_link_is_kept_as_the_note_it_is` | 第 2 輪順帶找到並修掉之後成立 |
+| 自己讀出的主機和 Python 讀的相同，只差非 ASCII 字母不轉小寫 | `test_the_host_of_a_link_is_the_one_python_reads_but_for_letters_outside_ascii` | 成立 |
 | 追蹤參數拿掉，其他參數原樣留下 | `test_tracking_parameters_go_and_every_other_parameter_stays` | 成立 |
 | YouTube 連結只看影片 id | `test_youtube_links_are_told_apart_by_video_and_by_nothing_else` | 成立 |
 | GitHub 的子頁只有在要求時才併進 repo | `test_a_repository_page_folds_into_the_repository_only_when_asked` | 成立 |
-| 搜尋鍵一定是同一頁每個連結的子字串（照 SQLite 的 `lower()` 算） | `test_search_key_is_inside_every_link_with_the_same_canonical_form`、`test_whatever_is_stored_holds_its_own_search_key` | 修掉反例 5 與審查第 4 項之後成立 |
+| 搜尋鍵一定是同一頁每個連結的子字串（照 SQLite 的 `lower()` 算） | `test_search_key_is_inside_every_link_with_the_same_canonical_form`、`test_whatever_is_stored_holds_its_own_search_key` | 修掉反例 5、審查第 4 項與第 2 輪第 2 項之後成立 |
 
 ### 搜尋（`app/database.py`）
 
@@ -75,7 +77,7 @@
 | 各頁接起來就是整份清單，不重複不遺漏 | `test_pages_put_end_to_end_are_the_whole_list` | 成立 |
 | 每張卡恰好屬於一種類型 | `test_every_item_is_exactly_one_kind` | 成立 |
 | 刪掉的卡在整個資料庫裡都找不到它的 id | `test_a_deleted_card_is_named_nowhere_in_the_database` | 成立（向量表要有 sqlite-vec 才查得到，沒有就略過那張表） |
-| 已收藏的頁面用任何一種連結都找得到，再存一次不會蓋掉原本的 | `test_a_page_already_kept_is_found_under_any_of_its_links_and_never_overwritten`、`test_older_twitter_links_and_explicit_ports_are_the_same_page`、`test_a_repository_with_git_a_post_on_the_other_domain_and_a_note_are_found_again` | 修掉反例 5 與審查第 4 項之後成立 |
+| 已收藏的頁面用任何一種連結都找得到，再存一次不會蓋掉原本的 | `test_a_page_already_kept_is_found_under_any_of_its_links_and_never_overwritten`、`test_older_twitter_links_and_explicit_ports_are_the_same_page`、`test_a_repository_with_git_a_post_on_the_other_domain_and_a_note_are_found_again`、`test_a_host_or_a_name_outside_ascii_is_found_again_and_not_kept_twice` | 修掉反例 5、審查第 4 項與第 2 輪第 2 項之後成立 |
 | 一張卡只算一次滑卡；復原後卡片與主題權重整列和之前相同 | `test_a_swipe_counts_once_and_undo_puts_everything_back` | 修掉反例 11 之後成立 |
 
 ### 模型回答、文字、其他
@@ -83,7 +85,7 @@
 | 規則 | 測試 | 結果 |
 |---|---|---|
 | 物件不論包在程式碼區塊、思考區塊或句子裡，都原樣讀回 | `test_the_object_in_a_models_answer_is_read_back_whole`、`test_thinking_anywhere_outside_the_strings_is_still_dropped` | 修掉反例 6、7 之後成立 |
-| 被截斷或不是單一物件的回答會被拒絕，不會讀成裡面的某個物件 | `test_an_answer_cut_short_is_refused_not_read_as_something_inside_it`、`test_an_answer_that_is_not_one_object_is_refused` | 修掉審查第 2 項之後成立 |
+| 被截斷、提早關閉或不是單一物件的回答會被拒絕，不會讀成裡面的某個物件或它的前半段 | `test_an_answer_cut_short_is_refused_not_read_as_something_inside_it`、`test_an_answer_that_is_not_one_object_is_refused`、`test_an_object_closed_too_early_is_refused_not_read_as_its_first_half` | 修掉審查第 2 項與第 2 輪第 1 項之後成立（物件前面有句子時的限制見「沒做到的」） |
 | 字串裡直接換行也讀得回來 | `test_a_line_break_typed_raw_inside_a_string_is_accepted` | 成立 |
 | 相似度是餘弦：和長度無關、自己對自己是 1 | `test_cosine_similarity_is_a_cosine` | 成立 |
 | 版本號補零不影響比較 | `test_versions_are_equal_exactly_when_their_numbers_are` | 成立 |
@@ -92,7 +94,7 @@
 | 任何失敗都翻得出種類和一句提示 | `test_every_failure_translates_to_a_kind_and_a_hint` | 成立 |
 | 已存的金鑰整把遮掉；長得像金鑰的字串不論旁邊是什麼也遮掉 | `test_a_saved_key_never_survives_redaction`、`test_a_saved_key_is_masked_whole_not_in_part`、`test_a_key_next_to_or_across_another_is_hidden_with_it`、`test_two_saved_keys_that_overlap_leave_nothing_of_either` | 修掉反例 9 與審查第 1 項之後成立 |
 | 內部位址的各種寫法（IPv4、對映的 IPv6、6to4、NAT64、舊式數字寫法）都被拒絕 | `test_an_address_inside_the_network_is_refused_however_it_is_written`、`test_an_address_in_an_older_spelling_is_refused_before_anything_resolves_it`、`test_every_spelling_of_this_machine_is_refused`、`test_an_address_written_with_other_full_stops_or_digits_is_refused`、`test_local_names_credentials_other_ports_and_other_schemes_are_refused` | 修掉反例 10 與審查第 6 項之後成立 |
-| 合法的公開位址不會被擋；拒絕時一律是同一種錯誤 | `test_public_addresses_are_still_let_through`、`test_a_refusal_is_always_the_same_kind_of_error` | 成立 |
+| 合法的公開位址不會被擋；拒絕時一律是同一種錯誤，`/api/ingest` 回 400 | `test_public_addresses_are_still_let_through`、`test_a_refusal_is_always_the_same_kind_of_error`、`test_an_address_nothing_can_read_is_turned_down_at_the_door` | 第 2 輪第 3 項：測試改成直接看拒絕時拋出的錯誤之後成立 |
 | 名稱解析到內部位址就不連線，就算同時也解析到公開位址 | `test_the_connection_refuses_a_name_that_resolves_inside` | 成立 |
 | 存下來的頁面不會執行任何東西，也不會載入別的文件 | `test_nothing_in_a_snapshot_runs_or_loads_another_document` | 成立 |
 | 文字清理做兩次和做一次一樣 | `test_cleaning_a_models_text_twice_changes_nothing_more` | 成立 |
@@ -111,6 +113,27 @@
 | 7 | 把反例 2、3 的修正還原，測試仍然全過 | 是（測試沒鎖住） | 新增兩條測試；這一輪 18 項突變只有 1 項沒被測試抓到（見「沒做到的」） |
 | 8 | 這份報告寫錯：`www.`、`m.` 並不會併成同一頁；fix commit 少算 1 個（`32e72a2`） | 是 | 已更正 |
 
+## 審查找到的（第 2 輪，`reports/2026-12-09-pr5-review-r2.md`）
+
+| # | 問題 | 是不是這個 PR 帶進的 | 怎麼修 |
+|---|---|---|---|
+| 1 | 物件提早關閉時（`{"a": 1}, "b": 2}`、`{"ok": true}} extra`、`{"a": 1}]`），`json_part` 回傳前半段，後面的欄位不見：分析少了後半，雷達判斷裡的 `"relevant": false` 被丟掉 | 是（回歸，第 1 輪的修正帶進的） | 物件後面只接受一句話：出現 `{`、`}`、`[`、`]`、`"` 任一個，或緊接著 `,`、`:`，就照 `main` 的做法交給呼叫端的解析器拒絕 |
+| 2 | 搜尋鍵：主機沒有 ASCII（`http://中文/`）時是空字串，同一頁會存成兩張；主機、GitHub 或 Threads 的名稱含 `İ`、開爾文符號時，搜尋鍵不在已存連結裡。屬性測試的輸入範圍裡就有這些反例，只是固定 100 例沒抽到 | 空字串是回歸；其餘在 `main` 上就有 | 根因是正規形用 Python 的 `lower()`，它會動非 ASCII 字母，SQLite 的 `lower()` 不會。正規形改成只把 ASCII 字母轉小寫（主機、GitHub 的 owner 與 repo、Threads 的使用者名稱），搜尋鍵照同一種方式取，主機不論有沒有 ASCII 都能用 |
+| 3 | `validate_url` 新加的 `httpx.InvalidURL` 捕獲沒有測試鎖住：拿掉後測試全過，但 `/api/ingest` 收到 `http://１２７.０.０.１/` 會回 500 | 是（測試沒鎖住） | 產品碼沒動。測試改成直接看 `validate_url` 拋出的錯誤（原本用 `is_safe_url`，它把任何錯誤都算成「不安全」）；輸入加上 HTTP 客戶端讀不了的主機；另加 `/api/ingest` 回 400 的測試 |
+
+修第 2 項時用隨機輸入對照前一版，又找到 4 個同類問題，一併修掉：
+
+- Python 的 `urlsplit` 會把不是連結的文字讀成連結：它會拿掉任何位置的換行與 tab，主機可以是引號開頭或一個空白。這種文字的正規形再讀一次會變，搜尋鍵也不在原文裡（`http://<host>/api/v1` 換行再接第二行）。現在只有連結樣式（`http://` 或 `https://` 後面接著非空白字元）認得的才是連結，其餘是筆記。
+- 比對 `https://` 不分大小寫時，`s` 會配到長 s（`ſ`），`httpſ://…` 被當成連結，筆記的其餘文字被丟掉。改成只認 ASCII 字母。
+- 主機只有 `www.` 時被當成筆記，搜尋鍵取到整個正規形，不在已存連結裡。
+- 連結的 `user@` 段裡有左括號時，正規形再正規一次會變：那一段不會留下來，它打開的括號卻算進去了。
+
+### 第 2 輪修正帶來的行為改變
+
+- 主機、GitHub 的 owner 與 repo、Threads 的使用者名稱裡，非 ASCII 字母不再轉小寫。`HTTP://ПРЕЗИДЕНТ.РФ/` 與 `http://президент.рф/` 不再是同一個正規形。資料庫用 SQLite 的 `lower()` 找舊連結，這兩種寫法在 `main` 上本來就互相找不到；只在 Python 裡比對正規形的地方（雷達去重、引用）以前會當成同一頁，現在不會。瀏覽器複製出來的網址是小寫或 Punycode，GitHub 與 Threads 的名稱只有 ASCII。
+- `http://<host>/api` 換行再接文字、`http://"x"` 這類文字，以前被當成連結，現在是筆記，正規形就是原文。
+- 模型回答的物件後面如果有引號或括號（例如結語裡引用了一個詞），會被拒絕。這和 `main` 相同；第 1 輪修正之後曾經讀得出來。
+
 ## 等使用者決定
 
 滑卡會把卡片的 `updated_at` 改成滑的當下（`app/database.py` `record_swipe`）。清單照 `updated_at` 排序，雷達摘要也用它判斷哪些卡是新分析的。`update_item_field` 和 `set_items_archived` 都寫明「切換狀態不改 `updated_at`」，滑卡是唯一的例外。
@@ -124,7 +147,10 @@
 
 - 物件前面的句子裡如果有大括號（`說明 {如下}: {"a": 1}`），回答仍然讀不出來，和 `main` 一樣。要支援就得猜哪個 `{` 才是物件，審查第 2 項就是這樣出事的。
 - 單獨一個連結結尾的 `.`、`,` 會保留（句子裡的才去掉）；連結裡沒有成對的 `)` 會被當成連結的結尾。
-- 主機名稱裡有小寫後變成 ASCII 的非 ASCII 字母（例如開爾文符號 K）時，搜尋鍵可能不在已存連結裡。沒有處理。
+- 物件前面有句子、或包在程式碼區塊裡時，物件後面多出來的東西仍然被略過（`Here: {"a": 1}, "b": [2]` 讀成 `{"a": 1}`），和 `main` 相同。要拒絕就會讓 `main` 讀得出來的回答變成讀不出來，沒有動。
+- X（推特）的使用者名稱仍用 Python 的 `lower()`。搜尋鍵只用貼文編號，不受影響。
+- 追蹤參數的名稱也用 Python 的 `lower()` 比對，名稱是 `p`、開爾文符號、`_` 開頭的參數會被當成 `pk_` 追蹤參數拿掉。和 `main` 相同，沒有動。
+- 第 2 輪修正之後另做 20 項突變（模型回答 6 項、連結 11 項、網址檢查 3 項），19 項被測試抓到；沒抓到的是下一條說的那一項。
 - `validate_url` 同時檢查「照字面讀到的主機」與「HTTP 客戶端讀到的主機」。把前者拿掉，現有測試不會變紅：目前找不到兩者讀法不同、又只有前者擋得到的輸入，留著防兩種解析器不一致。
 - 34 個 fix 沒有任何測試。其中 22 個只改介面（版面、樣式、文案），這類問題由 `scripts/verify_mobile_webkit.py` 與 `frontend/tests/mobile-guardrails.test.mjs` 把關，沒有逐一對回 commit；4 個是安裝腳本、CI 或文件；8 個是後端邏輯，在下表標為「沒有測試」。
 - 79 個「原有測試鎖住」是範例測試，沒有改寫成屬性。其中適合寫成屬性的（連結、搜尋、解析、遮蔽、網址檢查）已經寫了；其餘多半是流程（排程、佇列、通知、安裝），輸入空間小，改寫沒有多查到東西。

@@ -90,7 +90,8 @@ def json_part(raw: str) -> str:
     ("Let me know if...") is not part of it.
 
     An answer that is not one whole object is handed back as it always was, for the caller's
-    parser to refuse: an object cut short must not turn into one of the objects inside it."""
+    parser to refuse: an object cut short must not turn into one of the objects inside it, and
+    one closed too early (`{"a": 1}, "b": 2}`) must not lose the fields after the stray brace."""
     text = raw.lstrip("\ufeff \t\r\n")
     while (think := text.find("<think>")) != -1 and (text.find("{") == -1 or think < text.find("{")):
         end = text.find("</think>", think)
@@ -103,7 +104,7 @@ def json_part(raw: str) -> str:
             end = _OBJECT.raw_decode(text)[1]
         except ValueError:
             end = 0
-        if end and "{" not in _THINKING.sub("", text[end:]):
+        if end and not _MORE_JSON.search(_THINKING.sub("", text[end:])):
             return text[:end]
     else:
         start, end = text.find("{"), text.rfind("}")
@@ -137,6 +138,9 @@ def _is_one_object(text: str) -> bool:
 
 _THINKING = re.compile(r"<think>[\s\S]*?</think>")
 _OBJECT = json.JSONDecoder(strict=False)
+# After the object, what says the text is more of it and not a closing sentence: a brace, a
+# bracket or a quote anywhere (every field needs one), or a comma or colon right behind it.
+_MORE_JSON = re.compile(r'[{}\[\]"]|^\s*[,:]')
 
 
 # Longest 429 backoff _chat sits out before asking the same service again.
