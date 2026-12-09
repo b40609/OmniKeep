@@ -199,11 +199,16 @@ def _other_card(shown: str) -> str:
 
 
 def _resources(page) -> dict[str, Any]:
+    """What the first screen took: everything that had arrived when the first card showed. Code fetched
+    afterwards while the page is idle (the reader's) is not part of it. `api_requests` counts every
+    request to the API until the network went quiet, which is where a request made twice shows."""
     return page.evaluate("""() => {
-        const entries = [...performance.getEntriesByType('resource'), ...performance.getEntriesByType('navigation')];
+        const all = [...performance.getEntriesByType('resource'), ...performance.getEntriesByType('navigation')];
+        const entries = all.filter((e) => e.responseEnd <= window.__perf.firstCard);
         const kind = (e) => e.entryType === 'navigation' ? 'html' : /\\.js(\\?|$)/.test(e.name) ? 'js' : /\\.css(\\?|$)/.test(e.name) ? 'css'
           : /\\.woff2?(\\?|$)/.test(e.name) ? 'font' : e.name.includes('/api/') ? 'api' : 'other';
-        const out = { requests: entries.length, transfer_kb: 0, decoded_kb: 0, js_decoded_kb: 0, css_decoded_kb: 0, font_kb: 0 };
+        const out = { requests: entries.length, api_requests: all.filter((e) => kind(e) === 'api').length,
+                      transfer_kb: 0, decoded_kb: 0, js_decoded_kb: 0, css_decoded_kb: 0, font_kb: 0 };
         for (const e of entries) {
             out.transfer_kb += (e.transferSize || 0) / 1024; out.decoded_kb += (e.decodedBodySize || 0) / 1024;
             if (kind(e) === 'js') out.js_decoded_kb += (e.decodedBodySize || 0) / 1024;
@@ -251,12 +256,26 @@ def run_once(browser_type, profile: str, base: str, playwright, problems: list[s
     try:
         context = browser.new_context(**options)
         context.add_init_script(INIT_SCRIPT)
+        # The made-up items point at real sites, and the reader asks each site for its icon. Those
+        # requests are answered here where they can be (not the ones a service worker makes), and
+        # what another site answers is not this app's problem: example.org has no favicon, and its
+        # 404 was the console error of unknown origin in the first baseline.
+        context.route(lambda url: not url.startswith(base), lambda route: route.fulfill(status=204))
         page = context.new_page()
+
+        def ours(url: str | None) -> bool:
+            return not url or url.startswith(base)
+
         page.on("pageerror", lambda error: problems.append(f"[{profile}] page error: {error}"))
-        page.on("console", lambda message: problems.append(f"[{profile}] console error: {message.text}")
-                if message.type == "error" else None)
+        page.on("console", lambda message: problems.append(
+            f"[{profile}] console error: {message.text} ({message.location.get('url') or 'no address'})")
+                if message.type == "error" and ours(message.location.get("url")) else None)
         page.on("response", lambda response: problems.append(f"[{profile}] HTTP {response.status} {response.url}")
-                if response.status >= 400 else None)
+                if response.status >= 400 and ours(response.url) else None)
+        # A reload or a closed reader cancels what was still on its way; that is not a failure.
+        page.on("requestfailed", lambda request: problems.append(
+            f"[{profile}] no answer ({request.failure}): {request.method} {request.url}")
+                if ours(request.url) and not re.search("abort|cancel", request.failure or "", re.I) else None)
         if profile == "phone_slow":
             _slow_down(context, page)
         tap = "pointerdown"

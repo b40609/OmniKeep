@@ -122,7 +122,9 @@ def _bridge_snapshot() -> Dict[str, Any]:
 @router.get("/status")
 async def session_status() -> Dict[str, Any]:
     """Passive snapshot of the cookie bridge. Never launches Chrome."""
-    return {"bridge": _bridge_snapshot()}
+    # Off the event loop: the check of the Chrome port is a blocking connect that takes up to
+    # 0.8 s when nothing listens there, and every other request waited behind it.
+    return {"bridge": await asyncio.to_thread(_bridge_snapshot)}
 
 
 @router.post("/refresh")
@@ -131,7 +133,7 @@ async def session_refresh() -> Dict[str, Any]:
     await asyncio.to_thread(get_cookie_jar, True)
     if not await asyncio.to_thread(restore_headless_cdp_browser):
         logger.warning("[Session] Could not restore background Chrome after refresh")
-    return {"bridge": _bridge_snapshot()}
+    return {"bridge": await asyncio.to_thread(_bridge_snapshot)}
 
 
 @router.post("/login")

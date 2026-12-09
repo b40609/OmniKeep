@@ -29,7 +29,7 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from app import __version__
 from app.config import settings
-from app.database import log_backup_run, optimize_fts, vacuum_if_fragmented
+from app.database import close_kept_connections, log_backup_run, optimize_fts, vacuum_if_fragmented
 from app.file_lock import FileLock
 
 logger = logging.getLogger("omnikeep.backup")
@@ -299,6 +299,8 @@ def restore_backup(source) -> Dict[str, Any]:
     if not ownership.acquire():
         raise RestoreError("OmniKeep is running on this database; stop it before restoring")
     try:
+        # This process may have read the database it is about to move (the tests do).
+        close_kept_connections()
         backup_dir = Path(settings.BACKUP_DIR)
         backup_dir.mkdir(parents=True, exist_ok=True)
         keep = backup_dir / f"omnikeep-prerestore-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"

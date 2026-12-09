@@ -217,6 +217,8 @@ def isolated_runtime(monkeypatch, request):
     database.init_db()
     _refusals.clear()
     yield root
+    # The next test has a database of its own: nothing stays open on this one.
+    database.close_kept_connections()
     # Values saved through the settings page are applied onto the shared `settings`
     # object; undo them before monkeypatch restores its own originals.
     from app.app_settings import restore_baseline

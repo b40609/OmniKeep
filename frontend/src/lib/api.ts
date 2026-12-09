@@ -367,8 +367,9 @@ export function analyzeItem(id: number | string): Promise<{ success: boolean; it
   return request(`/api/items/${id}/analyze`, { method: 'POST' })
 }
 
+/** One item in full. Without `related_items` and `graph`: no screen shows them, and each costs the server a vector search. */
 export function getItem(id: number | string): Promise<Item> {
-  return request<Item>(`/api/items/${id}`)
+  return request<Item>(`/api/items/${id}?related=false`)
 }
 
 export function patchItem(id: number, patch: Partial<Pick<Item, 'is_read' | 'is_starred' | 'category_name'>>): Promise<Item> {
@@ -752,8 +753,11 @@ export function importEnvSettings(): Promise<SettingsSnapshot> {
   return request<SettingsSnapshot>('/api/settings/import-env', { method: 'POST' })
 }
 
+/** Asked by several components as the page opens: callers that ask while an answer is on its way share it. */
+let serviceStatusAsked: Promise<ServiceStatus> | null = null
 export function getServiceStatus(): Promise<ServiceStatus> {
-  return request<ServiceStatus>('/api/settings/status')
+  serviceStatusAsked ??= request<ServiceStatus>('/api/settings/status').finally(() => { serviceStatusAsked = null })
+  return serviceStatusAsked
 }
 
 /** Newest first; pass the last id seen as `before` for the next page. */

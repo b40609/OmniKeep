@@ -10,7 +10,7 @@ class CategoryCreate(BaseModel):
     icon: str = "tag"
 
 @router.get("", response_model=List[Dict[str, Any]])
-async def list_categories():
+def list_categories():  # plain `def`: a blocking read runs on a worker thread, not the event loop
     return get_all_categories()
 
 @router.post("", response_model=Dict[str, Any])

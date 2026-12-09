@@ -80,7 +80,7 @@ def _needs_setup() -> bool:
 
 
 @router.get("/status")
-async def service_status():
+def service_status():  # plain `def`: several blocking reads, run on a worker thread
     from app.ai_connections import undecryptable
     return {
         # Keyed by connection ("c<id>"), plus the older names while no connection replaces them.
