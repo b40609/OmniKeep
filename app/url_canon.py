@@ -38,10 +38,11 @@ _YOUTUBE_HOSTS = {"youtube.com", "m.youtube.com", "music.youtube.com", "youtube-
 _X_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com"}
 _NO_QUERY_HOSTS = {"instagram.com", "tiktok.com", "threads.net", "threads.com"}
 _YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
-_BARE_LINK = re.compile(r'https?://[^\s<>"]+', re.IGNORECASE)
-# A link inside a sentence ends at a space, a quote or Chinese punctuation.
+# A link ends at a space, a quote or Chinese punctuation.
 _LINK_IN_TEXT = re.compile(r'https?://[^\s<>"（）「」『』，。、；！？]+', re.IGNORECASE)
+_OPENER = {")": "(", "]": "["}
 _ASCII_RUN = re.compile(r"[!-~]+")
+_ANY_RUN = re.compile(r"[!-~]+|[^\x00-\x7f]+")
 
 
 def _bare(host: str) -> str:
@@ -67,19 +68,23 @@ def _youtube_id(host: str, path: str, params: list) -> Optional[str]:
 def _link_in(text: str) -> str:
     """The link in `text`, or `text` itself when it holds none.
 
-    A link on its own is taken whole: brackets belong to it (.../wiki/Rust_(video_game)), and
-    cutting it at the first one made every such page of a site the same page. Out of a sentence
-    it loses what the sentence put after it: full stops, commas and a bracket it did not open."""
-    if _BARE_LINK.fullmatch(text):
-        return text
+    Brackets a link opens belong to it (.../wiki/Rust_(video_game)): cutting at the first one
+    made every such page of a site the same page. A bracket it did not open ends it
+    ("(see https://example.com/a)"), and out of a sentence it also loses the full stop or comma
+    the sentence put after it. A link on its own keeps its last character, whatever it is."""
     found = _LINK_IN_TEXT.search(text)
     if not found:
         return text
-    link = found.group(0)
-    while link and (link[-1] in ".,;:!?'" or (link[-1] == ")" and link.count(")") > link.count("("))
-                    or (link[-1] == "]" and link.count("]") > link.count("["))):
-        link = link[:-1]
-    return link
+    link, depth = found.group(0), {"(": 0, "[": 0}
+    for at, char in enumerate(link):
+        if char in depth:
+            depth[char] += 1
+        elif char in _OPENER:
+            if not depth[_OPENER[char]]:
+                link = link[:at]
+                break
+            depth[_OPENER[char]] -= 1
+    return link if link == text else link.rstrip(".,;:!?'")
 
 
 def canonical_url(url: str, repo_level: bool = True) -> str:
@@ -125,7 +130,7 @@ def canonical_url(url: str, repo_level: bool = True) -> str:
             return f"https://www.threads.net/{m.group(1).lower()}/post/{m.group(2)}"
     if bare == "github.com":
         m = re.match(r"^/([^/]+)/([^/]+)(/.*)?$", path)
-        repo = (m.group(2)[:-4] if m.group(2).lower().endswith(".git") else m.group(2)) if m else ""
+        repo = re.sub(r"(?:\.git)+$", "", m.group(2), flags=re.IGNORECASE) if m else ""
         if m and repo:
             if repo_level:
                 return f"https://github.com/{m.group(1).lower()}/{repo.lower()}"
@@ -157,10 +162,23 @@ def search_key(canon: str) -> str:
         return f"/post/{m.group(1).lower()}"
     try:
         parts = urlsplit(canon)
-        host, path = _bare((parts.hostname or "").lower()), parts.path or ""
+        host = _bare((parts.hostname or "").lower()) if parts.scheme in ("http", "https") else ""
+        path = parts.path or ""
     except ValueError:
-        host, path = "", canon
-    # Host and path are not always side by side in a stored link (":443" may stand between
-    # them), and SQLite's lower() and LIKE fold ASCII letters only (/wiki/Москва stays as
-    # typed): the longest piece of plain ASCII in either is in every one of them.
-    return max(_ASCII_RUN.findall(host) + _ASCII_RUN.findall(path), key=len, default="").lower()
+        host, path = "", ""
+    # The longest run of characters that every stored link has in one piece. Host and path are
+    # not always side by side (":443" may stand between them), and SQLite's lower() and LIKE
+    # fold ASCII letters only, so a run is either plain ASCII or has none of it (/wiki/Москва
+    # stays as typed). What canonical_url lower-cased whole (the host, a GitHub owner and
+    # repository) is sure to be there only in its ASCII runs.
+    lowered, verbatim = host, path
+    if not host:
+        verbatim = canon  # a note, not a link: the text itself
+    elif host == "github.com":
+        # Stored as /Owner/Repo or /Owner/Repo.git, then the rest of the path.
+        m = re.match(r"^(/[^/]+/[^/]+)(.*)$", path)
+        lowered, verbatim = (f"{host} {m.group(1)}", m.group(2)) if m else (host, path)
+    elif host == "threads.net":
+        lowered, verbatim = f"threads. {path}", ""  # stored as threads.net or threads.com; @User lower-cased
+    key = max(_ASCII_RUN.findall(lowered) + _ANY_RUN.findall(verbatim), key=len, default="")
+    return key.lower() if key.isascii() else key

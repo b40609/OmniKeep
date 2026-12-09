@@ -47,7 +47,8 @@ _hosts = st.one_of(
 )
 # What turns up in real paths: letters in both cases, digits, punctuation that needs no escape,
 # brackets (Wikipedia), and letters outside ASCII (SQLite's lower() leaves those as they are).
-_segment = st.text(alphabet=_LOWER + "ABCXYZ0123456789-_.~()@:+,;=ÄäМм文", min_size=1, max_size=10)
+_word = st.text(alphabet=_LOWER + "ABCXYZ0123456789-_.~@:+,;=ÄäМм文", min_size=1, max_size=10)
+_segment = st.one_of(_word, st.builds("{}_({})".format, _word, _word))  # a bracket a link opens, it closes
 _paths = st.lists(_segment, max_size=4).map(lambda parts: "".join("/" + part for part in parts))
 _KEPT_KEYS = ["id", "p", "page", "q", "v", "t", "list", "tab", "lang"]
 _values = st.text(alphabet=_LOWER + "ABC0123456789-_.", max_size=8)
@@ -119,14 +120,46 @@ def test_pages_with_brackets_in_the_address_stay_apart(one, other):
     ("(https://example.com/a)", "https://example.com/a"),
     ("讀這篇（https://example.com/wiki/A_(b)）", "https://example.com/wiki/A_(b)"),
     ('<a href="https://example.com/a">', "https://example.com/a"),
+    ("https://example.com/a)", "https://example.com/a"),
+    ("https://example.com/a)說明", "https://example.com/a"),
+    ("https://example.com/a。", "https://example.com/a"),
+    ("https://example.com/a，這篇不錯", "https://example.com/a"),
+    ("看 https://example.com/a，這篇不錯", "https://example.com/a"),
+    ("see HTTPS://Example.com/a.", "https://example.com/a"),
 ])
 def test_a_link_inside_a_sentence_loses_the_sentence_not_its_own_brackets(text, link):
     assert canonical_url(text) == link
 
 
+_SENTENCES = ["{}", "see {} now", "({})", "[{}]", "讀這篇（{}）", "{}，這篇不錯", "{}。", "看 {}", "「{}」", "{}, and more.",
+              '<a href="{}">', "First: {}; second: later!", "{})", "{}）說明"]
+
+
+@given(pages(), st.sampled_from(_SENTENCES), st.sampled_from(["https", "HTTPS", "Https", "http", "HTTP"]))
+def test_a_link_is_the_same_link_inside_any_sentence(page, sentence, scheme):
+    """Found here and in review: `HTTPS://` inside a sentence was not seen as a link, and a link
+    with nothing before it kept the bracket or the Chinese that came after it."""
+    host, path, params = page
+    assume(not path.endswith(tuple(".,;:!?'")) and not params)  # a sentence's own full stop is not told apart
+    link = f"{scheme}://{host}{path}"
+    assert canonical_url(sentence.format(link)) == canonical_url(link)
+
+
+@given(st.integers(0, 2**128 - 1).map(ipaddress.IPv6Address), st.sampled_from([None, 80, 443, 8080]), st.sampled_from(["", "/x"]))
+def test_an_ipv6_link_is_still_a_link_to_that_address(address, port, path):
+    """Found here: the brackets were dropped, and what was left could not be opened or read again."""
+    canon = canonical_url(f"http://[{address}]" + (f":{port}" if port else "") + path)
+    assert ipaddress.ip_address(urlsplit(canon).hostname) == address
+    assert urlsplit(canon).port == (port if port == 8080 else None)
+
+
 @given(st.one_of(pages().map(_plain), st.text(max_size=60)))
 @example("https://example.com/a/.git")
 @example("https://github.com/owner/.git")
+@example("https://github.com/owner/repo.git.git")
+@example("https://github.com/owner/.git.git")
+@example("https://github.com/owner/repo.GIT.git/releases/tag/v1")
+@example("https://example.com/a)說明")
 @example("a /")
 @example("http://[::1]:8080/x")
 def test_canonical_form_is_stable(text):
@@ -186,6 +219,31 @@ def test_search_key_is_inside_every_link_with_the_same_canonical_form(data, stor
     for repo_level in (True, False):
         key = search_key(canonical_url(stored, repo_level=repo_level))
         assert key and key in _sqlite_lower(stored)
+
+
+_repo_pages = st.builds(
+    "https://{}/{}/{}{}{}".format, st.sampled_from(["github.com", "www.github.com", "GitHub.com:443"]),
+    _label.map(str.capitalize), _label.map(str.upper), st.sampled_from(["", ".git", ".GIT", ".git.git"]),
+    st.sampled_from(["", "/", "/releases/tag/V1.0", "/blob/main/文件.md", "/tree/Dev/"]))
+_thread_posts = st.builds(
+    "https://{}/@{}/post/{}{}".format, st.sampled_from(["www.threads.com", "threads.net", "www.threads.net", "Threads.com"]),
+    _label.map(str.capitalize), st.text(alphabet=_LOWER + "ABC0123456789_-文Ä", min_size=1, max_size=8),
+    st.sampled_from(["", "?igshid=x", "/"]))
+_notes = st.text(alphabet=_LOWER + "ABC 文筆記Мм/#.", min_size=1, max_size=12)
+
+
+@given(st.one_of(_repo_pages, _thread_posts, _notes, st.text(max_size=40)))
+@example("https://github.com/owner/repo.git/releases/tag/v1.0")
+@example("https://www.threads.com/@a/post/1文")
+@example("中文筆記/")
+def test_whatever_is_stored_holds_its_own_search_key(stored):
+    """Found in review: a repository stored with .git, a Threads post on the other domain and a
+    note with no ASCII in it were never found again, and the second two were kept twice."""
+    for repo_level in (True, False):
+        canon = canonical_url(stored, repo_level=repo_level)
+        key = search_key(canon)
+        assert key in _sqlite_lower(stored)
+        assert key or not re.search(r"[^\x00-\x20\x7f]", canon)  # something to look for, if anything is there
 
 
 # ── Search words (343e0bc, 6d56a5d, 4b8283a) ─────────────────────
@@ -250,7 +308,9 @@ _objects = st.dictionaries(st.text(alphabet=_LOWER + "_", min_size=1, max_size=8
 _WRAPPERS = ["{}", "```json\n{}\n```", "```\n{}\n```", "<think>\nlet me {{think}} about ```json\n</think>\n{}",
              "Here is the JSON you asked for:\n{}", "{}\n\nLet me know if you need anything else.",
              "<think>plan</think>\n```json\n{}\n```\n", "好的，以下是分析結果：\n```json\n{}\n```",
-             "Here is {the} answer:\n{}\nIt has {n} keys.", "```json\n{}\n```\nThe fence above holds the answer."]
+             "```json\n{}\n```\nThe fence above holds the answer.",
+             '\ufeff<think>draft {"draft": 1}</think>\n{}', 'Sure!\n<think>draft {"draft": 1}</think>\n{}',
+             '\ufeff{}', "{}\n<think>was that right? {yes}</think>"]
 
 
 @given(_objects, st.sampled_from(_WRAPPERS), st.booleans())
@@ -258,6 +318,41 @@ def test_the_object_in_a_models_answer_is_read_back_whole(obj, wrapper, pretty):
     """Fences, a thinking block and a sentence around the object are dropped; nothing inside its
     strings is (an analysis carries ```arch blocks, and may quote <think> tags or braces)."""
     answer = wrapper.replace("{}", json.dumps(obj, ensure_ascii=False, indent=2 if pretty else None))
+    assert json.loads(json_part(answer), strict=False) == obj
+
+
+@given(_objects, st.sampled_from(_WRAPPERS[:6]), st.data())
+def test_an_answer_cut_short_is_refused_not_read_as_something_inside_it(obj, wrapper, data):
+    """Found in review: when the object was cut off (the length limit) or broken, an object inside
+    it was handed back as the answer, so a failed analysis passed for a finished one."""
+    whole = json.dumps(obj, ensure_ascii=False)
+    cut = whole[:data.draw(st.integers(1, len(whole) - 1))]
+    with pytest.raises(ValueError):
+        json.loads(json_part(wrapper.replace("{}", cut)), strict=False)
+
+
+@pytest.mark.parametrize("answer", [
+    '{"title_l1": "T", "sub_entities": [{"name": "toolA"}], "deep_analysis": "cut',
+    '{"title_l1": "T", "deep_analysis": "config: {"host": "x"}", "summary_l1": "ok"}',
+    '<think>first draft {"a": 1} then I realized {"b": 2}...',
+    'Example {"example": true}.\nResult:\n{"real": true}',
+    '[{"id": 1}, {"id": 2}]',
+    '{"id": 1}\n{"id": 2}',
+])
+def test_an_answer_that_is_not_one_object_is_refused(answer):
+    with pytest.raises(ValueError):
+        json.loads(json_part(answer), strict=False)
+
+
+@pytest.mark.parametrize("answer, obj", [
+    ('Here: {"a": 1, <think>hmm</think> "b": 2}', {"a": 1, "b": 2}),
+    ('{"a": 1, <think>one {more} thought</think> "b": 2}', {"a": 1, "b": 2}),
+    ('{"a": 1}\n<think>was that right? {yes}</think>', {"a": 1}),
+    ('Sure!\n<think>draft {"draft": 1}</think>\n{"real": 2}', {"real": 2}),
+    ('﻿<think>draft {"draft": 1}</think>\n{"real": 2}', {"real": 2}),
+])
+def test_thinking_anywhere_outside_the_strings_is_still_dropped(answer, obj):
+    """What this read before it looked closer at <think> blocks, it reads the same now."""
     assert json.loads(json_part(answer), strict=False) == obj
 
 
@@ -404,10 +499,7 @@ def test_a_saved_key_never_survives_redaction(secrets, data):
         message = "".join(pieces)
         shown = ai_status.redact(message)
         for secret in secrets:
-            if secret in message:
-                assert secret not in shown
-                # No recognisable half either: at most a few characters next to a mask.
-                assert not any(secret[start:start + 8] in shown for start in range(len(secret) - 7))
+            assert secret not in shown
     finally:
         for name in names:
             ai_status.register_secret(name, "")
@@ -424,6 +516,41 @@ def test_a_saved_key_is_masked_whole_not_in_part(first, second, order):
             ai_status.register_secret(name, secret)
         message = "key " + "".join(secrets[which] + gap for which, gap in order)
         assert ai_status.redact(message) == ("key " + "".join("***" + gap for _, gap in order))[:300]
+    finally:
+        for name in names:
+            ai_status.register_secret(name, "")
+
+
+@pytest.mark.parametrize("saved, message, shown", [
+    (["sk-12345678"], "Invalid API key: sk-12345678-REAL-SECRET-999999", "Invalid API key: ***"),
+    (["AIzaSy123456"], "API key AIzaSy1234567890ABCDEFGH invalid", "API key *** invalid"),
+    (["12345678"], "Invalid key sk-123456789", "Invalid key ***"),
+    (["very_long_prefix_1234567890_OVERLAP", "OVERLAP_secret_tail_123456"],
+     "err very_long_prefix_1234567890_OVERLAP_secret_tail_123456 end", "err *** end"),
+    (["myorg-sk-abcdefghijklmnop"], "key myorg-sk-abcdefghijklmnop rejected", "key *** rejected"),
+    (["abcdefgh", "abcdefghij"], "bad abcdefghij here", "bad *** here"),
+])
+def test_a_key_next_to_or_across_another_is_hidden_with_it(saved, message, shown):
+    """Found in review: hiding the saved keys first broke up a key that only looked like one, and
+    two saved keys that overlap in the message left the end of the second showing."""
+    names = [f"property-{n}" for n in range(len(saved))]
+    try:
+        for name, secret in zip(names, saved, strict=True):
+            ai_status.register_secret(name, secret)
+        assert ai_status.redact(message) == shown
+    finally:
+        for name in names:
+            ai_status.register_secret(name, "")
+
+
+@given(_secret, _secret, st.integers(1, 7), st.sampled_from(["", " ", "sk-", "-"]))
+def test_two_saved_keys_that_overlap_leave_nothing_of_either(first, second, shared, before):
+    names = ["property-0", "property-1"]
+    overlapping = first[-shared:] + second  # the second key begins with the end of the first
+    try:
+        for name, secret in zip(names, [first, overlapping], strict=True):
+            ai_status.register_secret(name, secret)
+        assert ai_status.redact(f"err {before}{first}{second} end") in (f"err {before}*** end", "err *** end")
     finally:
         for name in names:
             ai_status.register_secret(name, "")
@@ -478,9 +605,35 @@ def test_an_address_in_an_older_spelling_is_refused_before_anything_resolves_it(
         assert not network.is_safe_url(f"http://{host}{path}"), host
 
 
-@pytest.mark.parametrize("host", ["localhost.", "LOCALHOST.", "app.localhost", "a.b.localhost.", "."])
+@pytest.mark.parametrize("host", ["localhost.", "LOCALHOST.", "app.localhost", "a.b.localhost.", ".",
+                                  "localhost。", "ｌｏｃａｌｈｏｓｔ", "app.localhost｡"])
 def test_every_spelling_of_this_machine_is_refused(host):
     assert not network.is_safe_url(f"http://{host}/")
+
+
+@given(_private_v4, st.sampled_from(["。", "．", "｡"]), st.booleans())
+def test_an_address_written_with_other_full_stops_or_digits_is_refused(address, stop, wide_digits):
+    """Found in review: the HTTP client reads `127。0。0。1` as 127.0.0.1, and the check did not."""
+    host = str(address).replace(".", stop)
+    if wide_digits:
+        host = host.translate({ord(digit): ord(digit) + 0xFEE0 for digit in "0123456789"})
+    assert not network.is_safe_url(f"http://{host}/")
+    assert not network.is_safe_url(f"http://{str(address).rsplit('.', 2)[0]}{stop}{int(address) & 0xffff}/")
+
+
+@given(st.text(max_size=80))
+def test_a_refusal_is_always_the_same_kind_of_error(text):
+    try:
+        network.validate_url(text)
+    except network.UnsafeURL:
+        pass
+
+
+@pytest.mark.parametrize("url", ["https://example.com/", "https://1.1.1.1/", "https://[2606:4700:4700::1111]/",
+                                 "https://123.example.com/", "https://xn--fiqs8s.example.com/", "https://0x.org/",
+                                 "https://例子.example.com/路徑", "http://example.com:80/a?b=1"])
+def test_public_addresses_are_still_let_through(url):
+    assert network.is_safe_url(url)
 
 
 @given(_private_v4, st.booleans(), st.booleans())

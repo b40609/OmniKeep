@@ -282,6 +282,19 @@ def test_older_twitter_links_and_explicit_ports_are_the_same_page():
     assert db.save_item_if_new({"url": "https://en.wikipedia.org/wiki/Rust_(video_game)", "title_l1": "game"}) not in (None, rust)
 
 
+def test_a_repository_with_git_a_post_on_the_other_domain_and_a_note_are_found_again():
+    """Found in review: each of these was stored, then not found under its other spelling."""
+    _fill([])
+    release = db.save_item({"url": "https://github.com/owner/repo.git/releases/tag/v1.0", "title_l1": "release"})
+    post = db.save_item({"url": "https://www.threads.com/@a/post/1文", "title_l1": "post"})
+    note = db.save_item({"url": "中文筆記/", "title_l1": "note"})
+    assert db.find_item_by_same_page("https://github.com/owner/repo/releases/tag/v1.0")["id"] == release
+    assert db.find_item_by_same_page("https://github.com/owner/repo.git/releases/tag/v1.0?utm_source=x")["id"] == release
+    assert db.find_item_by_canonical_or_url("https://www.threads.net/@a/post/1文")["id"] == post
+    assert db.save_item_if_new({"url": "https://www.threads.net/@a/post/1文", "title_l1": "again"}) is None
+    assert db.find_item_by_canonical_or_url("中文筆記")["id"] == note
+
+
 _tags = st.lists(st.sampled_from(["rust", " rust ", "AI", "ai", "向量", "", "  "]), max_size=4)
 _tunes = st.lists(st.tuples(st.sampled_from(["rust", "AI", "向量", "other"]), st.sampled_from(["boost", "dampen", "mute", "reset"])), max_size=5)
 

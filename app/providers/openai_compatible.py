@@ -85,27 +85,57 @@ def json_part(raw: str) -> str:
     of the object. Every analysis with a diagram failed that way on Kilo and fell through to a
     slower connection (2026-11-17).
 
-    The same goes for a <think> block: only the one the answer opens with is thinking. One
-    inside a string is text the object quotes. And the object ends where it ends: a sentence
-    after it ("Let me know if...") is not part of it, whatever the answer starts with."""
-    text = _LEADING_THINKING.sub("", raw).strip()
+    The same goes for a <think> block: thinking comes before the object. One inside the object's
+    strings is text the object quotes. And the object ends where it ends: a sentence after it
+    ("Let me know if...") is not part of it.
+
+    An answer that is not one whole object is handed back as it always was, for the caller's
+    parser to refuse: an object cut short must not turn into one of the objects inside it."""
+    text = raw.lstrip("\ufeff \t\r\n")
+    while (think := text.find("<think>")) != -1 and (text.find("{") == -1 or think < text.find("{")):
+        end = text.find("</think>", think)
+        if end == -1:
+            break
+        text = text[:think] + text[end + len("</think>"):]
+    text = _unfenced(text)
+    if text.startswith("{"):
+        try:
+            end = _OBJECT.raw_decode(text)[1]
+        except ValueError:
+            end = 0
+        if end and "{" not in _THINKING.sub("", text[end:]):
+            return text[:end]
+    else:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start and _is_one_object(text[start:end + 1]):
+            return text[start:end + 1]
+    # Not one object any reading finds: every <think> block goes, as before this looked closer.
+    text = _unfenced(_THINKING.sub("", raw))
+    if not text.startswith("{"):
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start:end + 1]
+    return text
+
+
+def _unfenced(text: str) -> str:
+    text = text.strip()
     if text.startswith("```"):
         # the opening line goes, and the closing fence is the last one (the object may hold fences)
         body = text.split("\n", 1)[1] if "\n" in text else ""
         end = body.rfind("```")
         text = (body[:end] if end != -1 else body).strip()
-    start = text.find("{")
-    while start != -1:
-        try:
-            return text[start:_OBJECT.raw_decode(text, start)[1]]
-        except ValueError:  # this brace opens no object ("{placeholder}" in a sentence): try the next
-            start = text.find("{", start + 1)
-    # Nothing readable (cut short, or not JSON at all): the widest candidate, for the caller's error.
-    start, end = text.find("{"), text.rfind("}")
-    return text[start:end + 1] if start != -1 and end > start else text
+    return text
 
 
-_LEADING_THINKING = re.compile(r"^(?:\s*<think>[\s\S]*?</think>)+")
+def _is_one_object(text: str) -> bool:
+    try:
+        return _OBJECT.raw_decode(text)[1] == len(text)
+    except ValueError:
+        return False
+
+
+_THINKING = re.compile(r"<think>[\s\S]*?</think>")
 _OBJECT = json.JSONDecoder(strict=False)
 
 

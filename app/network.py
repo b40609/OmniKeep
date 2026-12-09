@@ -33,19 +33,22 @@ def validate_url(url: str) -> str:
                 or parsed.username is not None or parsed.password is not None
                 or "%" in parsed.hostname or parsed.port not in (None, 80, 443)):
             raise UnsafeURL("Only public HTTP(S) URLs on ports 80/443 are allowed")
-        try:
-            address = ipaddress.ip_address(parsed.hostname)
-        except ValueError:
-            name = parsed.hostname.rstrip(".").lower()
-            # A name that ends in a number is an address in an older spelling that resolvers still
-            # read (`127.1`, `0x7f.0.0.1`, `2130706433`). No public name ends that way.
-            if (name in ("", "localhost", "localhost.localdomain") or name.endswith(".localhost")
-                    or _NUMBER.fullmatch(name.rsplit(".", 1)[-1])):
-                raise UnsafeURL("Local destinations are not allowed") from None
-        else:
-            if not _is_public(address):
-                raise UnsafeURL("Non-public destinations are not allowed")
-    except ValueError as exc:
+        # The host as written and as the HTTP client will read it: `127。0。0。1` is 127.0.0.1 there,
+        # and a name it cannot read at all (full-width digits) is refused with the rest.
+        for host in {parsed.hostname, httpx.URL(url).host}:
+            try:
+                address = ipaddress.ip_address(host)
+            except ValueError:
+                name = host.rstrip(".").lower()
+                # A name that ends in a number is an address in an older spelling that resolvers
+                # still read (`127.1`, `0x7f.0.0.1`, `2130706433`). No public name ends that way.
+                if (name in ("", "localhost", "localhost.localdomain") or name.endswith(".localhost")
+                        or _NUMBER.fullmatch(name.rsplit(".", 1)[-1])):
+                    raise UnsafeURL("Local destinations are not allowed") from None
+            else:
+                if not _is_public(address):
+                    raise UnsafeURL("Non-public destinations are not allowed")
+    except (ValueError, httpx.InvalidURL) as exc:
         raise UnsafeURL("Invalid or non-public URL") from exc
     return url
 
