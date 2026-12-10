@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Star, Archive, ArchiveRestore, MoreHorizontal, Copy, ExternalLink, Camera, ChevronUp, ChevronDown, Ban, Trash2, Scale } from 'lucide-vue-next'
 import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from 'reka-ui'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import type { Item } from '@/lib/api'
 import { useMutations } from '@/composables/useMutations'
 import { useSignal } from '@/composables/useSignal'

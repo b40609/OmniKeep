@@ -7,7 +7,7 @@ import {
 } from 'lucide-vue-next'
 import {
   DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent, DropdownMenuItem,
-  DropdownMenuLabel, DropdownMenuSeparator, TooltipProvider,
+  DropdownMenuLabel, DropdownMenuSeparator,
 } from 'reka-ui'
 import SidebarRow from './SidebarRow.vue'
 import { useItemsStore, type TriageView } from '@/stores/items'
@@ -93,7 +93,6 @@ const menu = useMenuAction()
     aria-label="主要導覽"
     :class="[rail ? 'md:w-[72px]' : 'md:w-60', ui.sidebarMobileOpen ? 'max-md:translate-x-0' : 'max-md:-translate-x-full']"
   >
-    <TooltipProvider :delay-duration="150">
       <!-- Drawer header (phones only; on wider screens the product name is in the top bar) -->
       <div class="flex h-14 shrink-0 items-center justify-between pl-6 pr-2 md:hidden">
         <span class="text-lg font-bold tracking-[-0.01em]">OmniKeep</span>
@@ -201,6 +200,5 @@ const menu = useMenuAction()
           </SidebarRow>
         </template>
       </nav>
-    </TooltipProvider>
   </aside>
 </template>

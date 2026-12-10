@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import Switch from '@/components/ui/switch/Switch.vue'
 import SettingBlock from './SettingBlock.vue'
 import SettingRow from './SettingRow.vue'

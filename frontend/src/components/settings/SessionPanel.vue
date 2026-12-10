@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Loader2, LogIn, RefreshCw } from 'lucide-vue-next'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import SettingBlock from './SettingBlock.vue'
 import SettingRow from './SettingRow.vue'
 import * as api from '@/lib/api'

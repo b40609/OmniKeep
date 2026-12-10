@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { ArrowDown, ArrowUp, ChevronDown, ExternalLink, Loader2, Pencil, PlugZap, Plus, Trash2, X } from 'lucide-vue-next'
 import Switch from '@/components/ui/switch/Switch.vue'
 import Select from '@/components/ui/select/Select.vue'

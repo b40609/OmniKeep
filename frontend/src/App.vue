@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { ref, defineAsyncComponent, onMounted, onUnmounted, watch, nextTick } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast, toasterNeeded } from '@/lib/toast'
 import { initTheme } from '@/composables/useTheme'
 import { useKeyboard } from '@/composables/useKeyboard'
 import { useItemsStore } from '@/stores/items'
 import { useUiStore } from '@/stores/ui'
 import { useExperimentsStore } from '@/stores/experiments'
 import { useEvaluationsStore } from '@/stores/evaluations'
-import { getSessionStatus, getStats, setApiKey, logBehaviorEvent, checkLocalAuth, redeemPairingCode, exchangeOpenRouterOAuth, type AiCaps, type AiSlotId, type SessionBridgeSnapshot } from '@/lib/api'
+import { getSessionStatus, getServiceStatus, getStats, setApiKey, logBehaviorEvent, checkLocalAuth, redeemPairingCode, exchangeOpenRouterOAuth, type AiCaps, type AiSlotId, type SessionBridgeSnapshot } from '@/lib/api'
+import { isPastedLinks } from '@/lib/addInput'
+import { guideStart } from '@/lib/setup'
 import { asPairingCode } from '@/lib/pairing'
 import { onceAtATime } from '@/lib/localRetry'
 import { openWithKey } from '@/lib/signIn'
@@ -20,20 +22,20 @@ import AppHeader from '@/components/layout/AppHeader.vue'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
 import MobileBottomBar from '@/components/layout/MobileBottomBar.vue'
 import ItemList from '@/components/items/ItemList.vue'
-import AddDialog from '@/components/modals/AddDialog.vue'
-import DeckDialog from '@/components/modals/DeckDialog.vue'
-import SetupWizard from '@/components/modals/SetupWizard.vue'
 import ServiceStatusBanner from '@/components/layout/ServiceStatusBanner.vue'
-import DailyDeckDialog from '@/components/modals/DailyDeckDialog.vue'
 import * as api from '@/lib/api'
-import { Toaster } from '@/components/ui/sonner'
 import { watchForUpdates } from '@/lib/updateCheck'
 import { useMutations } from '@/composables/useMutations'
 
-// Lazy-load heavy reader, settings, evaluation workspace & secondary modals to keep mobile first paint fast.
+// Lazy-load heavy reader, settings, evaluation workspace, toaster & all modals to keep mobile first paint fast.
+const Toaster = defineAsyncComponent(() => import('@/components/ui/sonner/Toaster.vue'))
 const ReaderPane = defineAsyncComponent(() => import('@/components/reader/ReaderPane.vue'))
 const SettingsPage = defineAsyncComponent(() => import('@/components/settings/SettingsPage.vue'))
 const EvaluationWorkspace = defineAsyncComponent(() => import('@/components/eval/EvaluationWorkspace.vue'))
+const AddDialog = defineAsyncComponent(() => import('@/components/modals/AddDialog.vue'))
+const DeckDialog = defineAsyncComponent(() => import('@/components/modals/DeckDialog.vue'))
+const SetupWizard = defineAsyncComponent(() => import('@/components/modals/SetupWizard.vue'))
+const DailyDeckDialog = defineAsyncComponent(() => import('@/components/modals/DailyDeckDialog.vue'))
 const BrainDialog = defineAsyncComponent(() => import('@/components/modals/BrainDialog.vue'))
 const CategoryDialog = defineAsyncComponent(() => import('@/components/modals/CategoryDialog.vue'))
 const ShortcutsDialog = defineAsyncComponent(() => import('@/components/modals/ShortcutsDialog.vue'))
@@ -58,6 +60,61 @@ const STORAGE_KEY = 'omnikeep_api_key'
 // An agent's omnikeep_open_settings link (`#settings=ai`); read before sign-in clears the fragment.
 let pendingSettingsLink = readSettingsLink(window.location.hash)
 const rememberKey = ref(true)
+/** Mount a lazy dialog on first open and keep it mounted so close animations and close watchers always run. */
+function mountOnce(open: () => boolean) {
+  const mounted = ref(open())
+  watch(open, (v) => {
+    if (v) mounted.value = true
+  })
+  return mounted
+}
+const addMounted = mountOnce(() => ui.showAddModal)
+const deckMounted = mountOnce(() => ui.showDeckModal)
+const setupWizardMounted = mountOnce(() => ui.showSetupWizard)
+const dailyDeckMounted = mountOnce(() => ui.showDailyDeckModal)
+
+function storedFlag(storage: () => Storage, key: string): boolean {
+  try {
+    return !!storage().getItem(key)
+  } catch {
+    return false
+  }
+}
+
+async function maybeOpenSetupWizard() {
+  const later = storedFlag(() => sessionStorage, 'omnikeep-setup-later')
+  if (later) return
+  try {
+    const status = await getServiceStatus()
+    const total = status.needs_setup ? null : items.stats.total
+    const start = guideStart({
+      needsSetup: status.needs_setup,
+      undecryptable: status.undecryptable.length,
+      total,
+      welcomed: storedFlag(() => localStorage, 'omnikeep-welcomed'),
+      later,
+      settingsOpen: ui.showSettingsModal,
+    })
+    if (start) {
+      ui.setupWizardStart = start
+      ui.showSetupWizard = true
+    }
+  } catch {
+    /* offline or signed out */
+  }
+}
+
+function onWindowPaste(event: ClipboardEvent) {
+  if (!signedIn.value || ui.showAddModal || ui.showSettingsModal) return
+  const el = document.activeElement
+  const tag = el?.tagName?.toLowerCase() ?? ''
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || (el instanceof HTMLElement && el.isContentEditable)) return
+  if (document.querySelector?.('[data-state="open"]:is([role="dialog"], [role="alertdialog"])')) return
+  const pasted = event.clipboardData?.getData('text/plain') ?? ''
+  if (!isPastedLinks(pasted)) return
+  event.preventDefault()
+  ui.openAdd(pasted.trim())
+}
 
 function requireLogin(clearSaved = false) {
   signedIn.value = false
@@ -102,6 +159,7 @@ async function login(explicitKey?: string, isAuto = false): Promise<boolean> {
     // Not waited for: its request takes most of a second when no login browser is running,
     // and the screen used to stay on the spinner until it answered.
     void maybeShowSessionHint()
+    void maybeOpenSetupWizard()
     await checkOpenRouterOAuthCallback()
     await checkUrlParamIngest()
     if (openLinkedPanel(window.location.href)) {
@@ -376,6 +434,7 @@ async function onAuthRequired() {
 
 onMounted(() => {
   window.addEventListener('omnikeep-auth-required', onAuthRequired)
+  window.addEventListener('paste', onWindowPaste)
   // a newer build went live while this tab was open: say so once, the tab stays until the user reloads
   stopUpdateCheck = watchForUpdates(() => toast.info('OmniKeep 有新版本', {
     description: '重新整理後才會用到新版。',
@@ -406,6 +465,7 @@ onMounted(() => {
 onUnmounted(() => {
   stopUpdateCheck()
   window.removeEventListener('omnikeep-auth-required', onAuthRequired)
+  window.removeEventListener('paste', onWindowPaste)
   navigator.serviceWorker?.removeEventListener('message', onWorkerMessage)
 })
 </script>
@@ -493,18 +553,18 @@ onUnmounted(() => {
     </div>
 
     <!-- Modals -->
-    <AddDialog />
+    <AddDialog v-if="addMounted" :listen-paste="false" />
     <CategoryDialog v-if="ui.showCategoryModal" />
     <ShortcutsDialog v-if="ui.showShortcutsModal" />
     <RadarDialog v-if="ui.showRadarModal" />
     <WatchDialog v-if="ui.showWatchModal" />
     <ImportDialog v-if="ui.showImportModal" />
-    <DeckDialog />
+    <DeckDialog v-if="deckMounted" />
     <!-- Settings are a page over the workspace, not a dialog; dialogs opened from it sit above -->
     <SettingsPage v-if="ui.showSettingsModal" />
     <EvaluationWorkspace v-if="ui.showEvalModal" />
-    <SetupWizard />
-    <DailyDeckDialog />
+    <SetupWizard v-if="setupWizardMounted" />
+    <DailyDeckDialog v-if="dailyDeckMounted" />
     <BrainDialog v-if="ui.showBrainModal" />
     <SnapshotDialog v-if="ui.snapshotView" />
 
@@ -513,5 +573,5 @@ onUnmounted(() => {
 
   </div>
 
-  <Toaster />
+  <Toaster v-if="toasterNeeded" />
 </template>

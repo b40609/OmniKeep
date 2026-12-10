@@ -1,5 +1,5 @@
 import { computed, inject, provide, reactive, ref, type InjectionKey } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import {
   getSettings, saveSettings,
   type SettingField, type SettingValue, type SettingsSnapshot,

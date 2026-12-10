@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import {
   ArrowLeft, Bell, ChevronRight, Copy, Cpu, FlaskConical, HardDrive, Send, SlidersHorizontal, Wrench,
 } from 'lucide-vue-next'

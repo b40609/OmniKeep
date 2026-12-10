@@ -1,4 +1,4 @@
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import * as api from '@/lib/api'
 import type { SignalAction } from '@/lib/api'
 import { useRadarStore } from '@/stores/radar'

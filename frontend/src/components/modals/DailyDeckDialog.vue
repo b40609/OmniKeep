@@ -271,7 +271,8 @@ watch(
       clearUndoTimer()
       lastUndo.value = null
     }
-  }
+  },
+  { immediate: true },
 )
 
 async function handleSwipeAction(action: 'swipe_up' | 'swipe_down' | 'swipe_star' | 'snooze') {

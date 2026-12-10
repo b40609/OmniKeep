@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { TriangleAlert, X } from 'lucide-vue-next'
-import Button from '@/components/ui/button/Button.vue'
 import { getServiceStatus, type ServiceStatus } from '@/lib/api'
 import { summarizeServiceStatus } from '@/lib/serviceBanner'
 import { useUiStore } from '@/stores/ui'
@@ -71,7 +70,11 @@ watch(() => ui.settingsVersion, refresh)
   >
     <TriangleAlert class="size-4 shrink-0 text-warning" />
     <p class="min-w-0 flex-1 truncate" :title="problem.detail">{{ problem.text }}</p>
-    <Button size="sm" variant="secondary" class="shrink-0" @click="act">{{ problem.action }}</Button>
+    <button
+      type="button"
+      class="inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-muted px-3 text-xs font-semibold text-primary-soft-foreground transition-colors duration-150 hover:bg-accent"
+      @click="act"
+    >{{ problem.action }}</button>
     <button type="button" class="shrink-0 cursor-pointer rounded p-1 text-muted-foreground hover:text-foreground" aria-label="暫時隱藏" @click="dismiss">
       <X class="size-3.5" />
     </button>

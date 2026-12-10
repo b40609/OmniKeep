@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import { Toaster as Sonner } from 'vue-sonner'
 import { useTheme } from '@/composables/useTheme'
+import { markToasterMounted } from '@/lib/toast'
 
 const { resolved } = useTheme()
+onMounted(() => markToasterMounted())
 </script>
 
 <template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { Keyboard, Loader2 } from 'lucide-vue-next'
 import ConfirmDialog from '@/components/ui/confirm/ConfirmDialog.vue'
 import SettingBlock from './SettingBlock.vue'

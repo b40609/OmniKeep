@@ -32,7 +32,7 @@ import { useUiStore } from '@/stores/ui'
 import { useItemsStore } from '@/stores/items'
 import * as api from '@/lib/api'
 import { bookmarkletHref as bookmarkletHrefFor } from '@/lib/bookmarklet'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 
 const ui = useUiStore()
 const itemsStore = useItemsStore()

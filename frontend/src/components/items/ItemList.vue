@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { VList } from 'virtua/vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { Inbox, Sparkles, Bookmark, Copy, Check, ChevronDown, ArrowUpDown, LayoutGrid, List, Loader2, ListChecks, SlidersHorizontal, ArchiveRestore } from 'lucide-vue-next'
 import {
   DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuPortal, DropdownMenuContent,
@@ -8,15 +7,17 @@ import {
 } from 'reka-ui'
 import * as api from '@/lib/api'
 import type { Item } from '@/lib/api'
-import { toast } from 'vue-sonner'
-import ItemRow from './ItemRow.vue'
+import { toast } from '@/lib/toast'
 import ItemCards from './ItemCards.vue'
-import SwipeableRow from './SwipeableRow.vue'
+import type { ListRow } from './ItemVirtualList.vue'
 import Skeleton from '@/components/ui/skeleton/Skeleton.vue'
 import { KIND_LABELS, KIND_TABS, groupByDay, type WallSection } from '@/lib/wall'
 import { useItemsStore, type SortOrder } from '@/stores/items'
 import { useUiStore } from '@/stores/ui'
 import { useRadarStore } from '@/stores/radar'
+
+// Cover wall is the default view: load virtua + SwipeableRow + ItemRow only when list mode is picked.
+const ItemVirtualList = defineAsyncComponent(() => import('./ItemVirtualList.vue'))
 
 const items = useItemsStore()
 const ui = useUiStore()
@@ -27,7 +28,12 @@ function openRadarSettings() {
   void radar.ensureLoaded()
 }
 
-const vlist = ref<InstanceType<typeof VList> | null>(null)
+interface VirtualListHandle {
+  getScrollMetrics: () => { scrollSize: number; scrollOffset: number; viewportSize: number } | null
+  scrollBy: (offset: number) => void
+  scrollToIndex: (index: number, opts?: { align?: 'start' | 'center' | 'end' | 'nearest' }) => void
+}
+const vlist = ref<VirtualListHandle | null>(null)
 const wall = ref<HTMLElement | null>(null)
 
 const firstLoad = ref(true)
@@ -91,11 +97,6 @@ function sectionCount(section: WallSection<Item>): number | null {
   return items.hasMore && section === sections.value[sections.value.length - 1] ? null : section.items.length
 }
 
-type ListRow =
-  | { type: 'heading'; key: string; label: string; count: number | null }
-  | { type: 'item'; key: string; item: Item }
-  | { type: 'end'; key: string }
-
 /** The virtual list takes one flat array, so headings and the end-of-list status are rows of their own. */
 const rows = computed<ListRow[]>(() => [
   ...sections.value.flatMap((section): ListRow[] => [
@@ -119,8 +120,8 @@ const sortLabel = computed(() => (items.ranked ? '最相關' : SORT_LABELS[items
 const LOAD_AHEAD = 1200
 function nearEnd(): boolean {
   if (items.viewMode === 'list') {
-    const list = vlist.value
-    return !!list && list.scrollSize - list.scrollOffset - list.viewportSize < LOAD_AHEAD
+    const metrics = vlist.value?.getScrollMetrics()
+    return !!metrics && metrics.scrollSize - metrics.scrollOffset - metrics.viewportSize < LOAD_AHEAD
   }
   const el = wall.value
   return !!el && el.scrollHeight - el.scrollTop - el.clientHeight < LOAD_AHEAD
@@ -384,39 +385,15 @@ defineExpose({ scrollToIndex, scrollToItem })
       </details>
     </div>
 
-    <!-- List mode: virtualized rows (ssrCount renders the first page even
-         before/without ResizeObserver measurement, e.g. embedded webviews).
-         item-size is the shortest a row gets (beside the open reader): guessing low
-         renders a few rows too many at first, guessing high leaves a gap until the
-         first scroll. ssr-count rows are mounted before anything is measured: 24 of
-         the shortest rows cover the tallest window. buffer-size is in pixels. -->
-    <VList
+    <!-- List mode: lazily loaded virtualized rows -->
+    <ItemVirtualList
       v-else-if="items.viewMode === 'list'"
       ref="vlist"
-      :data="rows"
-      :item-size="110"
-      :ssr-count="24"
-      class="mobile-scroll min-h-0 flex-1 max-md:pb-20"
-      :buffer-size="600"
+      :rows="rows"
+      :active-id="activeId"
+      :total-count="totalCount"
       @scroll="loadMoreIfNearEnd"
-    >
-      <!-- One centred column, wide enough for a large thumbnail and about 45 characters of summary -->
-      <template #default="{ item: row }">
-        <div :key="row.key" class="wall-column px-2 sm:px-4">
-          <h2 v-if="row.type === 'heading'" class="wall-section-title wall-section-title--row">
-            {{ row.label }}<span v-if="row.count != null">{{ row.count }} 則</span>
-          </h2>
-          <SwipeableRow v-else-if="row.type === 'item'" :item="row.item">
-            <ItemRow :item="row.item" :active="row.item.id === activeId" />
-          </SwipeableRow>
-          <div v-else class="wall-end max-md:pb-[calc(5rem+env(safe-area-inset-bottom))]" role="status">
-            <template v-if="items.loadingMore"><Loader2 class="animate-spin" aria-hidden="true" />正在載入更多</template>
-            <template v-else-if="items.moreError">{{ items.moreError }}<button type="button" class="wall-end__retry" @click="items.loadMore()">重試</button></template>
-            <template v-else-if="!items.hasMore">已顯示全部 {{ totalCount }} 則</template>
-          </div>
-        </div>
-      </template>
-    </VList>
+    />
 
     <!-- Cover wall: one grid per date section, straight on the page -->
     <div v-else ref="wall" class="mobile-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-6 md:pb-10" @scroll.passive="loadMoreIfNearEnd">

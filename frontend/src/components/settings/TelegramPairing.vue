@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { Link2 } from 'lucide-vue-next'
 import { createTelegramPairing, getTelegramStatus, type TelegramPairing, type TelegramStatus } from '@/lib/api'
 

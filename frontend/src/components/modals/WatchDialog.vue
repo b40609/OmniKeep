@@ -11,7 +11,7 @@ import Button from '@/components/ui/button/Button.vue'
 import * as api from '@/lib/api'
 import type { WatchTarget, Proposal, BackupStatus, WatchPreset } from '@/lib/api'
 import { useUiStore } from '@/stores/ui'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 
 const ui = useUiStore()
 

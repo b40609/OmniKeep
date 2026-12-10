@@ -3,7 +3,7 @@
    Without one: a prompt to copy into the agent. With one: the page in a sandboxed frame, scripts on
    but a unique origin and no network, so it cannot reach OmniKeep's key or API. */
 import { ref, watch, onBeforeUnmount } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { Bot, Copy, Maximize2, RefreshCw, Trash2, X } from 'lucide-vue-next'
 import { deleteDiagram, fetchDiagramHtml, getDiagramStatus, type DiagramStatus } from '@/lib/api'
 

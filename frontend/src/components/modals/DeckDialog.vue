@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch, type Component } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { Clock, Compass, ExternalLink, RotateCw, Star, ThumbsDown, ThumbsUp, X } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import Button from '@/components/ui/button/Button.vue'
@@ -186,6 +186,7 @@ watch(
       if (changed) items.refreshAll()
     }
   },
+  { immediate: true },
 )
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>

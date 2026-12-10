@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { Sparkles, PlugZap, Loader2, CircleCheck, CircleAlert, ExternalLink, Check, KeyRound } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import Button from '@/components/ui/button/Button.vue'
@@ -59,7 +59,7 @@ const modelChoices = computed(() => [...new Set([...(card.value?.models ?? []), 
 /** The AI was already connected when the guide opened: it starts at the welcome. */
 const welcomeMode = ref(false)
 /** Where the guide opens next time it is shown. */
-const opening = ref<Step>('choose')
+const opening = ref<Step>(ui.setupWizardStart || 'choose')
 const features = ref<AiFeature[]>([])
 const FEATURE_LEVEL = { good: '能用', basic: '基本', off: '沒開' } as const
 const SETUP_STEPS: { id: Step; label: string }[] = [
@@ -268,11 +268,13 @@ watch(
     welcomeMode.value = opening.value === 'welcome'
     step.value = opening.value
     opening.value = 'choose'
+    ui.setupWizardStart = 'choose'
     aiSaved.value = false
     if (welcomeMode.value) void loadFeatures()
     else loadCatalog()
     if (cardId.value) choose(cardId.value)
   },
+  { immediate: true },
 )
 
 function stored(storage: () => Storage, key: string): boolean {
@@ -284,6 +286,8 @@ function stored(storage: () => Storage, key: string): boolean {
 }
 
 onMounted(async () => {
+  // App.vue already checked getServiceStatus before lazy-mounting this dialog when opened automatically.
+  if (ui.showSetupWizard) return
   const later = stored(() => sessionStorage, LATER_KEY)
   if (later) return
   try {

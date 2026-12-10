@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { FileText, Loader2, Paperclip, X } from 'lucide-vue-next'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { useMediaQuery } from '@vueuse/core'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import Select from '@/components/ui/select/Select.vue'
@@ -20,6 +20,7 @@ import { IMPORT_EXTENSIONS, describePlan, explainFailure, isDeadLink, isPastedLi
  * anything is sent. A bookmark file goes on to the import dialog, which keeps
  * its own options and logic.
  */
+const props = withDefaults(defineProps<{ listenPaste?: boolean }>(), { listenPaste: true })
 const ui = useUiStore()
 const itemsStore = useItemsStore()
 const experiments = useExperimentsStore()
@@ -66,6 +67,7 @@ watch(
     progress.value = ''
     dragDepth.value = 0
   },
+  { immediate: true },
 )
 // A switch belongs to the text it was set for.
 watch(() => natural.value.kind, () => {
@@ -200,8 +202,12 @@ function onPaste(event: ClipboardEvent) {
   event.preventDefault()
   ui.openAdd(pasted.trim())
 }
-onMounted(() => window.addEventListener('paste', onPaste))
-onUnmounted(() => window.removeEventListener('paste', onPaste))
+onMounted(() => {
+  if (props.listenPaste) window.addEventListener('paste', onPaste)
+})
+onUnmounted(() => {
+  if (props.listenPaste) window.removeEventListener('paste', onPaste)
+})
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {

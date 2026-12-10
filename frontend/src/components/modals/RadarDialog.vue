@@ -38,7 +38,7 @@ import { radarScheduleNote } from '@/lib/radarSchedule'
 import { useUiStore } from '@/stores/ui'
 import { useRadarStore } from '@/stores/radar'
 import { useSignal } from '@/composables/useSignal'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 
 const ui = useUiStore()
 const radar = useRadarStore()

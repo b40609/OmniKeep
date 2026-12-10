@@ -4,7 +4,7 @@ import {
   ArrowLeft, CheckCircle2, Clock, ExternalLink, Loader2, RefreshCw,
   Scale, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, X,
 } from 'lucide-vue-next'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { useEvaluationsStore } from '@/stores/evaluations'
 import { useUiStore } from '@/stores/ui'
 import { useItemsStore } from '@/stores/items'

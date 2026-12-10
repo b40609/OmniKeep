@@ -80,6 +80,8 @@ export const useUiStore = defineStore('ui', () => {
   const settingsVersion = ref(0)
   /** First-run guide shown while no AI provider is usable. */
   const showSetupWizard = ref(false)
+  /** Starting step pre-computed by App.vue before lazy-loading SetupWizard. */
+  const setupWizardStart = ref<'welcome' | 'choose'>('choose')
 
   /** AI service card an agent's settings link asked to focus (`#settings=ai&card=agnes`). */
   const settingsCard = ref('')
@@ -141,7 +143,7 @@ export const useUiStore = defineStore('ui', () => {
     activeItem, cursorId, cursorVisible, detailTab, readerFontSize, readerLineHeight, readerWidth, focusMode, readerOpen, readerSide, outlineOpen, railOpen, sidesFit, outlineShown, railFits, railShown,
     showAddModal, addDraft, openAdd, showCategoryModal, showShortcutsModal, showRadarModal, showWatchModal, showImportModal, importTab, importFile, openImport, showDeckModal,
     showDailyDeckModal, showBrainModal, showEvalModal, evalFocusId, openEvaluations, closeEvaluations,
-    showSettingsModal, settingsTab, settingsBlock, settingsLevel, settingsCloseRequests, settingsCard, settingsVersion, openSettings, showSetupWizard,
+    showSettingsModal, settingsTab, settingsBlock, settingsLevel, settingsCloseRequests, settingsCard, settingsVersion, openSettings, showSetupWizard, setupWizardStart,
     watchTab, snapshotView,
     isIngesting,
   }

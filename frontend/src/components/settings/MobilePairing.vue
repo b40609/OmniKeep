@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import QRCode from 'qrcode'
-import { toast } from 'vue-sonner'
+import { toast } from '@/lib/toast'
 import { Loader2 } from 'lucide-vue-next'
 import SettingBlock from './SettingBlock.vue'
 import SettingRow from './SettingRow.vue'
