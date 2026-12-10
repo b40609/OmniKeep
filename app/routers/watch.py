@@ -46,11 +46,6 @@ class ProposalDecide(BaseModel):
     reason: str = ""
 
 
-@router.get("/presets")
-async def list_presets():
-    return WATCH_PRESETS
-
-
 @router.get("/targets")
 async def list_targets():
     return get_watch_targets()

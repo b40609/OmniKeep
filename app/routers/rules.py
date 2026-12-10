@@ -78,15 +78,6 @@ async def add_rule(payload: RuleCreateRequest):
     return {"success": True, "rule": rule}
 
 
-@router.get("/{rule_id}", response_model=Dict[str, Any])
-async def fetch_rule(rule_id: int):
-    """Fetch single rule by ID."""
-    rule = get_rule(rule_id)
-    if not rule:
-        raise HTTPException(status_code=404, detail="Rule not found")
-    return rule
-
-
 @router.patch("/{rule_id}", response_model=Dict[str, Any])
 async def modify_rule(rule_id: int, payload: RuleUpdateRequest):
     """Update rule properties or toggle active state."""

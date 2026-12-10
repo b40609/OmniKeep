@@ -143,17 +143,16 @@ async def test_topic_wiki_rest_api_and_mcp_labs_wiring():
     from app.main import app
 
     with TestClient(app, headers={"Authorization": f"Bearer {settings.API_KEY}"}) as client:
-        r_topics = client.get("/api/brain/wiki/topics?min_items=3")
-        assert r_topics.status_code == 200
-        assert any(t["topic"] == tag for t in r_topics.json()["topics"])
+        # 2026-12-10 退役：/api/brain/wiki/* 無呼叫者，路由已移除，改由 MCP labs 工具提供
+        assert client.get("/api/brain/wiki/topics?min_items=3").status_code == 404
+        assert client.post("/api/brain/wiki/compile", json={"topic": tag}).status_code in (404, 405)
+        assert client.get(f"/api/brain/wiki/lint?topic={tag}").status_code == 404
 
-        r_compile = client.post("/api/brain/wiki/compile", json={"topic": tag, "min_items": 3, "write_file": True})
-        assert r_compile.status_code == 200
-        body = r_compile.json()
-        assert body["success"] is True and body["item_count"] == 3 and Path(body["output_path"]).is_file()
+    from app.topic_wiki import compile_topic_wiki, list_compile_topics
 
-        r_lint = client.get(f"/api/brain/wiki/lint?topic={tag}")
-        assert r_lint.status_code == 200 and r_lint.json()["item_count"] == 3
+    assert any(t["topic"] == tag for t in list_compile_topics(min_items=3))
+    body = compile_topic_wiki(tag, min_items=3, write_file=True)
+    assert body["success"] is True and body["item_count"] == 3 and Path(body["output_path"]).is_file()
 
     # MCP labs profile 必須納入且不汙染 core profile
     from app import mcp_server

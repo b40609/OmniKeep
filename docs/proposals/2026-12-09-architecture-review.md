@@ -71,6 +71,8 @@
 
 repo 外可能有人用：你自己的腳本、agent 依文件直接打 API、iOS 捷徑、OmniKit。
 
+**2026-12-10 結果**：搜 OmniKit、`~/.claude`、`~/.codex`、skills、scripts、site 都沒有外部呼叫者（MCP 與 `scripts/setup_cli.py` 直接呼叫 `app/setup_flow.py`，不經 HTTP）。使用者拍板分批退役：上列除 `dismiss`、`internalize`、`radar/digest/generate` 以外的 17 條已移除，這 3 條會改資料的先保留在 `NO_CALLER_FOUND`。
+
 **選項**：
 - A. 逐組問你：還在用的移到 `CALLED_FROM_ELSEWHERE` 並寫上誰用；不用的退役。
 - B. 全部保留，只列著。

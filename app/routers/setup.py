@@ -3,7 +3,7 @@
 The MCP tools call the writing routes here, so a change made from an agent
 takes effect in the running service at once. Every route sits behind the API key gate.
 """
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -11,16 +11,6 @@ from pydantic import BaseModel, Field
 from app import setup_flow
 
 router = APIRouter(prefix="/api/setup", tags=["Setup"])
-
-
-class PeekRequest(BaseModel):
-    url: str
-    max_chars: int = 3000
-
-
-class CheckSourcesRequest(BaseModel):
-    sources: List[Any] = Field(default_factory=list)
-    recent: int = 3
 
 
 class PreviewRequest(BaseModel):
@@ -38,32 +28,6 @@ class OpmlRequest(BaseModel):
 
 def _bad_request(exc: setup_flow.SetupError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
-
-
-@router.get("/scan")
-async def scan():
-    return await setup_flow.scan()
-
-
-@router.post("/peek")
-async def peek(req: PeekRequest):
-    try:
-        return await setup_flow.peek(req.url, req.max_chars)
-    except setup_flow.SetupError as exc:
-        raise _bad_request(exc) from exc
-
-
-@router.post("/check-sources")
-async def check_sources(req: CheckSourcesRequest):
-    try:
-        return await setup_flow.check_sources(req.sources, req.recent)
-    except setup_flow.SetupError as exc:
-        raise _bad_request(exc) from exc
-
-
-@router.get("/provider-options")
-async def provider_options():
-    return await setup_flow.list_provider_options()
 
 
 @router.post("/preview")

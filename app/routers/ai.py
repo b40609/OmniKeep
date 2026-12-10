@@ -176,11 +176,6 @@ async def get_features():
     return {"features": capabilities.features(), "summary": capabilities.summary()}
 
 
-@router.get("/slots")
-async def get_slots():
-    return ai_connections.describe_slots()
-
-
 @router.put("/slots")
 async def put_slots(body: SlotsBody):
     before = ai_connections.slots()

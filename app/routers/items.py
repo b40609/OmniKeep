@@ -336,10 +336,6 @@ def get_item_related(item_id: str):
     return {"related_items": get_related_items(item_id, limit=4), "graph": get_item_knowledge_graph(item_id)}
 
 
-@router.get("/{item_id}/graph")
-async def get_item_graph_endpoint(item_id: str):
-    return get_item_knowledge_graph(item_id)
-
 @router.patch("/{item_id}")
 async def update_item(item_id: str, payload: ItemUpdate):
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}

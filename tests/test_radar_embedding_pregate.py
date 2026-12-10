@@ -425,11 +425,9 @@ async def test_radar_metrics_excludes_competitors_and_exposes_api():
         base_url="http://test",
         headers={"Authorization": f"Bearer {settings.API_KEY}"},
     ) as client:
+        # 2026-12-10 退役：/api/radar/metrics 無呼叫者，路由已移除（compute_radar_metrics 仍供 scripts/radar_metrics.py 使用）
         resp = await client.get("/api/radar/metrics?days=7")
-        assert resp.status_code == 200
-        payload = resp.json()
-        assert payload["success"] is True
-        assert "preemption" in payload["metrics"]
+        assert resp.status_code == 404
 
 
 def test_evaluate_gold_dataset_excludes_ambiguous_and_reports_tpr_tnr():

@@ -164,9 +164,9 @@ def test_zero_schema_change_instance_header_and_no_settings_leak():
         ]
         assert not any(k.startswith("local_ai.") for k in all_keys)
 
+        # 2026-12-10 退役：/api/local-ai/* 無呼叫者，路由已移除
         r_status = client.get("/api/local-ai/status", headers=headers)
-        assert r_status.status_code == 200
-        assert r_status.json()["testing"] is True
+        assert r_status.status_code == 404
 
 
 def test_k2_mode_privacy_floor_matrix():

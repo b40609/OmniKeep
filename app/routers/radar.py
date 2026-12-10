@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query
 from pydantic import BaseModel
-from typing import Annotated, Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any
 from app.database import (
     get_all_radar_sources,
     save_radar_source,
@@ -19,7 +19,6 @@ from app.radar.adapters import supported_source_types
 from app.radar.recommender import tune_item_signal
 from app.radar.scheduler import run_radar_cycle
 from app.radar.digest import generate_radar_digest
-from app.radar.metrics import compute_radar_metrics
 
 router = APIRouter(prefix="/api/radar", tags=["Radar Intelligence Engine"])
 
@@ -253,8 +252,3 @@ async def list_digests(limit: int = 10):
 async def create_custom_digest(req: ManualDigestRequest):
     res = await generate_radar_digest(req.item_ids, req.digest_type or "custom")
     return res
-
-@router.get("/metrics")
-def get_radar_metrics(days: Annotated[int, Query(ge=1, le=90)] = 7):
-    """Weekly observability metrics: secondary preemption rate, digest precision, pending health."""
-    return {"success": True, "metrics": compute_radar_metrics(days=days)}

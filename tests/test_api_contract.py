@@ -79,27 +79,12 @@ CALLED_FROM_ELSEWHERE = {
 # the list can only shrink: a new route needs a caller, and one of these is either given a caller,
 # moved up with who calls it, or removed. Nothing here says they are safe to delete; an agent or a
 # script outside the repository may call them.
+# 2026-12-10: 17 read-only or diagnostic routes were retired after searching OmniKit, ~/.claude,
+# ~/.codex, skills, scripts and site found no caller; the three that change data stay for now.
 NO_CALLER_FOUND = {
-    ("GET", "/api/ai/slots"),
-    ("GET", "/api/brain/wiki/lint"),
-    ("GET", "/api/brain/wiki/topics"),
-    ("POST", "/api/brain/wiki/compile"),
-    ("GET", "/api/items/{item_id}/graph"),
     ("POST", "/api/items/{item_id}/dismiss"),
     ("POST", "/api/items/{item_id}/internalize"),
-    ("GET", "/api/local-ai/diagnostics/export"),
-    ("GET", "/api/local-ai/status"),
-    ("POST", "/api/local-ai/intent"),
-    ("POST", "/api/local-ai/overrides"),
-    ("POST", "/api/local-ai/rediscover"),
-    ("GET", "/api/radar/metrics"),
     ("POST", "/api/radar/digest/generate"),
-    ("GET", "/api/rules/{rule_id}"),
-    ("GET", "/api/setup/provider-options"),
-    ("GET", "/api/setup/scan"),
-    ("POST", "/api/setup/check-sources"),
-    ("POST", "/api/setup/peek"),
-    ("GET", "/api/watch/presets"),
 }
 
 
