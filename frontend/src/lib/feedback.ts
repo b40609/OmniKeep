@@ -4,7 +4,7 @@
  * document instead (then the prefilled title and body are simply not used). No runtime
  * imports: the node tests load this file.
  */
-export const FEEDBACK_BASE_URL = 'https://github.com/b40609/OmniKeep/issues/new'
+const FEEDBACK_BASE_URL = 'https://github.com/b40609/OmniKeep/issues/new'
 
 const BODY = [
   '**發生什麼事**（存的連結失敗？摘要不對？搜尋找不到？卡在哪一步？）',

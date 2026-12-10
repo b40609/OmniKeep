@@ -22,9 +22,9 @@ export type CoverResult =
 export type CoverFetcher = (itemId: number | string) => Promise<CoverAnswer>
 
 /** Fetches in flight at once; the server limits each host on its own as well. */
-export const COVER_PARALLEL = 4
+const COVER_PARALLEL = 4
 /** Object URLs kept; the oldest unused ones are released past this. */
-export const COVER_KEEP = 300
+const COVER_KEEP = 300
 
 /** Milliseconds before asking again for a cover the server could not give yet, or null. */
 export function coverRetryMs(result: CoverResult, attempt: number): number | null {

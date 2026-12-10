@@ -1,7 +1,6 @@
 """Background evaluation orchestration (Layer 0 + Layer 1 only)."""
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple

@@ -1,9 +1,8 @@
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel
 from typing import Annotated, Optional, List, Dict, Any
 from app.database import (
     get_all_radar_sources,
-    get_radar_source,
     save_radar_source,
     delete_radar_source,
     toggle_radar_source_active,

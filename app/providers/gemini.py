@@ -134,8 +134,6 @@ class GeminiProvider(BaseLLMProvider):
         if not key:
             raise ValueError("No GEMINI_API_KEYS configured.")
 
-        from google import genai
-        from google.genai import types as gtypes
 
         client = self.make_client(key)
         contents = []
@@ -158,8 +156,6 @@ class GeminiProvider(BaseLLMProvider):
         if not key:
             raise ValueError("No GEMINI_API_KEYS configured.")
 
-        from google import genai
-        from google.genai import types as gtypes
 
         client = self.make_client(key)
         full_prompt = (system_prompt + "\n\n" if system_prompt else "") + prompt + "\n\nReturn ONLY a valid JSON object."
@@ -212,7 +208,6 @@ class GeminiProvider(BaseLLMProvider):
         if not key:
             raise ValueError("No GEMINI_API_KEYS configured for YouTube analysis.")
 
-        from google import genai
         from google.genai import types as gtypes
 
         client = self.make_client(key)

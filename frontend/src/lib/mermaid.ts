@@ -46,7 +46,7 @@ const escapeHtml = (s: string) =>
 
 /** The diagram's steps as text: node labels in the order they first appear, or the messages of a
  *  sequence diagram. Used when the diagram cannot be drawn. */
-export function mermaidSteps(code: string): string[] {
+function mermaidSteps(code: string): string[] {
   const lines = code.split('\n').map((l) => l.trim()).filter(Boolean)
   if (/^sequenceDiagram/.test(lines[0] || '')) {
     return lines

@@ -2,7 +2,6 @@ import math
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple
 from app.database import (
-    get_all_topic_weights,
     get_topic_weight,
     tune_topic_signal,
     get_item_by_id

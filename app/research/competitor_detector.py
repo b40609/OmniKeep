@@ -3,12 +3,11 @@ OmniKeep Competitor & Superior Alternative Detector
 Discovers in-database duplicates, direct competitors, and superior alternatives using hybrid vector search and LLM adjudication.
 """
 
-import json
 import logging
 import re
 from typing import Dict, Any, List, Optional
 from app.vector import search_hybrid
-from app.database import save_citation, get_item_by_id
+from app.database import save_citation
 from app.providers import get_primary_provider
 
 logger = logging.getLogger("omnikeep.competitor_detector")

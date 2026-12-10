@@ -1,7 +1,6 @@
 import re
 import json
-from typing import Dict, Any, List, Optional
-from datetime import datetime, timezone
+from typing import Dict, Any
 from app.database import get_db_connection, save_radar_event
 
 def _extract_keywords(text: str) -> set:
@@ -19,7 +18,6 @@ def cluster_item_to_event(item: Dict[str, Any]) -> str:
     item_id = item["id"]
     title = item.get("title_l1") or item.get("title", "")
     summary = item.get("summary_l1") or item.get("content", "")
-    tags = set(item.get("tech_tags") or [])
     item_keywords = _extract_keywords(title)
 
     conn = get_db_connection()

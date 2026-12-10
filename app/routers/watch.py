@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from pydantic import BaseModel
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict
 
 from app.config import settings
 from app.database import (
@@ -14,7 +14,7 @@ from app.database import (
     decide_proposal,
     get_backup_runs,
 )
-from app.watch.scanner import scan_target, scan_target_by_id
+from app.watch.scanner import scan_target_by_id
 from app.backup import run_backup_async
 
 router = APIRouter(prefix="/api/watch", tags=["Watch & Proposals"])

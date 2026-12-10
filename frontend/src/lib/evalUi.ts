@@ -1,4 +1,4 @@
-export type SecurityBadgeCode = 'skill_scan_pass' | 'executable_needs_review' | 'risk_flagged'
+type SecurityBadgeCode = 'skill_scan_pass' | 'executable_needs_review' | 'risk_flagged'
 
 export interface BadgeUiMeta {
   code: SecurityBadgeCode
@@ -8,7 +8,7 @@ export interface BadgeUiMeta {
   pillClass: string
 }
 
-export const SECURITY_BADGES: Record<SecurityBadgeCode, BadgeUiMeta> = {
+const SECURITY_BADGES: Record<SecurityBadgeCode, BadgeUiMeta> = {
   skill_scan_pass: {
     code: 'skill_scan_pass',
     tone: 'green',

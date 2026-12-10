@@ -5,7 +5,7 @@ import {
   SelectItemText, SelectItemIndicator,
 } from 'reka-ui'
 
-export interface SelectOption {
+interface SelectOption {
   value: string
   label: string
   disabled?: boolean

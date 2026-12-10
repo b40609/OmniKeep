@@ -19,7 +19,6 @@ from app.providers.gemini import _generate_content
 from app import ai_usage
 from app.parsers.web import parse_facebook_page
 from app.parsers.cookie_manager import ytdlp_cookie_opts
-from app.config import settings
 
 logger = logging.getLogger("omnikeep.reel")
 
@@ -526,7 +525,6 @@ async def transcribe_audio_stream(audio_path: str, *, cloud_ok: bool = True, hot
     # 3. Try Gemini audio multimodal understanding
     if has_video_provider():
         try:
-            from google import genai
             from google.genai import types as gtypes
             gemini_prov = get_gemini_provider()
             key = gemini_prov._get_next_key()

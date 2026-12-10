@@ -1151,8 +1151,6 @@ class TelegramBot:
                         logger.warning("Reply note too_long notice failed: %s", exc)
                     return
 
-        mode = get_user_setting(chat_id)
-
         # 1. If URLs are present:
         if clean_urls:
             if user_msg_id:

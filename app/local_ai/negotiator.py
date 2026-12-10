@@ -52,7 +52,6 @@ _RE_ALLOWED_CLAUSE = re.compile(
     r"(\[[^\]]+\]|['\"a-zA-Z0-9_,\s/|]+)",
     re.IGNORECASE,
 )
-_RE_THINK_BLOCK = re.compile(r"<think>([\s\S]*?)</think>", re.IGNORECASE)
 
 # Optional fields that are candidates for parameter healing (never core fields like model/messages).
 HEALABLE_OPTIONAL_FIELDS = frozenset({
@@ -299,18 +298,3 @@ async def send_with_self_heal(
             pending_facts.append((f"param.{diag.param}", {"supported": False}))
         heals += 1
 
-
-def split_reasoning_output(content: str, reasoning_field: str = "") -> Tuple[str, str]:
-    """Separate reasoning text (`reasoning_content` or `<think>...</think>`) from final answer."""
-    extra_thoughts: List[str] = []
-    if reasoning_field:
-        extra_thoughts.append(reasoning_field.strip())
-
-    def _collect(match: re.Match[str]) -> str:
-        inner = match.group(1).strip()
-        if inner:
-            extra_thoughts.append(inner)
-        return ""
-
-    clean = _RE_THINK_BLOCK.sub(_collect, content or "").strip()
-    return clean, "\n\n".join(extra_thoughts).strip()

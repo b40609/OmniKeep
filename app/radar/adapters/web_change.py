@@ -4,7 +4,7 @@ Monitors non-RSS web pages (changelogs, documentation, engineering blogs).
 Extracts main text, computes content hash, and emits a raw item when content changes.
 """
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 import hashlib
 from datetime import datetime, timezone
 from bs4 import BeautifulSoup

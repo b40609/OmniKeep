@@ -8,7 +8,7 @@ import re
 import json
 import logging
 from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, Field, field_validator, model_validator, ValidationInfo
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 logger = logging.getLogger("omnikeep.guardrails")
 

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from typing import List, Dict, Any, Optional
+from typing import List, Optional
 
 from app.brain import ask_brain, get_brain_status
 from app.topic_wiki import compile_topic_wiki, fetch_topic_items, lint_topic_items, list_compile_topics

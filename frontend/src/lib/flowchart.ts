@@ -13,10 +13,10 @@
    it passes under lights up, so the order reads at a glance. Everything is DOM text set with
    textContent; nothing from the model reaches innerHTML. */
 
-export type FlowKind = 'start' | 'work' | 'check' | 'human' | 'done'
-export interface FlowStep { id: string; kind: FlowKind; label: string; desc: string; tags: string[]; more: string; gate: string }
-export interface FlowEdge { s: string; t: string; label: string; back: boolean }
-export interface Flow { gist: string; groups: { label: string; ids: string[] }[]; steps: Record<string, FlowStep>; order: string[]; edges: FlowEdge[] }
+type FlowKind = 'start' | 'work' | 'check' | 'human' | 'done'
+interface FlowStep { id: string; kind: FlowKind; label: string; desc: string; tags: string[]; more: string; gate: string }
+interface FlowEdge { s: string; t: string; label: string; back: boolean }
+interface Flow { gist: string; groups: { label: string; ids: string[] }[]; steps: Record<string, FlowStep>; order: string[]; edges: FlowEdge[] }
 
 const KINDS: Record<string, FlowKind> = { 開始: 'start', 執行: 'work', 檢查: 'check', 人工: 'human', 完成: 'done' }
 const ICONS: Record<FlowKind, string> = {
@@ -29,7 +29,7 @@ const ICONS: Record<FlowKind, string> = {
 const GATE_ICON = '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>'
 
 const SEP = /\s*[｜|]\s*/
-export function parseFlow(code: string): Flow | null {
+function parseFlow(code: string): Flow | null {
   const flow: Flow = { gist: '', groups: [], steps: {}, order: [], edges: [] }
   let group: { label: string; ids: string[] } | null = null
   for (const raw of code.split('\n')) {
@@ -72,7 +72,7 @@ export function parseFlow(code: string): Flow | null {
 /** The beam's route: one walk through the flow from the first step, always taking the edge to
  *  the nearest later step; a branch back is taken once when the walk first reaches its source,
  *  and the steps it skipped are walked again. Edges off this walk are drawn but not animated. */
-export function flowRoute(flow: Flow): FlowEdge[] {
+function flowRoute(flow: Flow): FlowEdge[] {
   const idx = (id: string) => flow.order.indexOf(id)
   const next = (at: string) => flow.edges.filter((e) => !e.back && e.s === at).sort((a, b) => idx(a.t) - idx(b.t))[0]
   const route: FlowEdge[] = []

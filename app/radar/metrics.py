@@ -19,7 +19,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 from urllib.parse import urlsplit
 
 from app.database import get_db_connection
@@ -448,11 +448,3 @@ def load_gold_jsonl(path: str | Path) -> List[Dict[str, Any]]:
         rows.append(json.loads(line))
     return rows
 
-
-def iter_host_counts(urls: Iterable[str]) -> collections.Counter[str]:
-    counts: collections.Counter[str] = collections.Counter()
-    for url in urls:
-        host = (urlsplit(url or "").hostname or "").lower().removeprefix("www.")
-        if host:
-            counts[host] += 1
-    return counts

@@ -3,7 +3,6 @@ import re
 import asyncio
 from typing import Dict, Any, Optional
 from urllib.parse import urlparse, urljoin
-import httpx
 import trafilatura
 from bs4 import BeautifulSoup
 from app.parsers.cookie_manager import inject_playwright_cookies, playwright_installed, site_cookies
@@ -181,7 +180,6 @@ async def parse_instagram_page(url: str) -> Dict[str, Any]:
     """
     validate_url(url)
     html_text = ""
-    used_session = False
     jar = site_cookies(url)  # only instagram.com's cookies
 
     # 1. Try authenticated request using bridged session cookies
@@ -191,7 +189,6 @@ async def parse_instagram_page(url: str) -> Dict[str, Any]:
                 resp = await client.get(url)
                 if resp.status_code == 200 and "login" not in str(resp.url).lower() and "checkpoint" not in str(resp.url).lower():
                     html_text = resp.text
-                    used_session = True
         except Exception as e:
             logger.warning(f"[Instagram Parser] Session request notice: {e}")
 

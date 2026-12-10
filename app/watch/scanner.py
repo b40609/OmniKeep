@@ -131,10 +131,6 @@ def _material_sections(root: Path, files: List[str], scope: Dict[str, bool]) -> 
     return sections
 
 
-def _build_material(root: Path, files: List[str], scope: Dict[str, bool]) -> str:
-    return "\n\n".join(_material_sections(root, files, scope).values())
-
-
 def _fingerprint_version(files, root, scope=None, consent=None, sections=None) -> str:
     h = hashlib.sha256()
     h.update(json.dumps({"scope": scope, "consent": consent, "sections": sections}, sort_keys=True).encode())
@@ -180,7 +176,6 @@ async def _scan_target(target: Dict[str, Any]) -> Dict[str, Any]:
     risk_hash = hashlib.sha256("\n".join(risky).encode()).hexdigest()[:16]
     risk_key = f"risk:{tid}:{risk_hash}"
     if risky and target["target_type"] in ("folder", "desktop_risk") and not proposal_seen(risk_key):
-        shown = ", ".join(risky[:8]) + ("…" if len(risky) > 8 else "")
         risk_card = {
             "url": f"proposal://risk/{tid}/{risk_hash}/{uuid.uuid4().hex}",
             "source_type": "proposal",
@@ -228,7 +223,7 @@ async def _scan_target(target: Dict[str, Any]) -> Dict[str, Any]:
                 send_text,
                 FINGERPRINT_SYSTEM_PROMPT,
             )
-        except Exception as e:  # LLM down → degrade to local-only fingerprint
+        except Exception:  # LLM down → degrade to local-only fingerprint
             fp = {}
     else:
         fp = {}

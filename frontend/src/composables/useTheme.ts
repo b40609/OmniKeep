@@ -5,13 +5,13 @@ import { LEGACY_THEME_KEY, THEME_KEY, startingTheme, themeClasses, themeColor, t
 export type { ThemeMode }
 export type AccentColor = 'blue' | 'violet' | 'emerald' | 'amber' | 'rose' | 'zinc'
 
-export interface AccentOption {
+interface AccentOption {
   id: AccentColor
   label: string
   color: string
 }
 
-export const ACCENT_OPTIONS: AccentOption[] = [
+const ACCENT_OPTIONS: AccentOption[] = [
   { id: 'blue', label: '藍色', color: '#0065d1' },
   { id: 'violet', label: '紫色', color: '#4f5bc4' },
   { id: 'emerald', label: '綠色', color: '#047857' },
@@ -20,7 +20,7 @@ export const ACCENT_OPTIONS: AccentOption[] = [
   { id: 'zinc', label: '石墨', color: '#71717a' },
 ]
 
-export const THEME_LABELS: Record<ThemeMode, string> = {
+const THEME_LABELS: Record<ThemeMode, string> = {
   neutral: '中性深色',
   dark: '深藍灰',
   oled: 'OLED 純黑',
@@ -41,7 +41,7 @@ const theme = useLocalStorage<ThemeMode>(THEME_KEY, startingTheme(readStored(THE
 const accent = useLocalStorage<AccentColor>('omnikeep-accent', 'blue')
 const systemDark = usePreferredDark()
 
-export function isDark(): boolean {
+function isDark(): boolean {
   return themeClasses(theme.value, systemDark.value).dark
 }
 

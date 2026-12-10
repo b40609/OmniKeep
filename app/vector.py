@@ -8,7 +8,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import struct
@@ -670,7 +669,7 @@ def store_item_embedding(item_id: str, embedding: List[float], model: str = "") 
                     ON CONFLICT(item_id) DO UPDATE SET
                         embedding = excluded.embedding
                 """, (item_id, packed))
-            except Exception as e:
+            except Exception:
                 # If ON CONFLICT isn't supported in vec0, fallback to delete + insert
                 try:
                     conn.execute("DELETE FROM vec_items WHERE item_id = ?", (item_id,))
