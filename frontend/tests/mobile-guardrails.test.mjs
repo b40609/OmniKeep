@@ -59,59 +59,89 @@ test('all touchstart listeners are passive and full-pane vertical scrollers carr
 })
 
 /**
- * Strip CSS comments and all `@layer ... { ... }` blocks so assertions can prove a rule
- * lives outside every CSS `@layer` (and thus overrides `@layer components` / `@layer utilities`).
+ * Extract top-level CSS blocks `{ header, body }` (skipping comments and quoted strings).
+ * `@layer ... { ... }` blocks are omitted when `skipLayers` is true.
  */
-function stripLayeredBlocks(css) {
+function topLevelCssBlocks(css, { skipLayers = false } = {}) {
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
-  let out = ''
+  const blocks = []
   let i = 0
+  let headerStart = 0
   while (i < noComments.length) {
-    if (noComments.startsWith('@layer', i) && (i === 0 || !/[\w-]/.test(noComments[i - 1]))) {
-      let j = i + 6
-      while (j < noComments.length && noComments[j] !== '{' && noComments[j] !== ';') j++
-      if (j < noComments.length && noComments[j] === '{') {
-        let depth = 1
-        j++
-        while (j < noComments.length && depth > 0) {
-          const ch = noComments[j]
-          if (ch === '"' || ch === "'") {
-            const q = ch
-            j++
-            while (j < noComments.length && noComments[j] !== q) {
-              if (noComments[j] === '\\') j++
-              j++
-            }
-          } else if (ch === '{') {
-            depth++
-          } else if (ch === '}') {
-            depth--
-          }
-          j++
-        }
-        i = j
-        continue
+    const ch = noComments[i]
+    if (ch === '"' || ch === "'") {
+      const q = ch
+      i++
+      while (i < noComments.length && noComments[i] !== q) {
+        if (noComments[i] === '\\') i++
+        i++
       }
+      i++
+      continue
     }
-    out += noComments[i]
+    if (ch === ';') {
+      headerStart = i + 1
+      i++
+      continue
+    }
+    if (ch === '{') {
+      const header = noComments.slice(headerStart, i).trim()
+      const bodyStart = i + 1
+      let depth = 1
+      i++
+      while (i < noComments.length && depth > 0) {
+        const c = noComments[i]
+        if (c === '"' || c === "'") {
+          const q = c
+          i++
+          while (i < noComments.length && noComments[i] !== q) {
+            if (noComments[i] === '\\') i++
+            i++
+          }
+        } else if (c === '{') {
+          depth++
+        } else if (c === '}') {
+          depth--
+        }
+        i++
+      }
+      const body = noComments.slice(bodyStart, i - 1)
+      if (!(skipLayers && /^@layer\b/.test(header))) {
+        blocks.push({ header, body })
+      }
+      headerStart = i
+      continue
+    }
     i++
   }
-  return out
+  return blocks
+}
+
+function hasUnlayeredMobileInputZoomGuard(css) {
+  const mediaBlocks = topLevelCssBlocks(css, { skipLayers: true }).filter((b) =>
+    /^@media\s*\(\s*max-width\s*:\s*767px\s*\)$/.test(b.header),
+  )
+  for (const media of mediaBlocks) {
+    for (const rule of topLevelCssBlocks(media.body)) {
+      const selectors = rule.header.split(',').map((s) => s.trim())
+      const coversInput = selectors.some((s) => /^input(?::not\([^)]*\))*$/.test(s))
+      const coversTextarea = selectors.includes('textarea')
+      const coversSelect = selectors.includes('select')
+      const hasFontSize = /font-size\s*:\s*max\(\s*16px\s*,\s*1(?:rem|em)\s*\)\s*!important/.test(rule.body)
+      if (coversInput && coversTextarea && coversSelect && hasFontSize) return true
+    }
+  }
+  return false
 }
 
 test('mobile inputs enforce >= 16px font-size outside @layer to prevent iOS Safari auto-zoom', async () => {
   const mainCss = await readFile(path.join(SRC_DIR, 'assets/main.css'), 'utf8')
-  const unlayered = stripLayeredBlocks(mainCss)
-  assert.match(
-    unlayered,
-    /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?input[\s\S]*?textarea[\s\S]*?select[\s\S]*?font-size:\s*max\(16px,\s*1(?:rem|em)\)\s*!important/,
-  )
-  // Self-check: wrapping the same rule inside @layer components must be stripped and rejected.
+  assert.equal(hasUnlayeredMobileInputZoomGuard(mainCss), true)
+  // Self-check: wrapping inside @layer or moving declarations into a desktop @media must fail.
   const wrapped = '@layer components { @media (max-width: 767px) { input, textarea, select { font-size: max(16px, 1rem) !important; } } }'
-  assert.doesNotMatch(
-    stripLayeredBlocks(wrapped),
-    /@media\s*\(max-width:\s*767px\)/,
-  )
+  assert.equal(hasUnlayeredMobileInputZoomGuard(wrapped), false)
+  const splitDesktop = '@media (max-width: 767px) {} @media (min-width: 768px) { input, textarea, select { font-size: max(16px, 1rem) !important; } }'
+  assert.equal(hasUnlayeredMobileInputZoomGuard(splitDesktop), false)
 })
 
 test('Dialog preserves Reka UI modal and unmountOnHide defaults so backdrop overlay renders', async () => {

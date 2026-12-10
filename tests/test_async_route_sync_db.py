@@ -258,6 +258,19 @@ def _eager_children_of_deferred(node: ast.FunctionDef | ast.AsyncFunctionDef | a
     eager: list[ast.AST] = []
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         eager.extend(node.decorator_list)
+        if node.returns is not None:
+            eager.append(node.returns)
+        all_args = [
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+        ]
+        if node.args.vararg is not None:
+            all_args.append(node.args.vararg)
+        if node.args.kwarg is not None:
+            all_args.append(node.args.kwarg)
+        eager.extend(arg.annotation for arg in all_args if arg.annotation is not None)
+        eager.extend(getattr(node, "type_params", ()))
     eager.extend(node.args.defaults)
     eager.extend(d for d in node.args.kw_defaults if d is not None)
     return eager
@@ -530,6 +543,18 @@ async def nested_class_body():
         def deferred(self):
             return get_item_by_id(1)
     return Box.rows
+
+@router.get("/return-annotation")
+async def nested_return_annotation():
+    def helper() -> type(list_rules()):
+        return []
+    return helper()
+
+@router.get("/arg-annotation")
+async def nested_arg_annotation():
+    def helper(x: type(get_item_by_id(1))):
+        return x
+    return helper
 """
     found = _scan_source(tmp_path, src)
     assert found == Counter(
@@ -539,6 +564,8 @@ async def nested_class_body():
             ("demo.py", "nested_lambda_default", "list_rules"): 1,
             ("demo.py", "nested_decorator", "list_rules"): 1,
             ("demo.py", "nested_class_body", "list_rules"): 1,
+            ("demo.py", "nested_return_annotation", "list_rules"): 1,
+            ("demo.py", "nested_arg_annotation", "get_item_by_id"): 1,
         }
     )
 
