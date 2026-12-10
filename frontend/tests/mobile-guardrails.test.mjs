@@ -117,17 +117,100 @@ function topLevelCssBlocks(css, { skipLayers = false } = {}) {
   return blocks
 }
 
+function splitTopLevelCommas(str) {
+  const parts = []
+  let start = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i]
+    if (ch === '"' || ch === "'") {
+      const q = ch
+      i++
+      while (i < str.length && str[i] !== q) {
+        if (str[i] === '\\') i++
+        i++
+      }
+      continue
+    }
+    if (ch === '(') parenDepth++
+    else if (ch === ')' && parenDepth > 0) parenDepth--
+    else if (ch === '[') bracketDepth++
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--
+    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(str.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(str.slice(start).trim())
+  return parts.filter(Boolean)
+}
+
+/** Return only direct declarations in a CSS rule body, excluding nested `{ ... }` at-rules / selectors. */
+function directCssDeclarations(body) {
+  let out = ''
+  let i = 0
+  let stmtStart = 0
+  while (i < body.length) {
+    const ch = body[i]
+    if (ch === '"' || ch === "'") {
+      const q = ch
+      i++
+      while (i < body.length && body[i] !== q) {
+        if (body[i] === '\\') i++
+        i++
+      }
+      i++
+      continue
+    }
+    if (ch === ';') {
+      out += body.slice(stmtStart, i + 1)
+      stmtStart = i + 1
+      i++
+      continue
+    }
+    if (ch === '{') {
+      // Drop the entire nested block (e.g., nested `@media (min-width: 768px) { ... }`) and its header.
+      let depth = 1
+      i++
+      while (i < body.length && depth > 0) {
+        const c = body[i]
+        if (c === '"' || c === "'") {
+          const q = c
+          i++
+          while (i < body.length && body[i] !== q) {
+            if (body[i] === '\\') i++
+            i++
+          }
+        } else if (c === '{') {
+          depth++
+        } else if (c === '}') {
+          depth--
+        }
+        i++
+      }
+      stmtStart = i
+      continue
+    }
+    i++
+  }
+  out += body.slice(stmtStart)
+  return out
+}
+
 function hasUnlayeredMobileInputZoomGuard(css) {
   const mediaBlocks = topLevelCssBlocks(css, { skipLayers: true }).filter((b) =>
     /^@media\s*\(\s*max-width\s*:\s*767px\s*\)$/.test(b.header),
   )
   for (const media of mediaBlocks) {
     for (const rule of topLevelCssBlocks(media.body)) {
-      const selectors = rule.header.split(',').map((s) => s.trim())
+      if (rule.header.startsWith('@')) continue
+      const selectors = splitTopLevelCommas(rule.header)
       const coversInput = selectors.some((s) => /^input(?::not\([^)]*\))*$/.test(s))
       const coversTextarea = selectors.includes('textarea')
       const coversSelect = selectors.includes('select')
-      const hasFontSize = /font-size\s*:\s*max\(\s*16px\s*,\s*1(?:rem|em)\s*\)\s*!important/.test(rule.body)
+      const directDecls = directCssDeclarations(rule.body)
+      const hasFontSize = /font-size\s*:\s*max\(\s*16px\s*,\s*1(?:rem|em)\s*\)\s*!important/.test(directDecls)
       if (coversInput && coversTextarea && coversSelect && hasFontSize) return true
     }
   }
@@ -137,11 +220,13 @@ function hasUnlayeredMobileInputZoomGuard(css) {
 test('mobile inputs enforce >= 16px font-size outside @layer to prevent iOS Safari auto-zoom', async () => {
   const mainCss = await readFile(path.join(SRC_DIR, 'assets/main.css'), 'utf8')
   assert.equal(hasUnlayeredMobileInputZoomGuard(mainCss), true)
-  // Self-check: wrapping inside @layer or moving declarations into a desktop @media must fail.
+  // Self-check: wrapping inside @layer, moving to desktop @media, or nesting conflicting @media must fail.
   const wrapped = '@layer components { @media (max-width: 767px) { input, textarea, select { font-size: max(16px, 1rem) !important; } } }'
   assert.equal(hasUnlayeredMobileInputZoomGuard(wrapped), false)
   const splitDesktop = '@media (max-width: 767px) {} @media (min-width: 768px) { input, textarea, select { font-size: max(16px, 1rem) !important; } }'
   assert.equal(hasUnlayeredMobileInputZoomGuard(splitDesktop), false)
+  const nestedDesktop = '@media (max-width: 767px) { input, textarea, select { font-size: 14px; @media (min-width: 768px) { font-size: max(16px, 1rem) !important; } } }'
+  assert.equal(hasUnlayeredMobileInputZoomGuard(nestedDesktop), false)
 })
 
 test('Dialog preserves Reka UI modal and unmountOnHide defaults so backdrop overlay renders', async () => {

@@ -253,49 +253,71 @@ def _database_bindings(
     return funcs, modules
 
 
-def _eager_children_of_deferred(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[ast.AST]:
-    """巢狀 def／async def／lambda 建立當下即同步求值的運算式（不含延後執行的函式本體）。"""
+def _has_future_annotations(tree: ast.Module) -> bool:
+    """檢查模組是否啟用 `from __future__ import annotations`（PEP 563 延遲註標）。"""
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            if any(alias.name == "annotations" for alias in node.names):
+                return True
+    return False
+
+
+def _eager_children_of_deferred(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+    *,
+    eager_annotations: bool,
+) -> list[ast.AST]:
+    """巢狀 def／async def／lambda 建立當下即同步求值的運算式（不含延後執行的函式本體）。
+
+    PEP 695 泛型參數（`type_params`）自 Python 3.12 起一律延遲求值，故不列入；
+    函式參數與回傳標註僅在未啟用 `from __future__ import annotations` 且於
+    Python 3.12（本專案最低支援與 Docker 版本）會同步求值，依 `eager_annotations` 判定。
+    """
     eager: list[ast.AST] = []
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         eager.extend(node.decorator_list)
-        if node.returns is not None:
-            eager.append(node.returns)
-        all_args = [
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-        ]
-        if node.args.vararg is not None:
-            all_args.append(node.args.vararg)
-        if node.args.kwarg is not None:
-            all_args.append(node.args.kwarg)
-        eager.extend(arg.annotation for arg in all_args if arg.annotation is not None)
-        eager.extend(getattr(node, "type_params", ()))
+        if eager_annotations:
+            if node.returns is not None:
+                eager.append(node.returns)
+            all_args = [
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+            ]
+            if node.args.vararg is not None:
+                all_args.append(node.args.vararg)
+            if node.args.kwarg is not None:
+                all_args.append(node.args.kwarg)
+            eager.extend(arg.annotation for arg in all_args if arg.annotation is not None)
     eager.extend(node.args.defaults)
     eager.extend(d for d in node.args.kw_defaults if d is not None)
     return eager
 
 
-def _walk_body_skipping_nested(fn: ast.AsyncFunctionDef):
+def _walk_body_skipping_nested(fn: ast.AsyncFunctionDef, *, eager_annotations: bool = True):
     """走訪函式本體中在本次路由呼叫即同步執行的節點。
 
     不進入巢狀 def／async def／lambda 的函式本體（那些延後呼叫），但會走訪它們在
-    定義當下立刻求值的預設引數與裝飾器；巢狀 class 的定義本體在執行時即同步求值，
-    因此照常走訪 class（其內方法本體仍不會進入）。
+    定義當下立刻求值的預設引數、裝飾器與（未延遲時）型別標註；巢狀 class 的定義
+    本體在執行時即同步求值，因此照常走訪 class（其內方法本體仍不會進入）。
     """
     deferred = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
     stack: list[ast.AST] = list(fn.body)
     while stack:
         node = stack.pop()
         if isinstance(node, deferred):
-            stack.extend(_eager_children_of_deferred(node))
+            stack.extend(_eager_children_of_deferred(node, eager_annotations=eager_annotations))
             continue
         yield node
         stack.extend(ast.iter_child_nodes(node))
 
 
-def _function_level_imports(fn: ast.AsyncFunctionDef) -> list[ast.stmt]:
-    return [n for n in _walk_body_skipping_nested(fn) if isinstance(n, (ast.Import, ast.ImportFrom))]
+def _function_level_imports(fn: ast.AsyncFunctionDef, *, eager_annotations: bool = True) -> list[ast.stmt]:
+    return [
+        n
+        for n in _walk_body_skipping_nested(fn, eager_annotations=eager_annotations)
+        if isinstance(n, (ast.Import, ast.ImportFrom))
+    ]
 
 
 def scan_violations(
@@ -309,14 +331,17 @@ def scan_violations(
         routers = _router_names(tree)
         if not routers:
             continue
+        eager_annotations = not _has_future_annotations(tree)
         mod_funcs, mod_modules = _database_bindings(tree.body, db_funcs)
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.AsyncFunctionDef) or not _is_route(fn, routers):
                 continue
-            local_funcs, local_modules = _database_bindings(_function_level_imports(fn), db_funcs)
+            local_funcs, local_modules = _database_bindings(
+                _function_level_imports(fn, eager_annotations=eager_annotations), db_funcs
+            )
             funcs = {**mod_funcs, **local_funcs}
             modules = mod_modules | local_modules
-            for node in _walk_body_skipping_nested(fn):
+            for node in _walk_body_skipping_nested(fn, eager_annotations=eager_annotations):
                 if not isinstance(node, ast.Call):
                     continue
                 target = node.func
@@ -597,7 +622,31 @@ async def nested_helper(i: int):
         return get_item_by_id(i)
     return await asyncio.to_thread(work)
 
+@router.get("/e")
+async def nested_generic():
+    def work[T: get_item_by_id(1)](x: T) -> T:
+        return x
+    return work
+
 async def not_a_route(i: int):
     return get_item_by_id(i)
+"""
+    assert _scan_source(tmp_path, src) == Counter()
+
+
+def test_scanner_skips_deferred_future_annotations(tmp_path):
+    """啟用 `from __future__ import annotations` 時，註標改為延遲求值字串，不應誤報。"""
+    src = """
+from __future__ import annotations
+from fastapi import APIRouter
+from app.database import get_item_by_id, list_rules
+
+router = APIRouter()
+
+@router.get("/future-ann")
+async def future_ann():
+    def helper(x: type(get_item_by_id(1))) -> type(list_rules()):
+        return x
+    return helper
 """
     assert _scan_source(tmp_path, src) == Counter()

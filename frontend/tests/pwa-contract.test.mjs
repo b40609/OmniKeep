@@ -18,6 +18,47 @@ test('a built worker only binds navigations to precached pages', async (t) => {
   }
 })
 
+function splitTopLevelCommas(str) {
+  const parts = []
+  let start = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i]
+    if (ch === '"' || ch === "'") {
+      const q = ch
+      i++
+      while (i < str.length && str[i] !== q) {
+        if (str[i] === '\\') i++
+        i++
+      }
+      continue
+    }
+    if (ch === '(') parenDepth++
+    else if (ch === ')' && parenDepth > 0) parenDepth--
+    else if (ch === '[') bracketDepth++
+    else if (ch === ']' && bracketDepth > 0) bracketDepth--
+    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(str.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(str.slice(start).trim())
+  return parts.filter(Boolean)
+}
+
+function parseHtmlTagAttrs(tag) {
+  const attrs = new Map()
+  const inner = tag.replace(/^<\w+\s*|\s*\/?>$/g, '')
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+  for (const m of inner.matchAll(attrRe)) {
+    const key = m[1].toLowerCase()
+    const val = m[2] ?? m[3] ?? m[4] ?? ''
+    if (!attrs.has(key)) attrs.set(key, val)
+  }
+  return attrs
+}
+
 function extractTopLevelRuleBodies(css, exactSelector) {
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
   const bodies = []
@@ -63,7 +104,7 @@ function extractTopLevelRuleBodies(css, exactSelector) {
       }
       const body = noComments.slice(bodyStart, i - 1)
       if (!header.startsWith('@')) {
-        const selectors = header.split(',').map((s) => s.trim())
+        const selectors = splitTopLevelCommas(header)
         if (selectors.includes(exactSelector)) bodies.push(body)
       }
       headerStart = i
@@ -76,12 +117,11 @@ function extractTopLevelRuleBodies(css, exactSelector) {
 
 test('iOS standalone PWA pushes top chrome past the system status-bar blur veil', async () => {
   const html = (await readFile(new URL('../index.html', import.meta.url), 'utf8')).replace(/<!--[\s\S]*?-->/g, '')
-  const metaTags = [...html.matchAll(/<meta\b[^>]*>/gi)].map((m) => m[0])
-  const statusBarMetas = metaTags.filter((tag) =>
-    /\bname\s*=\s*["']apple-mobile-web-app-status-bar-style["']/i.test(tag),
-  )
+  const statusBarMetas = [...html.matchAll(/<meta\b[^>]*>/gi)]
+    .map((m) => parseHtmlTagAttrs(m[0]))
+    .filter((attrs) => (attrs.get('name') ?? '').toLowerCase() === 'apple-mobile-web-app-status-bar-style')
   assert.equal(statusBarMetas.length, 1, 'expected exactly one active apple-mobile-web-app-status-bar-style meta tag')
-  assert.match(statusBarMetas[0], /\bcontent\s*=\s*["']default["']/i)
+  assert.equal((statusBarMetas[0].get('content') ?? '').toLowerCase(), 'default')
   const css = await readFile(new URL('../src/assets/main.css', import.meta.url), 'utf8')
   assert.match(css, /@supports\s*\(-webkit-touch-callout:\s*none\)/)
   assert.match(css, /@media\s*\(display-mode:\s*standalone\)/)
