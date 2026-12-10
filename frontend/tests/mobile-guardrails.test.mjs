@@ -58,9 +58,60 @@ test('all touchstart listeners are passive and full-pane vertical scrollers carr
   assert.deepEqual(violations, [])
 })
 
-test('mobile inputs enforce >= 16px font-size to prevent iOS Safari auto-zoom', async () => {
+/**
+ * Strip CSS comments and all `@layer ... { ... }` blocks so assertions can prove a rule
+ * lives outside every CSS `@layer` (and thus overrides `@layer components` / `@layer utilities`).
+ */
+function stripLayeredBlocks(css) {
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  let out = ''
+  let i = 0
+  while (i < noComments.length) {
+    if (noComments.startsWith('@layer', i) && (i === 0 || !/[\w-]/.test(noComments[i - 1]))) {
+      let j = i + 6
+      while (j < noComments.length && noComments[j] !== '{' && noComments[j] !== ';') j++
+      if (j < noComments.length && noComments[j] === '{') {
+        let depth = 1
+        j++
+        while (j < noComments.length && depth > 0) {
+          const ch = noComments[j]
+          if (ch === '"' || ch === "'") {
+            const q = ch
+            j++
+            while (j < noComments.length && noComments[j] !== q) {
+              if (noComments[j] === '\\') j++
+              j++
+            }
+          } else if (ch === '{') {
+            depth++
+          } else if (ch === '}') {
+            depth--
+          }
+          j++
+        }
+        i = j
+        continue
+      }
+    }
+    out += noComments[i]
+    i++
+  }
+  return out
+}
+
+test('mobile inputs enforce >= 16px font-size outside @layer to prevent iOS Safari auto-zoom', async () => {
   const mainCss = await readFile(path.join(SRC_DIR, 'assets/main.css'), 'utf8')
-  assert.match(mainCss, /@media\s*\(max-width:\s*767px\)[\s\S]*?font-size:\s*max\(16px,\s*1(?:rem|em)\)\s*!important/)
+  const unlayered = stripLayeredBlocks(mainCss)
+  assert.match(
+    unlayered,
+    /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?input[\s\S]*?textarea[\s\S]*?select[\s\S]*?font-size:\s*max\(16px,\s*1(?:rem|em)\)\s*!important/,
+  )
+  // Self-check: wrapping the same rule inside @layer components must be stripped and rejected.
+  const wrapped = '@layer components { @media (max-width: 767px) { input, textarea, select { font-size: max(16px, 1rem) !important; } } }'
+  assert.doesNotMatch(
+    stripLayeredBlocks(wrapped),
+    /@media\s*\(max-width:\s*767px\)/,
+  )
 })
 
 test('Dialog preserves Reka UI modal and unmountOnHide defaults so backdrop overlay renders', async () => {

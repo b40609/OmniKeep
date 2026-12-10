@@ -7,22 +7,31 @@ FastAPI 在事件迴圈上直接執行 `async def` 路由的內容；裡面呼�
 
 - 掃 `app/routers/*.py` 裡掛 `@<APIRouter 變數>.get/post/put/patch/delete/api_route`
   的 `async def`。
-- 函式本體（不含巢狀 `def`／`lambda`）裡，直接呼叫 `app/database.py` 頂層同步
-  `def` 的地方都算違規；不論是模組層或函式內 `from app.database import X [as Y]`、
-  `import app.database as db` 或 `from app import database` 後用 `db.X(...)`。
+- 函式本體（不含巢狀 `def`／`async def`／`lambda` 的函式本體，但包含其定義當下
+  立刻求值的預設引數與裝飾器，以及巢狀 `class` 本體）裡，直接呼叫
+  `app/database.py` 頂層同步 `def` 的每一處呼叫點都計數；不論是模組層或函式內
+  `from app.database import X [as Y]`、`import app.database [as db]`、
+  `import app [as a]` 或 `from app import database [as db]`。
 - `await asyncio.to_thread(X, ...)`、`run_in_threadpool(X, ...)` 只把 X 當參數傳，
   不是呼叫，不算違規；改成一般 `def` 路由也不算（FastAPI 會丟到工作執行緒）。
 
-`ALLOWED` 是 2026-12-09（main `6827782`）的現況，只能變少：
-- 新寫的 `async def` 路由直接打同步資料庫 → `test_no_new_async_route_calls_sync_db` 變紅。
-- 修掉某個舊路由後沒從清單拿掉 → `test_allowlist_has_no_stale_entries` 變紅，
-  逼清單跟著縮小。
+`BASELINE_2026_12_09` 是 2026-12-09（main `6827782`）的凍結現況，不准修改；
+`ALLOWED` 是目前尚未改掉的計數清單，只能是基線的子集且每項次數只減不增：
+- 新寫 `async def` 路由直接打同步資料庫，或在既有路由多加一次同一函式呼叫 →
+  `test_no_new_async_route_calls_sync_db` 變紅。
+- 修掉某處呼叫後沒從 `ALLOWED` 縮減計數或移除條目 →
+  `test_allowlist_has_no_stale_entries` 變紅。
+- 試圖以新呼叫替換既有條目或調高次數 →
+  `test_allowlist_only_shrinks_from_baseline` 變紅。
 """
 
 from __future__ import annotations
 
 import ast
+from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -32,76 +41,143 @@ DATABASE_FILE = ROOT / "app" / "database.py"
 
 ROUTE_METHODS = frozenset({"get", "post", "put", "patch", "delete", "api_route"})
 
-# (檔名, async 路由函式名, 直接呼叫的 database 函式) — 2026-12-09 基線（46 個路由），只能刪不能加。
-# 以呼叫為單位：清單裡的路由再多直接打一個同步函式也會變紅。
-ALLOWED: frozenset[tuple[str, str, str]] = frozenset(
+# (檔名, async 路由函式名, 直接呼叫的 database 函式): 呼叫次數
+# 2026-12-09 凍結基線（46 個路由、63 種呼叫、67 處呼叫點），只讀凍結、不得擴充或替換。
+BASELINE_2026_12_09: Mapping[tuple[str, str, str], int] = MappingProxyType(
     {
-        # 由 scan_violations() 產生；修掉一個呼叫就刪一行。
-        ("behavior.py", "deck", "get_approvals_deck"),
-        ("behavior.py", "deck", "get_daily_review_deck"),
-        ("behavior.py", "deck", "get_inbox_triage_deck"),
-        ("behavior.py", "deck", "get_swipe_deck"),
-        ("behavior.py", "inbox_triage", "get_item_by_id"),
-        ("behavior.py", "inbox_triage", "log_behavior_event"),
-        ("behavior.py", "inbox_triage", "record_swipe"),
-        ("behavior.py", "inbox_triage", "update_item_field"),
-        ("behavior.py", "record_event", "log_behavior_event"),
-        ("behavior.py", "record_event", "record_swipe"),
-        ("behavior.py", "stats", "get_behavior_stats"),
-        ("behavior.py", "undo_action", "reopen_proposal"),
-        ("behavior.py", "undo_action", "undo_swipe_event"),
-        ("behavior.py", "undo_action", "update_item_field"),
-        ("categories.py", "create_category", "add_category"),
-        ("categories.py", "remove_category", "delete_category"),
-        ("evaluations.py", "trigger_item_evaluation", "get_item_by_id"),
-        ("ingest.py", "ingest_url", "create_ingest_task"),
-        ("items.py", "analyze_item", "get_item_by_id"),
-        ("items.py", "export_items", "get_items"),
-        ("items.py", "get_deep_diagram_status", "get_item_by_id"),
-        ("items.py", "get_item_graph_endpoint", "get_item_knowledge_graph"),
-        ("items.py", "import_bookmarks_endpoint", "create_ingest_task"),
-        ("items.py", "import_bookmarks_endpoint", "save_item_if_new"),
-        ("items.py", "seed_demo", "seed_demo_items"),
-        ("items.py", "update_item", "get_item_by_id"),
-        ("items.py", "update_item", "set_items_archived"),
-        ("items.py", "update_item", "update_item_field"),
-        ("push.py", "push_config", "list_push_subscriptions"),
-        ("push.py", "subscribe", "upsert_push_subscription"),
-        ("push.py", "unsubscribe", "delete_push_subscription"),
-        ("radar.py", "apply_dreampass", "apply_dreampass_proposal"),
-        ("radar.py", "apply_dreampass", "get_interest_profile_record"),
-        ("radar.py", "create_or_update_source", "save_radar_source"),
-        ("radar.py", "dismiss_dreampass", "dismiss_dreampass_proposal"),
-        ("radar.py", "get_latest_dreampass", "get_latest_dreampass_proposal"),
-        ("radar.py", "get_profile", "get_interest_profile_record"),
-        ("radar.py", "get_settings", "get_radar_settings"),
-        ("radar.py", "handle_signal_tuning", "tune_topic_signal"),
-        ("radar.py", "list_digests", "get_latest_radar_digests"),
-        ("radar.py", "list_sources", "get_all_radar_sources"),
-        ("radar.py", "list_topics", "get_all_topic_weights"),
-        ("radar.py", "remove_source", "delete_radar_source"),
-        ("radar.py", "toggle_source", "toggle_radar_source_active"),
-        ("radar.py", "update_profile", "get_interest_profile_record"),
-        ("radar.py", "update_profile", "set_interest_profile"),
-        ("radar.py", "update_settings", "update_radar_settings"),
-        ("rules.py", "add_rule", "create_rule"),
-        ("rules.py", "add_rule", "get_rule"),
-        ("rules.py", "fetch_rule", "get_rule"),
-        ("rules.py", "list_rules", "get_all_rules"),
-        ("rules.py", "modify_rule", "get_rule"),
-        ("rules.py", "modify_rule", "update_rule"),
-        ("rules.py", "remove_rule", "delete_rule"),
-        ("watch.py", "backup_status", "get_backup_runs"),
-        ("watch.py", "create_target", "add_watch_target"),
-        ("watch.py", "decide", "decide_proposal"),
-        ("watch.py", "list_proposals", "get_item_by_id"),
-        ("watch.py", "list_proposals", "get_proposals"),
-        ("watch.py", "list_targets", "get_watch_targets"),
-        ("watch.py", "patch_target", "update_watch_target"),
-        ("watch.py", "remove_target", "delete_watch_target"),
-        ("watch.py", "trigger_scan", "get_watch_target"),
+        ("behavior.py", "deck", "get_approvals_deck"): 1,
+        ("behavior.py", "deck", "get_daily_review_deck"): 1,
+        ("behavior.py", "deck", "get_inbox_triage_deck"): 1,
+        ("behavior.py", "deck", "get_swipe_deck"): 1,
+        ("behavior.py", "inbox_triage", "get_item_by_id"): 1,
+        ("behavior.py", "inbox_triage", "log_behavior_event"): 2,
+        ("behavior.py", "inbox_triage", "record_swipe"): 1,
+        ("behavior.py", "inbox_triage", "update_item_field"): 2,
+        ("behavior.py", "record_event", "log_behavior_event"): 1,
+        ("behavior.py", "record_event", "record_swipe"): 1,
+        ("behavior.py", "stats", "get_behavior_stats"): 1,
+        ("behavior.py", "undo_action", "reopen_proposal"): 1,
+        ("behavior.py", "undo_action", "undo_swipe_event"): 1,
+        ("behavior.py", "undo_action", "update_item_field"): 1,
+        ("categories.py", "create_category", "add_category"): 1,
+        ("categories.py", "remove_category", "delete_category"): 1,
+        ("evaluations.py", "trigger_item_evaluation", "get_item_by_id"): 1,
+        ("ingest.py", "ingest_url", "create_ingest_task"): 2,
+        ("items.py", "analyze_item", "get_item_by_id"): 2,
+        ("items.py", "export_items", "get_items"): 1,
+        ("items.py", "get_deep_diagram_status", "get_item_by_id"): 1,
+        ("items.py", "get_item_graph_endpoint", "get_item_knowledge_graph"): 1,
+        ("items.py", "import_bookmarks_endpoint", "create_ingest_task"): 1,
+        ("items.py", "import_bookmarks_endpoint", "save_item_if_new"): 1,
+        ("items.py", "seed_demo", "seed_demo_items"): 1,
+        ("items.py", "update_item", "get_item_by_id"): 1,
+        ("items.py", "update_item", "set_items_archived"): 1,
+        ("items.py", "update_item", "update_item_field"): 1,
+        ("push.py", "push_config", "list_push_subscriptions"): 1,
+        ("push.py", "subscribe", "upsert_push_subscription"): 1,
+        ("push.py", "unsubscribe", "delete_push_subscription"): 1,
+        ("radar.py", "apply_dreampass", "apply_dreampass_proposal"): 1,
+        ("radar.py", "apply_dreampass", "get_interest_profile_record"): 1,
+        ("radar.py", "create_or_update_source", "save_radar_source"): 1,
+        ("radar.py", "dismiss_dreampass", "dismiss_dreampass_proposal"): 1,
+        ("radar.py", "get_latest_dreampass", "get_latest_dreampass_proposal"): 1,
+        ("radar.py", "get_profile", "get_interest_profile_record"): 1,
+        ("radar.py", "get_settings", "get_radar_settings"): 1,
+        ("radar.py", "handle_signal_tuning", "tune_topic_signal"): 1,
+        ("radar.py", "list_digests", "get_latest_radar_digests"): 1,
+        ("radar.py", "list_sources", "get_all_radar_sources"): 1,
+        ("radar.py", "list_topics", "get_all_topic_weights"): 1,
+        ("radar.py", "remove_source", "delete_radar_source"): 1,
+        ("radar.py", "toggle_source", "toggle_radar_source_active"): 1,
+        ("radar.py", "update_profile", "get_interest_profile_record"): 1,
+        ("radar.py", "update_profile", "set_interest_profile"): 1,
+        ("radar.py", "update_settings", "update_radar_settings"): 1,
+        ("rules.py", "add_rule", "create_rule"): 1,
+        ("rules.py", "add_rule", "get_rule"): 1,
+        ("rules.py", "fetch_rule", "get_rule"): 1,
+        ("rules.py", "list_rules", "get_all_rules"): 1,
+        ("rules.py", "modify_rule", "get_rule"): 1,
+        ("rules.py", "modify_rule", "update_rule"): 1,
+        ("rules.py", "remove_rule", "delete_rule"): 1,
+        ("watch.py", "backup_status", "get_backup_runs"): 1,
+        ("watch.py", "create_target", "add_watch_target"): 1,
+        ("watch.py", "decide", "decide_proposal"): 1,
+        ("watch.py", "list_proposals", "get_item_by_id"): 1,
+        ("watch.py", "list_proposals", "get_proposals"): 1,
+        ("watch.py", "list_targets", "get_watch_targets"): 1,
+        ("watch.py", "patch_target", "update_watch_target"): 1,
+        ("watch.py", "remove_target", "delete_watch_target"): 1,
+        ("watch.py", "trigger_scan", "get_watch_target"): 1,
     }
 )
+
+# 目前尚未改掉的呼叫次數；修掉一處呼叫就把對應次數減 1（歸 0 即刪行）。
+# 只能是 BASELINE_2026_12_09 的子集，不能新增、替換或調高次數。
+ALLOWED: dict[tuple[str, str, str], int] = {
+    ("behavior.py", "deck", "get_approvals_deck"): 1,
+    ("behavior.py", "deck", "get_daily_review_deck"): 1,
+    ("behavior.py", "deck", "get_inbox_triage_deck"): 1,
+    ("behavior.py", "deck", "get_swipe_deck"): 1,
+    ("behavior.py", "inbox_triage", "get_item_by_id"): 1,
+    ("behavior.py", "inbox_triage", "log_behavior_event"): 2,
+    ("behavior.py", "inbox_triage", "record_swipe"): 1,
+    ("behavior.py", "inbox_triage", "update_item_field"): 2,
+    ("behavior.py", "record_event", "log_behavior_event"): 1,
+    ("behavior.py", "record_event", "record_swipe"): 1,
+    ("behavior.py", "stats", "get_behavior_stats"): 1,
+    ("behavior.py", "undo_action", "reopen_proposal"): 1,
+    ("behavior.py", "undo_action", "undo_swipe_event"): 1,
+    ("behavior.py", "undo_action", "update_item_field"): 1,
+    ("categories.py", "create_category", "add_category"): 1,
+    ("categories.py", "remove_category", "delete_category"): 1,
+    ("evaluations.py", "trigger_item_evaluation", "get_item_by_id"): 1,
+    ("ingest.py", "ingest_url", "create_ingest_task"): 2,
+    ("items.py", "analyze_item", "get_item_by_id"): 2,
+    ("items.py", "export_items", "get_items"): 1,
+    ("items.py", "get_deep_diagram_status", "get_item_by_id"): 1,
+    ("items.py", "get_item_graph_endpoint", "get_item_knowledge_graph"): 1,
+    ("items.py", "import_bookmarks_endpoint", "create_ingest_task"): 1,
+    ("items.py", "import_bookmarks_endpoint", "save_item_if_new"): 1,
+    ("items.py", "seed_demo", "seed_demo_items"): 1,
+    ("items.py", "update_item", "get_item_by_id"): 1,
+    ("items.py", "update_item", "set_items_archived"): 1,
+    ("items.py", "update_item", "update_item_field"): 1,
+    ("push.py", "push_config", "list_push_subscriptions"): 1,
+    ("push.py", "subscribe", "upsert_push_subscription"): 1,
+    ("push.py", "unsubscribe", "delete_push_subscription"): 1,
+    ("radar.py", "apply_dreampass", "apply_dreampass_proposal"): 1,
+    ("radar.py", "apply_dreampass", "get_interest_profile_record"): 1,
+    ("radar.py", "create_or_update_source", "save_radar_source"): 1,
+    ("radar.py", "dismiss_dreampass", "dismiss_dreampass_proposal"): 1,
+    ("radar.py", "get_latest_dreampass", "get_latest_dreampass_proposal"): 1,
+    ("radar.py", "get_profile", "get_interest_profile_record"): 1,
+    ("radar.py", "get_settings", "get_radar_settings"): 1,
+    ("radar.py", "handle_signal_tuning", "tune_topic_signal"): 1,
+    ("radar.py", "list_digests", "get_latest_radar_digests"): 1,
+    ("radar.py", "list_sources", "get_all_radar_sources"): 1,
+    ("radar.py", "list_topics", "get_all_topic_weights"): 1,
+    ("radar.py", "remove_source", "delete_radar_source"): 1,
+    ("radar.py", "toggle_source", "toggle_radar_source_active"): 1,
+    ("radar.py", "update_profile", "get_interest_profile_record"): 1,
+    ("radar.py", "update_profile", "set_interest_profile"): 1,
+    ("radar.py", "update_settings", "update_radar_settings"): 1,
+    ("rules.py", "add_rule", "create_rule"): 1,
+    ("rules.py", "add_rule", "get_rule"): 1,
+    ("rules.py", "fetch_rule", "get_rule"): 1,
+    ("rules.py", "list_rules", "get_all_rules"): 1,
+    ("rules.py", "modify_rule", "get_rule"): 1,
+    ("rules.py", "modify_rule", "update_rule"): 1,
+    ("rules.py", "remove_rule", "delete_rule"): 1,
+    ("watch.py", "backup_status", "get_backup_runs"): 1,
+    ("watch.py", "create_target", "add_watch_target"): 1,
+    ("watch.py", "decide", "decide_proposal"): 1,
+    ("watch.py", "list_proposals", "get_item_by_id"): 1,
+    ("watch.py", "list_proposals", "get_proposals"): 1,
+    ("watch.py", "list_targets", "get_watch_targets"): 1,
+    ("watch.py", "patch_target", "update_watch_target"): 1,
+    ("watch.py", "remove_target", "delete_watch_target"): 1,
+    ("watch.py", "trigger_scan", "get_watch_target"): 1,
+}
 
 
 def sync_database_functions(path: Path = DATABASE_FILE) -> frozenset[str]:
@@ -136,10 +212,25 @@ def _is_route(fn: ast.AsyncFunctionDef, routers: set[str]) -> bool:
     return False
 
 
-def _database_bindings(nodes: list[ast.stmt], db_funcs: frozenset[str]) -> tuple[dict[str, str], set[str]]:
-    """回傳 (本地名稱 → database 函式名, 指向 app.database 模組的別名)。只看這層的 import。"""
+def _attr_chain(node: ast.expr) -> tuple[str, ...] | None:
+    """把 `a.b.c` 轉成 `('a', 'b', 'c')`，非純名稱屬性鏈回傳 `None`。"""
+    parts: list[str] = []
+    cur: ast.expr = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        return tuple(reversed(parts))
+    return None
+
+
+def _database_bindings(
+    nodes: list[ast.stmt], db_funcs: frozenset[str]
+) -> tuple[dict[str, str], set[tuple[str, ...]]]:
+    """回傳 (本地名稱 → database 函式名, 指向 app.database 模組的屬性鏈)。只看這層的 import。"""
     funcs: dict[str, str] = {}
-    modules: set[str] = set()
+    modules: set[tuple[str, ...]] = set()
     for node in nodes:
         if isinstance(node, ast.ImportFrom) and node.level == 0:
             if node.module == "app.database":
@@ -149,25 +240,45 @@ def _database_bindings(nodes: list[ast.stmt], db_funcs: frozenset[str]) -> tuple
             elif node.module == "app":
                 for alias in node.names:
                     if alias.name == "database":
-                        modules.add(alias.asname or alias.name)
+                        modules.add((alias.asname or alias.name,))
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "app.database" and alias.asname:
-                    modules.add(alias.asname)
+                if alias.name == "app.database":
+                    if alias.asname:
+                        modules.add((alias.asname,))
+                    else:
+                        modules.add(("app", "database"))
+                elif alias.name == "app":
+                    modules.add((alias.asname or "app", "database"))
     return funcs, modules
 
 
+def _eager_children_of_deferred(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[ast.AST]:
+    """巢狀 def／async def／lambda 建立當下即同步求值的運算式（不含延後執行的函式本體）。"""
+    eager: list[ast.AST] = []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        eager.extend(node.decorator_list)
+    eager.extend(node.args.defaults)
+    eager.extend(d for d in node.args.kw_defaults if d is not None)
+    return eager
+
+
 def _walk_body_skipping_nested(fn: ast.AsyncFunctionDef):
-    """走訪函式本體，不進巢狀 def／async def／lambda／class（那些不在這次呼叫裡執行）。"""
-    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-    stack: list[ast.AST] = [stmt for stmt in fn.body if not isinstance(stmt, nested)]
+    """走訪函式本體中在本次路由呼叫即同步執行的節點。
+
+    不進入巢狀 def／async def／lambda 的函式本體（那些延後呼叫），但會走訪它們在
+    定義當下立刻求值的預設引數與裝飾器；巢狀 class 的定義本體在執行時即同步求值，
+    因此照常走訪 class（其內方法本體仍不會進入）。
+    """
+    deferred = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    stack: list[ast.AST] = list(fn.body)
     while stack:
         node = stack.pop()
+        if isinstance(node, deferred):
+            stack.extend(_eager_children_of_deferred(node))
+            continue
         yield node
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, nested):
-                continue
-            stack.append(child)
+        stack.extend(ast.iter_child_nodes(node))
 
 
 def _function_level_imports(fn: ast.AsyncFunctionDef) -> list[ast.stmt]:
@@ -176,10 +287,10 @@ def _function_level_imports(fn: ast.AsyncFunctionDef) -> list[ast.stmt]:
 
 def scan_violations(
     routers_dir: Path = ROUTERS_DIR, database_file: Path = DATABASE_FILE
-) -> dict[tuple[str, str], list[str]]:
-    """回傳 {(檔名, 路由函式名): [直接呼叫到的 database 函式, ...]}。"""
+) -> Counter[tuple[str, str, str]]:
+    """回傳 Counter({(檔名, 路由函式名, 直接呼叫的 database 函式): 呼叫次數})。"""
     db_funcs = sync_database_functions(database_file)
-    found: dict[tuple[str, str], list[str]] = {}
+    counts: Counter[tuple[str, str, str]] = Counter()
     for path in sorted(routers_dir.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         routers = _router_names(tree)
@@ -192,23 +303,19 @@ def scan_violations(
             local_funcs, local_modules = _database_bindings(_function_level_imports(fn), db_funcs)
             funcs = {**mod_funcs, **local_funcs}
             modules = mod_modules | local_modules
-            calls: list[str] = []
             for node in _walk_body_skipping_nested(fn):
                 if not isinstance(node, ast.Call):
                     continue
                 target = node.func
                 if isinstance(target, ast.Name) and target.id in funcs:
-                    calls.append(funcs[target.id])
+                    counts[(path.name, fn.name, funcs[target.id])] += 1
                 elif (
                     isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id in modules
+                    and _attr_chain(target.value) in modules
                     and target.attr in db_funcs
                 ):
-                    calls.append(target.attr)
-            if calls:
-                found[(path.name, fn.name)] = sorted(set(calls))
-    return found
+                    counts[(path.name, fn.name, target.attr)] += 1
+    return counts
 
 
 def test_scanner_sees_routes_and_database_functions():
@@ -223,24 +330,60 @@ def test_scanner_sees_routes_and_database_functions():
     assert route_count > 50, f"app/routers 只讀到 {route_count} 個 async 路由"
 
 
-def as_triples(found: dict[tuple[str, str], list[str]]) -> set[tuple[str, str, str]]:
-    return {(f, fn, call) for (f, fn), calls in found.items() for call in calls}
-
-
-def check_no_new(found: dict[tuple[str, str], list[str]], allowed: frozenset[tuple[str, str, str]]) -> None:
-    new = as_triples(found) - allowed
-    assert not new, (
-        "這些 async def 路由直接呼叫了 app/database.py 的同步函式，會卡住事件迴圈。"
+def check_no_new(
+    found: Mapping[tuple[str, str, str], int], allowed: Mapping[tuple[str, str, str], int]
+) -> None:
+    excess = [
+        (key, count, allowed.get(key, 0))
+        for key, count in sorted(found.items())
+        if count > allowed.get(key, 0)
+    ]
+    assert not excess, (
+        "這些 async def 路由新增了直接呼叫 app/database.py 同步函式的呼叫點，會卡住事件迴圈。"
         "改成一般 def 路由，或用 `await asyncio.to_thread(func, ...)`：\n"
-        + "\n".join(f"  {f}::{fn} → {call}" for f, fn, call in sorted(new))
+        + "\n".join(
+            f"  {f}::{fn} → {call}（實際 {actual} 次，允許 {limit} 次）"
+            for (f, fn, call), actual, limit in excess
+        )
     )
 
 
-def check_no_stale(found: dict[tuple[str, str], list[str]], allowed: frozenset[tuple[str, str, str]]) -> None:
-    stale = allowed - as_triples(found)
+def check_no_stale(
+    found: Mapping[tuple[str, str, str], int], allowed: Mapping[tuple[str, str, str], int]
+) -> None:
+    stale = [
+        (key, found.get(key, 0), limit)
+        for key, limit in sorted(allowed.items())
+        if limit > found.get(key, 0)
+    ]
     assert not stale, (
-        "這些呼叫已經不在（改成 to_thread、改成一般 def 或改名），請從 ALLOWED 拿掉讓清單變少：\n"
-        + "\n".join(f"  {f}::{fn} → {call}" for f, fn, call in sorted(stale))
+        "這些同步呼叫已減少或移除（改成 to_thread、改成一般 def 或改名），請同步縮減 ALLOWED：\n"
+        + "\n".join(
+            f"  {f}::{fn} → {call}（實際 {actual} 次，清單仍允許 {limit} 次）"
+            for (f, fn, call), actual, limit in stale
+        )
+    )
+
+
+def check_subset_of_baseline(
+    allowed: Mapping[tuple[str, str, str], int], baseline: Mapping[tuple[str, str, str], int]
+) -> None:
+    unexpected = sorted(set(allowed) - set(baseline))
+    assert not unexpected, (
+        "ALLOWED 不得新增或替換不在 2026-12-09 凍結基線內的條目：\n"
+        + "\n".join(f"  {f}::{fn} → {call}" for f, fn, call in unexpected)
+    )
+    invalid_counts = [
+        (key, count, baseline[key])
+        for key, count in sorted(allowed.items())
+        if count <= 0 or count > baseline[key]
+    ]
+    assert not invalid_counts, (
+        "ALLOWED 的每項次數必須介於 1 與基線次數之間：\n"
+        + "\n".join(
+            f"  {f}::{fn} → {call}（目前 {count}，基線 {limit}）"
+            for (f, fn, call), count, limit in invalid_counts
+        )
     )
 
 
@@ -253,26 +396,41 @@ def test_allowlist_has_no_stale_entries():
 
 
 def test_checks_fail_on_synthetic_violations():
-    """防假綠燈：兩個檢查本身拿掉 assert 時這條會紅。"""
-    found = {("a.py", "old"): ["get_rule", "list_rules"], ("a.py", "new"): ["get_rule"]}
-    everything = frozenset(as_triples(found))
+    """防假綠燈：三個檢查本身拿掉 assert 時這條會紅，且涵蓋同函式重複呼叫與條目替換。"""
+    found = Counter(
+        {
+            ("a.py", "old", "get_rule"): 1,
+            ("a.py", "old", "list_rules"): 2,
+            ("a.py", "new", "get_rule"): 1,
+        }
+    )
+    baseline = dict(found)
     with pytest.raises(AssertionError, match="a.py::new"):
-        check_no_new(found, everything - {("a.py", "new", "get_rule")})
+        check_no_new(found, {k: v for k, v in baseline.items() if k != ("a.py", "new", "get_rule")})
     with pytest.raises(AssertionError, match="list_rules"):
-        check_no_new(found, everything - {("a.py", "old", "list_rules")})
+        check_no_new(found, {**baseline, ("a.py", "old", "list_rules"): 1})
     with pytest.raises(AssertionError, match="b.py::gone"):
-        check_no_stale(found, everything | {("b.py", "gone", "get_rule")})
-    check_no_new(found, everything)
-    check_no_stale(found, everything)
+        check_no_stale(found, {**baseline, ("b.py", "gone", "get_rule"): 1})
+    with pytest.raises(AssertionError, match="list_rules"):
+        check_no_stale(found, {**baseline, ("a.py", "old", "list_rules"): 3})
+    with pytest.raises(AssertionError, match="swap_func"):
+        swapped = {k: v for k, v in baseline.items() if k != ("a.py", "old", "get_rule")}
+        swapped[("a.py", "old", "swap_func")] = 1
+        check_subset_of_baseline(swapped, baseline)
+    check_no_new(found, baseline)
+    check_no_stale(found, baseline)
+    check_subset_of_baseline(baseline, baseline)
 
 
 def test_allowlist_only_shrinks_from_baseline():
-    # 2026-12-09 基線 46 個路由、63 個呼叫；這兩個數字只能往下改。
+    # 2026-12-09 基線 46 個路由、63 種呼叫、67 處呼叫點；只能從基線子集往下縮減，不可替換或加次數。
+    check_subset_of_baseline(ALLOWED, BASELINE_2026_12_09)
     assert len({(f, fn) for f, fn, _ in ALLOWED}) <= 46
     assert len(ALLOWED) <= 63
+    assert sum(ALLOWED.values()) <= 67
 
 
-def _scan_source(tmp_path: Path, router_src: str) -> dict[tuple[str, str], list[str]]:
+def _scan_source(tmp_path: Path, router_src: str) -> Counter[tuple[str, str, str]]:
     routers = tmp_path / "routers"
     routers.mkdir()
     (routers / "demo.py").write_text(router_src, encoding="utf-8")
@@ -281,18 +439,20 @@ def _scan_source(tmp_path: Path, router_src: str) -> dict[tuple[str, str], list[
     return scan_violations(routers, db)
 
 
-def test_scanner_catches_each_import_style(tmp_path):
+def test_scanner_catches_each_import_style_and_repeat_counts(tmp_path):
     src = """
 from fastapi import APIRouter
 from app.database import get_item_by_id
 from app.database import list_rules as lr
 import app.database as dbm
+import app.database
 from app import database
 
 router = APIRouter()
 
 @router.get("/a")
 async def direct(i: int):
+    get_item_by_id(i)
     return get_item_by_id(i)
 
 @router.post("/b")
@@ -311,15 +471,76 @@ async def module_from_app():
 async def local_import():
     from app.database import list_rules
     return list_rules()
+
+@router.get("/f")
+async def dotted_module():
+    return app.database.list_rules()
 """
     found = _scan_source(tmp_path, src)
-    assert set(found) == {
-        ("demo.py", "direct"),
-        ("demo.py", "aliased"),
-        ("demo.py", "module_alias"),
-        ("demo.py", "module_from_app"),
-        ("demo.py", "local_import"),
-    }
+    assert found == Counter(
+        {
+            ("demo.py", "direct", "get_item_by_id"): 2,
+            ("demo.py", "aliased", "list_rules"): 1,
+            ("demo.py", "module_alias", "list_rules"): 1,
+            ("demo.py", "module_from_app", "get_item_by_id"): 1,
+            ("demo.py", "local_import", "list_rules"): 1,
+            ("demo.py", "dotted_module", "list_rules"): 1,
+        }
+    )
+
+
+def test_scanner_catches_eager_nested_expressions(tmp_path):
+    """巢狀 def／lambda 的預設引數、裝飾器與巢狀 class 本體在路由執行當下即同步求值。"""
+    src = """
+from fastapi import APIRouter
+from app.database import get_item_by_id, list_rules
+
+router = APIRouter()
+
+def _passthrough(_val):
+    return lambda fn: fn
+
+@router.get("/default-arg")
+async def nested_default():
+    def helper(rows=list_rules()):
+        return rows
+    return helper
+
+@router.get("/kw-default")
+async def nested_kw_default():
+    def helper(*, row=get_item_by_id(1)):
+        return row
+    return helper
+
+@router.get("/lambda-default")
+async def nested_lambda_default():
+    return lambda rows=list_rules(): rows
+
+@router.get("/decorator")
+async def nested_decorator():
+    @_passthrough(list_rules())
+    def helper():
+        return 1
+    return helper
+
+@router.get("/class-body")
+async def nested_class_body():
+    class Box:
+        rows = list_rules()
+        def deferred(self):
+            return get_item_by_id(1)
+    return Box.rows
+"""
+    found = _scan_source(tmp_path, src)
+    assert found == Counter(
+        {
+            ("demo.py", "nested_default", "list_rules"): 1,
+            ("demo.py", "nested_kw_default", "get_item_by_id"): 1,
+            ("demo.py", "nested_lambda_default", "list_rules"): 1,
+            ("demo.py", "nested_decorator", "list_rules"): 1,
+            ("demo.py", "nested_class_body", "list_rules"): 1,
+        }
+    )
 
 
 def test_scanner_allows_offloaded_and_sync_routes(tmp_path):
@@ -352,4 +573,4 @@ async def nested_helper(i: int):
 async def not_a_route(i: int):
     return get_item_by_id(i)
 """
-    assert _scan_source(tmp_path, src) == {}
+    assert _scan_source(tmp_path, src) == Counter()

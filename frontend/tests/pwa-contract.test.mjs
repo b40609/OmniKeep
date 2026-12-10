@@ -20,6 +20,7 @@ test('a built worker only binds navigations to precached pages', async (t) => {
 
 test('iOS standalone PWA pushes top chrome past the system status-bar blur veil', async () => {
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8')
+  assert.match(html, /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="default"\s*\/?>/)
   assert.doesNotMatch(html, /apple-mobile-web-app-status-bar-style"\s+content="black-translucent"/)
   const css = await readFile(new URL('../src/assets/main.css', import.meta.url), 'utf8')
   assert.match(css, /@supports\s*\(-webkit-touch-callout:\s*none\)/)
@@ -30,6 +31,10 @@ test('iOS standalone PWA pushes top chrome past the system status-bar blur veil'
 test('mobile scroll panes avoid iOS WebKit scroll-freeze traps', async () => {
   const wallCss = await readFile(new URL('../src/assets/wall.css', import.meta.url), 'utf8')
   assert.doesNotMatch(wallCss, /content-visibility:\s*auto/)
-  const mainCss = await readFile(new URL('../src/assets/main.css', import.meta.url), 'utf8')
-  assert.match(mainCss, /\.mobile-scroll\s*\{[^}]*overscroll-behavior:\s*contain[^}]*touch-action:\s*pan-y/s)
+  const mainCss = (await readFile(new URL('../src/assets/main.css', import.meta.url), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '')
+  const scrollBlock = mainCss.match(/(?:^|[\s}])\.mobile-scroll\s*\{([^}]*)\}/)
+  assert.ok(scrollBlock, '.mobile-scroll rule block must exist in main.css')
+  assert.match(scrollBlock[1], /-webkit-overflow-scrolling:\s*touch/)
+  assert.match(scrollBlock[1], /overscroll-behavior:\s*contain/)
+  assert.match(scrollBlock[1], /touch-action:\s*pan-y/)
 })
