@@ -86,6 +86,25 @@ def test_snooze_is_never_a_training_label():
     assert set(SWIPE_LABEL_EVENTS) == {"swipe_up", "swipe_down", "swipe_star"}
 
 
+@pytest.mark.parametrize("event_type", ["swipe_up", "swipe_star", "swipe_down"])
+def test_swipe_preserves_updated_at(event_type):
+    from contextlib import closing
+    from app.database import get_db_connection, get_item_by_id, record_swipe, undo_swipe_event
+
+    item_id = _mk_item("radar")
+    pinned = "2026-01-01T00:00:00+00:00"
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("UPDATE items SET updated_at = ? WHERE id = ?", (pinned, item_id))
+
+    ev = record_swipe(event_type, item_id, source="pwa")
+    assert ev["duplicate"] is False
+    assert get_item_by_id(item_id)["updated_at"] == pinned
+
+    undone = undo_swipe_event(ev["id"])
+    assert undone and undone["undone"] is True
+    assert get_item_by_id(item_id)["updated_at"] == pinned
+
+
 def test_telegram_deck_keyboard_and_cards():
     kb = build_deck_keyboard("abc123")
     row = kb["inline_keyboard"][0]

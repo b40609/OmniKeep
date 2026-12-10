@@ -339,6 +339,8 @@ def test_a_swipe_counts_once_and_undo_puts_everything_back(tags, tunes, swipe, a
     first = db.record_swipe(swipe, item_id)
     assert first["duplicate"] is False
     item_after, weights_after = _row(item_id), _weights()
+    # Swiping is a triage status change, not new analysis: updated_at stays put.
+    assert item_after["updated_at"] == item_before["updated_at"]
     second = db.record_swipe(again, item_id)
     assert second["duplicate"] is True and second["id"] == first["id"]
     assert (_row(item_id), _weights()) == (item_after, weights_after)

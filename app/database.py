@@ -3307,6 +3307,8 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
             # 想看 on a radar card keeps it unread: it moves from the radar to the main inbox (curated_sql).
             # 左滑 (swipe_down) archives the item immediately so skipped items do not clutter the all-items list;
             # single-step undo restores prev_state["archived_at"].
+            # Like other metadata toggles (update_item_field, set_items_archived), swipes leave updated_at
+            # untouched so kept cards stay in their original chronological slot and are not treated as newly analysed.
             conn.execute(
                 """
                 UPDATE items
@@ -3316,11 +3318,10 @@ def record_swipe(event_type: str, item_id: str, source: str = "api", meta=None):
                         WHEN ? = 'swipe_down' THEN COALESCE(archived_at, ?)
                         WHEN ? IN ('swipe_up', 'swipe_star') THEN NULL
                         ELSE archived_at
-                    END,
-                    updated_at = ?
+                    END
                 WHERE id = ?
                 """,
-                (event_type, event_type, event_type, event_type, now, event_type, now, item_id),
+                (event_type, event_type, event_type, event_type, now, event_type, item_id),
             )
         return {"id": cursor.lastrowid, "event_type": event_type, "duplicate": False, "prev_state": prev_state}
 
