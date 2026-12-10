@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from app.local_ai.observability import record_event, set_role_light
-from app.local_ai.state_store import delete_meta, get_meta, list_meta, set_meta, update_meta_atomic
+from app.local_ai.state_store import get_meta, list_meta, set_meta, update_meta_atomic
 
 logger = logging.getLogger("omnikeep.local_ai.managed")
 
@@ -100,10 +100,6 @@ def is_binding_tombstoned(
     ekey = normalize_endpoint_key(base_url, engine_kind)
     tkey = _tomb_key("binding", f"{slot}|{ekey}")
     return get_meta(tkey, None, use_db_in_tests=use_db_in_tests) is not None
-
-
-def clear_tombstone(tomb_key: str, *, use_db_in_tests: bool = False) -> None:
-    delete_meta(tomb_key, use_db_in_tests=use_db_in_tests)
 
 
 def list_tombstones(*, use_db_in_tests: bool = False) -> Dict[str, Any]:

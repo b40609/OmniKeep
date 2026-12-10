@@ -47,7 +47,7 @@ export function estimateReadTime(text: string | null | undefined): number {
   return Math.max(1, Math.round(cjk / 400 + latinWords / 220))
 }
 
-export type SourceVariant = 'youtube' | 'bilibili' | 'github' | 'note' | 'rss' | 'web'
+type SourceVariant = 'youtube' | 'bilibili' | 'github' | 'note' | 'rss' | 'web'
 
 export interface SourceMeta {
   variant: SourceVariant

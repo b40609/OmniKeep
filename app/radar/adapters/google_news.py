@@ -4,7 +4,7 @@ Converts user search queries or direct Google News RSS URLs into raw feed items.
 Extracts title, clean author/media name, publication date, and link.
 """
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 import urllib.parse
 from datetime import datetime, timezone
 import feedparser

@@ -10,7 +10,7 @@ import time
 import struct
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import List, Dict, Any
+from typing import Any
 
 # Ensure project root is in sys.path
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -141,7 +141,7 @@ def backfill_embeddings():
                         try:
                             conn.execute("DELETE FROM vec_items WHERE item_id = ?", (item_id,))
                             conn.execute("INSERT INTO vec_items (item_id, embedding) VALUES (?, ?)", (item_id, packed))
-                        except Exception as e:
+                        except Exception:
                             pass
 
                 conn.commit()

@@ -1,9 +1,8 @@
 import logging
 from app.network import public_http_client
 import feedparser
-import httpx
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 from app.radar.adapters.base import BaseSourceAdapter, RawFeedItem
 from app.database import update_radar_source_fetch_meta
 

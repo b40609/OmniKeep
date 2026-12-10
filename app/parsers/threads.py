@@ -1,8 +1,8 @@
 import re
 import json
 import logging
-from typing import Dict, Any, Optional, List, Tuple
-from urllib.parse import urlsplit, urlunsplit
+from typing import Dict, Any, List, Tuple
+from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from app.network import public_http_client, validate_url
 from app.parsers.cookie_manager import get_cookie_jar
@@ -176,7 +176,6 @@ async def parse_threads_page(url: str) -> Dict[str, Any]:
     """
     validate_url(url)
     html_text = ""
-    used_session = False
     jar = get_cookie_jar()
 
     # 1. First attempt: Authenticated session or direct crawler UA
@@ -187,7 +186,6 @@ async def parse_threads_page(url: str) -> Dict[str, Any]:
             if resp.status_code == 200:
                 html_text = resp.text
                 final_url = str(resp.url)
-                used_session = True
             else:
                 final_url = url
     except Exception as e:

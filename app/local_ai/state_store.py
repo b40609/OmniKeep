@@ -14,7 +14,6 @@ import json
 import logging
 import sqlite3
 import threading
-import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -366,57 +365,3 @@ def run_cache_tx(fn: Callable[[sqlite3.Connection], T], *, path: Optional[Path] 
             conn.execute("ROLLBACK")
             raise
 
-
-def load_probe_cache(
-    endpoint_key: str,
-    *,
-    now: Optional[float] = None,
-    path: Optional[Path] = None,
-) -> Optional[Dict[str, Any]]:
-    ts = time.time() if now is None else now
-
-    def _op(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
-        row = conn.execute(
-            "SELECT kind, payload_json, pid, observed_at, expires_at FROM probe_cache WHERE endpoint_key = ?",
-            (endpoint_key,),
-        ).fetchone()
-        if row is None or float(row["expires_at"]) <= ts:
-            return None
-        try:
-            payload = json.loads(row["payload_json"])
-        except ValueError:
-            return None
-        return {
-            "kind": row["kind"],
-            "payload": payload,
-            "pid": row["pid"],
-            "observed_at": float(row["observed_at"]),
-            "expires_at": float(row["expires_at"]),
-        }
-
-    return run_cache_tx(_op, path=path)
-
-
-def save_probe_cache(
-    endpoint_key: str,
-    kind: str,
-    payload: Dict[str, Any],
-    *,
-    ttl_s: float,
-    pid: Optional[int] = None,
-    now: Optional[float] = None,
-    path: Optional[Path] = None,
-) -> None:
-    ts = time.time() if now is None else now
-    encoded = json.dumps(payload, ensure_ascii=False)
-
-    def _op(conn: sqlite3.Connection) -> None:
-        conn.execute(
-            "INSERT INTO probe_cache (endpoint_key, kind, payload_json, pid, observed_at, expires_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(endpoint_key) DO UPDATE SET "
-            "kind=excluded.kind, payload_json=excluded.payload_json, pid=excluded.pid, "
-            "observed_at=excluded.observed_at, expires_at=excluded.expires_at",
-            (endpoint_key, kind, encoded, pid, ts, ts + max(1.0, ttl_s)),
-        )
-
-    run_cache_tx(_op, path=path)

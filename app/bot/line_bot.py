@@ -7,7 +7,6 @@ Uses standard library hmac/hashlib + httpx (zero external dependencies).
 import hmac
 import hashlib
 import base64
-import json
 import logging
 from typing import Optional, Dict, Any, List
 import httpx
@@ -20,7 +19,6 @@ from app.database import (
     get_status_counts,
     create_ingest_task
 )
-from app.pipeline import run_pipeline
 
 logger = logging.getLogger("omnikeep.line_bot")
 

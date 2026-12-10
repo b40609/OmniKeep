@@ -17,7 +17,7 @@ import { useUiStore } from '@/stores/ui'
  * change (`setNow`); text and credentials are drafts that a block saves together
  * (`saveKeys`). Credentials are write-only: the server never sends them back.
  */
-export function createSettingsForm() {
+function createSettingsForm() {
   const ui = useUiStore()
   const experiments = useExperimentsStore()
 

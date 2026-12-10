@@ -1,5 +1,4 @@
 import hashlib
-import json
 import logging
 import re
 import time
@@ -27,7 +26,7 @@ from app.parsers.blocked import NO_PUBLIC_TEXT, detect_blocked_page, is_error_ti
 from app.parsers.dead_link import DeadLinkError, page_message, video_message
 from app.parsers.reel import is_video_reel_url, parse_video_reel
 from app.parsers.screen import screen_notes
-from app.parsers.transcript import TRANSCRIPT_MISSING, get_transcript
+from app.parsers.transcript import get_transcript
 from app.parsers.threads import is_threads_url, parse_threads_page
 from app.parsers.youtube import extract_original_video_url, extract_video_id
 from app.providers import get_primary_provider, get_gemini_provider, has_video_provider

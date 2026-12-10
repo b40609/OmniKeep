@@ -1,5 +1,5 @@
 /** The web page an item was kept from, and how the reader gets back to it. */
-export type OriginBrand = 'github' | 'youtube' | 'x'
+type OriginBrand = 'github' | 'youtube' | 'x'
 
 export interface OriginLink {
   /** The kept address, opened in a new tab. */

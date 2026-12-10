@@ -6,7 +6,7 @@
 export type ThemeMode = 'neutral' | 'dark' | 'oled' | 'light' | 'system'
 
 export const THEME_MODES: ThemeMode[] = ['neutral', 'dark', 'oled', 'light', 'system']
-export const DEFAULT_THEME: ThemeMode = 'neutral'
+const DEFAULT_THEME: ThemeMode = 'neutral'
 
 /** Current key. The older `omnikeep-theme` key is only read once, to carry a choice over. */
 export const THEME_KEY = 'omnikeep-theme-v2'

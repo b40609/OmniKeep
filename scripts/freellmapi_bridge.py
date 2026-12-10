@@ -119,20 +119,6 @@ def _parse_loopback_origin(base_url: str) -> Optional[str]:
     return f"{parsed.scheme}://{host_fmt}{port_part}"
 
 
-def _is_loopback_url(url: str) -> bool:
-    return _parse_loopback_origin(url) is not None
-
-
-def _normalize_origin(base_url: str) -> str:
-    canonical = _parse_loopback_origin(base_url)
-    if canonical is not None:
-        return canonical
-    raw = (base_url or "").strip().rstrip("/")
-    if raw.endswith("/v1"):
-        raw = raw[:-3].rstrip("/")
-    return raw
-
-
 def _canonical_origin_any(base_url: str) -> str:
     """Normalize any HTTP(S) base_url to `scheme://host[:port]` for matching existing connections."""
     raw = (base_url or "").strip()

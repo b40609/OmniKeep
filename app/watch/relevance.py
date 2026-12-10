@@ -7,7 +7,6 @@ scores the pairing — otherwise a conservative local-only card is created.
 At most one proposal per (item, target), deduped for 30 days, and at most one
 target per item so a busy feed can't spam the 提案 box.
 """
-import html
 import logging
 import math
 import uuid

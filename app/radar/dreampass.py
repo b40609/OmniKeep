@@ -4,20 +4,15 @@ Analyzes recent user behavior signals (stars, boosts, dampens, reads)
 and suggests evolutions to the user's natural-language interest profile.
 Employs an approve/dismiss gating workflow respecting user sovereignty.
 """
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 import json
 import logging
-import re
 from datetime import datetime, timezone
 from collections import Counter
 from app.database import (
     get_interest_profile,
     get_recent_taste_signals,
     create_dreampass_proposal,
-    get_latest_dreampass_proposal,
-    apply_dreampass_proposal,
-    dismiss_dreampass_proposal,
-    get_dreampass_proposal,
 )
 from app.providers import get_provider
 

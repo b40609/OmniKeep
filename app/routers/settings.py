@@ -10,7 +10,6 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app import ai_status, app_settings, services, vapid
-from app.config import settings
 from app.connection_checks import CHECKS, run_check
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])

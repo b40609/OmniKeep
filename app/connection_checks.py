@@ -5,7 +5,6 @@ what is in effect now (a credential sent as "" means "test without a key").
 Nothing here changes settings or the service status.
 """
 import json
-import re
 import time
 from typing import Any, Callable, Dict, List, Optional
 

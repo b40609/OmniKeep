@@ -11,13 +11,10 @@ from __future__ import annotations
 import csv
 import io
 import json
-import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
 
-from app.network import is_safe_url
 
 
 class NetscapeBookmarkParser(HTMLParser):
