@@ -45,7 +45,7 @@ class FakeProvider:
 
 def _item(item_id, deep=DEEP, content=CONTENT):
     db.save_item({"id": item_id, "url": f"https://example.com/{item_id}", "title_l1": "RRF", "summary_l1": "摘要",
-                  "deep_analysis": deep, "category_name": "文章", "content_raw": content, "source_type": "web"})
+                  "deep_analysis": deep, "category_name": "文章", "content_raw": content, "source_type": "web"}, capture="public")
 
 
 def test_only_factual_bullets_outside_code_and_own_view_sections_are_points():
@@ -65,7 +65,7 @@ def test_only_quotes_that_really_occur_in_the_original_are_kept():
 
 @pytest.fixture
 def setup(isolated_runtime, monkeypatch):
-    conn = ai_connections.create({"card": "kilo"})
+    conn = ai_connections.create({"card": "kilo"}, cloud_consent=True)
     fake = FakeProvider({"evidence": [{"n": 1, "quote": "每份清單中排名 r 的文件得分為 1/(k+r)"},
                                       {"n": 2, "quote": "k 常取 60"}, {"n": 3, "quote": ""}]})
     monkeypatch.setattr(tool, "build_provider", lambda c: fake)

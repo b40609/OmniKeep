@@ -62,7 +62,7 @@ def test_db_migration_is_idempotent_and_counts_exclude_merged():
         "intent": "agent_eval",
         "agent_status": "needs_decision",
         "community_counterpoints": [{"point": "依賴 Python 3.12", "category": "limitation", "source": "x_reply"}],
-    })
+    }, capture="public")
     save_item({
         "url": "https://x.com/user/status/999",
         "source_type": "web",
@@ -70,7 +70,7 @@ def test_db_migration_is_idempotent_and_counts_exclude_merged():
         "summary_l1": "不該出現在清單",
         "tech_tags": [],
         "merged_into_id": parent_id,
-    })
+    }, capture="public")
 
     listed = get_items(is_read=False)
     listed_ids = {i["id"] for i in listed}
@@ -255,7 +255,7 @@ print(json.dumps({{"ok": True, "decision": req["decision"]}}))
         "user_note": "值不值得換掉舊轉換腳本",
         "intent": "agent_eval",
         "community_counterpoints": [{"point": "依賴本機 toolchain", "category": "limitation", "source": "x_reply"}],
-    })
+    }, capture="public")
 
     # Verify evaluation pushes deep link /?open=eval:<id>
     sent_pushes = []
@@ -339,7 +339,7 @@ async def test_mcp_bugfix_new_tools_and_telegram_eval(monkeypatch):
         "user_note": "只有大專案才用得到",
         "content_raw": "X" * 3500 + "\nTAIL_MARKER_PRESERVED",
         "community_counterpoints": [{"point": "高記憶體需求", "category": "cost", "source": "x_reply"}],
-    })
+    }, capture="public")
 
     # Stub GitHub network calls inside LocalLiteAdapter so test stays offline
     monkeypatch.setattr("app.eval.adapter.fetch_repo", AsyncMock(return_value={"paths": ["package.json", "src/index.ts"]}))
@@ -417,7 +417,7 @@ async def test_worker_carries_eval_intent_and_enqueues_evaluation(monkeypatch):
         "title_l1": "existing target",
         "summary_l1": "已存在項目",
         "tech_tags": ["AI"],
-    })
+    }, capture="public")
     worker = TaskWorker()
     await worker._process_task({
         "id": "task_eval_hit",

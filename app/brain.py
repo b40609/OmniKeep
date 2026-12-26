@@ -10,6 +10,7 @@ from typing import List, Dict, Any, Optional
 
 import httpx
 
+from app import outbound
 from app.config import settings
 from app.vector import search_hybrid
 
@@ -204,7 +205,7 @@ async def ask_brain(
                     permit_ok = gate is None or p0_permit is None or await asyncio.to_thread(gate.verify_permit, p0_permit)
                     if local_mems and permit_ok:
                         answer = (
-                            await brain_chain.generate_text(
+                            await outbound.run(retrieved_items, brain_chain.generate_text,
                                 prompt=_with_history(recent_turns, user_payload),
                                 system_prompt=SYSTEM_PROMPT,
                                 local_only=True,
@@ -225,7 +226,7 @@ async def ask_brain(
             try:
                 ollama_url = settings.BRAIN_BASE_URL.rstrip("/")
                 async with httpx.AsyncClient(timeout=45.0) as client:
-                    res = await client.post(
+                    res = await outbound.run(retrieved_items, outbound.post, client, "brain",
                         f"{ollama_url}/api/chat",
                         json={
                             "model": settings.BRAIN_MODEL,
@@ -245,7 +246,7 @@ async def ask_brain(
 
         # 3. Cloud fallback — strictly gated by B-3 + K2 + R1 + K3 + K6 whenever LAR is on/shadow
         if not answer:
-            block_cloud_reason: Optional[str] = None
+            block_cloud_reason: Optional[str] = None if all(outbound.visible(i) for i in retrieved_items) else "私密或來源不明的收藏"
             if lar_cfg.enabled:
                 # B-3: persisted opt-in setting (default False); request param alone cannot override privacy floor
                 persisted_cloud_opt_in = bool(await asyncio.to_thread(get_meta, "brain_cloud_allowed", False))
@@ -272,7 +273,7 @@ async def ask_brain(
                 try:
                     from app.providers import get_provider
                     primary = get_provider("brain", skip_kinds=("ollama",))  # local Ollama was tried above
-                    answer = await primary.generate_text(
+                    answer = await outbound.run(retrieved_items, primary.generate_text,
                         prompt=_with_history(recent_turns, user_payload), system_prompt=SYSTEM_PROMPT)
                     provider_used = "cloud_fallback"
                     model_used = getattr(settings, "PRIMARY_MODEL", "cloud-llm")

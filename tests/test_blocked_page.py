@@ -6,7 +6,7 @@ import pytest
 from app import database as db
 from app.parsers.blocked import EMPTY_PLACEHOLDER, detect_blocked_page, is_error_title, reason_text
 from app.parsers.dead_link import DeadLinkError
-from app.pipeline import FETCH_FAILED_TAG, METADATA_ONLY_TAG, run_pipeline
+from app.pipeline import FETCH_FAILED_TAG, run_pipeline
 
 X_PAGE = ("We’ve detected that JavaScript is disabled in this browser. Please enable JavaScript or switch to a "
           "supported browser to continue using x.com. You can see a list of supported browsers in our Help "
@@ -114,7 +114,7 @@ async def test_an_error_page_with_nothing_else_gets_no_ai_analysis(follow_ups):
 
 
 @pytest.mark.asyncio
-async def test_legacy_browser_view_is_analysed_from_that_only(follow_ups, monkeypatch):
+async def test_browser_view_never_sends_an_error_page_after_upgrade(follow_ups, monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     provider = _provider()
@@ -122,13 +122,9 @@ async def test_legacy_browser_view_is_analysed_from_that_only(follow_ups, monkey
          patch("app.pipeline.get_primary_provider", return_value=provider):
         item = await run_pipeline(X_URL, page_title="someone on X: 免費 API 整理",
                                   page_description="續集來了，還有一些可以免費用的 API 平台")
-    provider.generate_json.assert_awaited_once()
-    prompt = provider.generate_json.await_args.args[0]
-    assert "免費 API 整理" in prompt and "續集來了" in prompt
-    assert "detected that JavaScript" not in prompt  # the error page itself is never shown to the AI
-    assert item["summary_l1"].startswith(METADATA_ONLY_TAG)
-    assert item["deep_analysis"].startswith("> ⚠️ 證據不足") and "JavaScript" in item["deep_analysis"]
-    assert "## 重點" in item["deep_analysis"]
+    provider.generate_json.assert_not_awaited()
+    assert "免費 API 整理" in item["title_l1"] and "續集來了" in item["summary_l1"]
+    assert item["analysis_status"] == "private"
     tools, rivals, _ = follow_ups
     tools.assert_not_awaited(), rivals.assert_not_awaited()  # no made-up sub-projects collected
 

@@ -22,7 +22,7 @@ def test_profile_saved_in_the_app_reaches_the_next_prompt(monkeypatch):
             "USER_BACKGROUND": "嵌入式工程師", "LOCAL_HARDWARE": "Jetson Orin 8GB"}})
         assert res.status_code == 200, res.text
         groups = {g["id"]: [f["key"] for f in g["fields"]] for g in res.json()["groups"]}
-        assert groups["profile"] == ["PROTECT_CLOUD_INPUTS", "USER_BACKGROUND", "LOCAL_HARDWARE", "ANALYSIS_DEPTH"]
+        assert groups["profile"] == ["MCP_ALLOW_PRIVATE", "PROTECT_CLOUD_INPUTS", "USER_BACKGROUND", "LOCAL_HARDWARE", "ANALYSIS_DEPTH"]
 
         prompt = pipeline.analysis_system_prompt()
         assert "使用者背景：嵌入式工程師。" in prompt

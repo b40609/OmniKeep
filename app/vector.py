@@ -19,6 +19,7 @@ from typing import List, Dict, Any, Optional, Tuple
 import numpy as np
 
 from app import ai_status
+from app import outbound
 from app.config import settings
 from app.database import get_db_connection, get_item_by_id
 from app.embedding_profiles import DEFAULT_DIM, model_dim, query_text
@@ -254,7 +255,7 @@ async def _ollama_embedding(clean_text: str, dim: int, is_query: bool, base_url:
     try:
         import httpx
         async with httpx.AsyncClient(timeout=OLLAMA_EMBED_TIMEOUT, trust_env=False) as client:
-            resp = await client.post(url, json=payload)
+            resp = await outbound.post(client, status_key, url, json=payload)
         if resp.status_code == 200:
             embs = resp.json().get("embeddings") or []
             if embs and len(embs[0]) >= dim:
@@ -295,7 +296,7 @@ async def _remote_embedding(clean_text: str, dim: int, api_url: str, api_key: st
             else public_http_client(timeout=15.0)
         )
         async with client_cm as client:
-            resp = await client.post(
+            resp = await outbound.post(client, status_key,
                 api_url,
                 headers={} if keyless else {"Authorization": f"Bearer {api_key}"},
                 json={
@@ -454,7 +455,7 @@ async def _ollama_embeddings_batch(
                 body: Dict[str, Any] = {"model": model, "input": prompt_inputs, "keep_alive": OLLAMA_EMBED_KEEP_ALIVE}
                 if embed_opts is not None:
                     body["options"] = embed_opts
-                resp = await client.post(url, json=body)
+                resp = await outbound.post(client, status_key, url, json=body)
                 if resp.status_code != 200:
                     ai_status.record_failure(status_key, resp.status_code, (resp.text or "")[:200], label)
                     _warn_now_and_then(
@@ -511,7 +512,7 @@ async def _remote_embeddings_batch(
             for start in range(0, len(clean_texts), EMBED_BATCH_SIZE):
                 chunk = clean_texts[start:start + EMBED_BATCH_SIZE]
                 payload_inputs = [query_text(model, t) if is_query else t for t in chunk]
-                resp = await client.post(
+                resp = await outbound.post(client, status_key,
                     api_url,
                     headers={} if keyless else {"Authorization": f"Bearer {api_key}"},
                     json={"input": payload_inputs, "model": model, "dimensions": dim},
@@ -977,7 +978,7 @@ async def search_hybrid(query: str, limit: int = 10, vector_weight: float = 0.5,
     #    query vector is in the same space as the stored item vectors; only
     #    vectors labelled with the query's model are compared, and only when that
     #    model made most of the index.
-    q_vec, q_model = await generate_embedding_with_model(query, is_query=True)
+    q_vec, q_model = await outbound.run(outbound.Source("搜尋文字"), generate_embedding_with_model, query, is_query=True)
     semantic = semantic_state(q_model)
     _warn_about_semantic_state(semantic)
     if semantic["state"] == "unavailable":

@@ -27,6 +27,19 @@ from app.vector import (
 
 
 @pytest.fixture(autouse=True)
+def public_embedding_source(monkeypatch):
+    from app import outbound
+    from app.database import get_db_connection
+    from contextlib import closing
+    monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://llm.example.test/v1")
+    with closing(get_db_connection()) as db, db:
+        outbound.pin(db, "llm", settings.OPENAI_BASE_URL)
+    with outbound.capture_session():
+        outbound.allow_capture("public")
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _db():
     init_db()
     init_vector_db()

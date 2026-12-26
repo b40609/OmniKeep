@@ -149,7 +149,8 @@ async def test_synthesis_and_taste_prompts_exclude_private_items(monkeypatch):
 
     for status in ("private", "done"):
         item_id = save_item({"url": "https://example.org/" + status, "analysis_status": status,
-                             "title_l1": "Orchid " + status, "source_type": "web"})
+                             "title_l1": "Orchid " + status, "source_type": "web"},
+                            capture="public" if status == "done" else "private")
         for event in ("boost", "dampen"):
             log_behavior_event(event, item_id=item_id)
     signals = get_recent_taste_signals()

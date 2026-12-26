@@ -15,7 +15,7 @@ import {
 import { callbackUrlFromLocation, savePendingOpenRouterOAuth } from '@/lib/openrouterOAuth'
 import {
   cardById, connectionDraft, formProblem, guideStart, initialForm, NO_SIGNUP_CONSENT_PROBLEM,
-  noSignupConsentNotice, sameValues, type ConnectionDraft, type SetupForm,
+  noSignupConsentNotice, requiresConsent, sameValues, type ConnectionDraft, type SetupForm,
 } from '@/lib/setup'
 import { TELEGRAM_TOKEN_EXAMPLE, tokenProblem } from '@/lib/telegramGuide'
 import { useItemsStore } from '@/stores/items'
@@ -53,7 +53,9 @@ const aiSaved = ref(false)
 const card = computed<AiCard | undefined>(() => cardById(cards.value, cardId.value))
 const values = computed(() => (card.value ? connectionDraft(card.value, form) : null))
 const cloudConsent = ref(false)
-const needsConsent = computed(() => card.value?.no_signup && !cloudConsent.value)
+const remote = computed(() => card.value && requiresConsent(form.baseUrl))
+watch(() => form.baseUrl, () => { cloudConsent.value = false }, { flush: 'sync' })
+const needsConsent = computed(() => remote.value && !cloudConsent.value)
 const problem = computed(() => needsConsent.value ? NO_SIGNUP_CONSENT_PROBLEM : (card.value ? formProblem(card.value, form) : '請先選一個服務商'))
 const canSave = computed(() => !needsConsent.value && !!result.value?.ok && !!values.value && sameValues(testedValues.value, values.value) && !saving.value)
 const modelChoices = computed(() => [...new Set([...(card.value?.models ?? []), ...(result.value?.models ?? [])])].slice(0, 200))
@@ -124,7 +126,7 @@ async function test() {
   testing.value = true
   result.value = null
   const tested = { ...values.value }
-  const payload = card.value?.no_signup ? { ...tested, cloud_consent: cloudConsent.value } : tested
+  const payload = remote.value ? { ...tested, cloud_consent: cloudConsent.value } : tested
   try {
     result.value = await testAiDraft(payload)
   } catch (e) {
@@ -139,7 +141,7 @@ async function save() {
   if (!canSave.value || !values.value) return
   saving.value = true
   try {
-    const payload = card.value?.no_signup
+    const payload = remote.value
       ? { ...values.value, slot: 'analysis' as const, cloud_consent: cloudConsent.value }
       : { ...values.value, slot: 'analysis' as const }
     await createAiConnection(payload)
@@ -409,7 +411,7 @@ onMounted(async () => {
           <div class="space-y-1 text-sm text-muted-foreground">
             <p><span class="font-semibold text-foreground">{{ card.label }}</span>：{{ card.limits }}</p>
             <p v-if="card.notes">{{ card.notes }}</p>
-            <label v-if="card.no_signup" class="flex items-start gap-2 py-2">
+            <label v-if="remote" class="flex items-start gap-2 py-2">
               <input v-model="cloudConsent" type="checkbox" class="mt-1 shrink-0" />
               <span>{{ noSignupConsentNotice(card.label, 'wizard') }}</span>
             </label>

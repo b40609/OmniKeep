@@ -30,8 +30,8 @@ def vertex():
     from app import ai_connections
     ai_status.forget()
     fake = "AQ.fake-" + "x" * 24  # not a credential; built so the secret scanner has nothing to match
-    a = ai_connections.create({"card": "vertex", "key": fake + "a", "label": "帳號 2"})
-    b = ai_connections.create({"card": "vertex", "key": fake + "b", "label": "帳號 3"})
+    a = ai_connections.create({"card": "vertex", "key": fake + "a", "label": "帳號 2"}, cloud_consent=True)
+    b = ai_connections.create({"card": "vertex", "key": fake + "b", "label": "帳號 3"}, cloud_consent=True)
     yield a, b
     ai_status.forget()
 

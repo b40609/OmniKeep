@@ -34,7 +34,7 @@ def _mk_item(origin="radar", tags=None, title=None) -> str:
         "summary_l1": "測試摘要",
         "tech_tags": tags or [],
         "origin": origin,
-    })
+    }, capture="public")
 
 
 def test_snooze_never_touches_weights():

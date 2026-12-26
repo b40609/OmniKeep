@@ -312,6 +312,7 @@ async def parse_threads_page(url: str) -> Dict[str, Any]:
     spoken = await attached_video_section(media_info.get("video_url", ""))
     return {
         "used_cookies_or_auth": bool(jar),
+        "http_status": 200,
         "url": canonical_url or url,
         "title": final_title,
         "content_raw": (content_raw or "（Threads 貼文未提供公開文字說明）") + spoken,

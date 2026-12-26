@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 
 import numpy as np
 
+from app import outbound
 from app.config import settings
 from app.database import get_db_connection, get_item_by_id
 from app.vector import (
@@ -140,9 +141,9 @@ async def reembed(item_ids: List[str], progress=lambda done, total: None) -> Dic
     in_a_row = 0
     for done, item_id in enumerate(item_ids, 1):
         item = get_item_by_id(item_id)
-        if item is None or item.get("analysis_status") == "private":
+        if item is None or not outbound.visible(item):
             continue
-        vec, model = await generate_embedding_with_model(item_embedding_text(item))
+        vec, model = await outbound.run(item, generate_embedding_with_model, item_embedding_text(item))
         if model != target:
             result["fell_back"] += 1
             in_a_row += 1

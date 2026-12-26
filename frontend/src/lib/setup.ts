@@ -142,13 +142,23 @@ export function hasPlaceholder(url: string): boolean {
   return /[<>]/.test(url)
 }
 
+export function requiresConsent(url: string, saved?: string): boolean {
+  const clean = (v: string) => v.trim().replace(/\/+$/, '')
+  if (saved !== undefined && clean(url) === clean(saved)) return false
+  try {
+    return !['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname)
+  } catch {
+    return true
+  }
+}
+
 export const NO_SIGNUP_CONSENT_PROBLEM = '請先確認第三方資料使用說明'
 
 /** Single notice shared by SetupWizard and 設定 › AI for no_signup third-party services. */
 export function noSignupConsentNotice(label: string, context: 'wizard' | 'settings' = 'settings'): string {
   const skipHint = context === 'wizard'
     ? '不勾選可回上一步選「先不接 AI」，仍能收藏和搜尋。'
-    : '不勾選仍能正常收藏和搜尋，或改選本機 Ollama／自有金鑰服務。'
+    : '不勾選仍能正常收藏和搜尋，或改選本機 Ollama。'
   return `我同意連線至第三方 ${label}。測試會送出測試文字，儲存後會將待分析及新收藏的網址、內容或影像送給該服務，對方可能保留或用於訓練。${skipHint}`
 }
 

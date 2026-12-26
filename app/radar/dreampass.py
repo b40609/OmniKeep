@@ -9,6 +9,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from collections import Counter
+from app import outbound
 from app.database import (
     get_interest_profile,
     get_recent_taste_signals,
@@ -150,7 +151,8 @@ async def run_dreampass_reflection(days: int = 7) -> Dict[str, Any]:
         try:
             # Through the radar slot like every other radar call: the connections saved in the
             # app (local servers included), their fallback chain, pacing and usage counts.
-            parsed = await radar_provider().generate_json(user_prompt, _DREAMPASS_SYSTEM_PROMPT)
+            parsed = await outbound.run(pos_items + neg_items or outbound.Source("雷達統計"),
+                                        radar_provider().generate_json, user_prompt, _DREAMPASS_SYSTEM_PROMPT)
             if not isinstance(parsed, dict) or not _lines(parsed.get("suggested_profile")):
                 logger.warning("[DreamPass] LLM reflection came back without a suggested_profile, using heuristic")
                 parsed = None

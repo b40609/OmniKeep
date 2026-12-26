@@ -219,6 +219,7 @@ class _ListDenied:
     chat_calls = 0
 
     def __init__(self, *, base_url, timeout, max_retries, **auth):
+        self.base_url = base_url
         self.models = SimpleNamespace(list=self._list)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
@@ -244,7 +245,9 @@ def list_denied(monkeypatch):
 
 
 def test_keyless_service_that_refuses_only_the_model_list_passes(list_denied):
-    result = asyncio.run(connection_checks.check_chat("https://keyless.test/v1", "", "some-model"))
+    from app import outbound
+    source = outbound.Source("測試", draft="https://keyless.test/v1")
+    result = asyncio.run(outbound.run(source, connection_checks.check_chat, source.draft, "", "some-model"))
     assert result["ok"] is True and "連線成功" in result["message"]
     assert result["models"] == [] and list_denied.chat_calls == 1
     assert "金鑰" not in result["message"]
@@ -253,7 +256,9 @@ def test_keyless_service_that_refuses_only_the_model_list_passes(list_denied):
 def test_a_key_that_is_really_wrong_still_fails_on_the_chat_request(list_denied):
     list_denied.chat_error = _status_error(openai.AuthenticationError, 401,
                                            "Error code: 401 - Incorrect API key provided", "/v1/chat/completions")
-    result = asyncio.run(connection_checks.check_chat("https://keyless.test/v1", "sk-wrong-key-123", "some-model"))
+    from app import outbound
+    source = outbound.Source("測試", draft="https://keyless.test/v1")
+    result = asyncio.run(outbound.run(source, connection_checks.check_chat, source.draft, "sk-wrong-key-123", "some-model"))
     assert result["ok"] is False and result["status"] == 401
     assert "金鑰錯誤" in result["hint"] and "sk-wrong-key-123" not in str(result)
     assert list_denied.chat_calls == 1

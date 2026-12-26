@@ -76,9 +76,10 @@ async def ingest_url(
 
     # If async_mode requested (e.g. quick return for iOS shortcut / fast ingestion)
     if req.async_mode:
+        browser_hint = bool(req.page_title or req.page_description)
         task = create_ingest_task(
             url=clean_input,
-            source="api",
+            source="api_browser" if browser_hint else "api",
             category=req.category,
             user_note=user_note,
             intent=intent,

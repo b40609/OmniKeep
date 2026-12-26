@@ -79,7 +79,8 @@ async def test_ollama_batch_embeddings_normalizes_and_chunks(monkeypatch):
         return httpx.Response(200, json={"embeddings": embs})
 
     with patch("httpx.AsyncClient.post", new=fake_post):
-        out = await vector._ollama_embeddings_batch(["a", "b", "c"], dim=4, is_query=False, model="qwen3-embedding:8b")
+        from app import outbound
+        out = await outbound.run(outbound.Source("測試"), vector._ollama_embeddings_batch, ["a", "b", "c"], dim=4, is_query=False, model="qwen3-embedding:8b")
 
     assert len(calls) == 2
     assert calls == [["a", "b"], ["c"]]
@@ -105,7 +106,9 @@ async def test_remote_batch_embeddings_sorts_by_index():
         )
 
     with patch("httpx.AsyncClient.post", new=fake_post):
-        out = await vector._remote_embeddings_batch(
+        from app import outbound
+        source = outbound.Source("測試", draft="https://api.example.com/v1")
+        out = await outbound.run(source, vector._remote_embeddings_batch,
             ["first", "second"],
             dim=4,
             api_url="https://api.example.com/v1/embeddings",

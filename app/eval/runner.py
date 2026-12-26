@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from app import outbound
 from app.background import follow_up_pool
 from app.database import get_item_by_id, get_sub_entities_for_parent, update_item_field
 from app.eval.adapter import build_layer2_request, get_evaluator_adapter
@@ -65,7 +66,7 @@ async def run_evaluation(eval_id: str) -> Dict[str, Any]:
     item = get_item_by_id(evaluation["item_id"])
     if not item:
         raise ValueError(f"Item not found for evaluation {eval_id}: {evaluation['item_id']}")
-    if item.get("analysis_status") == "private":
+    if not outbound.visible(item):
         updated = update_evaluation(
             eval_id,
             status="failed",
@@ -102,7 +103,7 @@ async def run_evaluation(eval_id: str) -> Dict[str, Any]:
     }
 
     try:
-        result = await adapter.evaluate(request_payload)
+        result = await outbound.run(item, adapter.evaluate, request_payload)
         l1 = dict(result.get("layer1") or {})
         if result.get("slot_comparison") and "slot_comparison" not in l1:
             l1["slot_comparison"] = result["slot_comparison"]
@@ -150,7 +151,7 @@ def enqueue_evaluation_for_item(
     item = get_item_by_id(item_id)
     if not item:
         raise ValueError(f"Item not found: {item_id}")
-    if item.get("analysis_status") == "private":
+    if not outbound.visible(item):
         raise ValueError("此收藏標記為僅存本機，無法送交雲端評估")
 
     item_updates: Dict[str, Any] = {"intent": "agent_eval", "agent_status": "queued"}

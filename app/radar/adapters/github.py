@@ -53,7 +53,9 @@ class GitHubAdapter(BaseSourceAdapter):
             headers = self._get_headers(etag=source.get("etag"))
             async with public_http_client(timeout=15.0, follow_redirects=True) as client:
                 try:
-                    resp = await client.get(api_url, headers=headers)
+                    # A release response has no visibility field. Only use anonymous releases.
+                    resp = await client.get(api_url, headers={k: v for k, v in headers.items()
+                                                             if k.lower() != "authorization"})
                 except Exception as e:
                     logger.warning(f"[Radar:GitHub] Network error for {repo_slug}: {e}")
                     update_radar_source_fetch_meta(source_id, last_fetched_at=now_iso)
@@ -137,7 +139,10 @@ class GitHubAdapter(BaseSourceAdapter):
                 repo_list = data.get("items", [])
                 items = []
 
+                from app import outbound
                 for repo in repo_list:
+                    if not outbound.public_repo(repo):
+                        continue
                     repo_name = repo.get("full_name") or ""
                     html_url = repo.get("html_url")
                     desc = repo.get("description") or "無專案描述"

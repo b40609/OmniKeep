@@ -23,6 +23,7 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 PIPELINE = ROOT / "app" / "pipeline.py"
 OUT = Path(os.environ.get("FREE_PROBE_OUT") or Path(tempfile.gettempdir()) / "omnikeep_free_llm_probe" / "results.jsonl")
 
@@ -71,7 +72,7 @@ def client() -> httpx.Client:
     key = os.environ.get("FREE_PROBE_KEY")
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    return httpx.Client(headers=headers, timeout=float(os.environ.get("FREE_PROBE_TIMEOUT", "180")), trust_env=False, follow_redirects=True)
+    return httpx.Client(headers=headers, timeout=float(os.environ.get("FREE_PROBE_TIMEOUT", "180")), trust_env=False, follow_redirects=False)
 
 
 def chat(c, base, model, system, user, max_tokens, json_mode):
@@ -83,7 +84,9 @@ def chat(c, base, model, system, user, max_tokens, json_mode):
         body["response_format"] = {"type": "json_object"}
     body.update(json.loads(os.environ.get("FREE_PROBE_EXTRA") or "{}"))
     t = time.monotonic()
-    r = c.post(f"{base}/chat/completions", json=body)
+    from app import outbound
+    source = outbound.Source("命令列指定的測試目的地與固定範例", draft=outbound.endpoint(base))
+    r = outbound.post_sync(c, source, "probe", base, "/chat/completions", json=body)
     dt = time.monotonic() - t
     rl = {k: v for k, v in r.headers.items() if RL_HEADERS.search(k)}
     return r, dt, rl

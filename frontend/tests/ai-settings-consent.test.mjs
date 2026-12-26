@@ -201,6 +201,14 @@ test('設定 › AI allows editing and testing an already-saved no_signup connec
     assert.equal(s.editorProblem.value, null)
     await s.testEditor()
     assert.equal(ctx.calls.testConn.length, 1)
+    s.editor.value.baseUrl = 'https://changed.example/v1'
+    assert.ok(s.editorProblem.value)
+    await s.testEditor()
+    assert.equal(ctx.calls.testConn.length, 1)
+    s.editor.value.cloudConsent = true
+    s.editor.value.baseUrl = 'https://another.example/v1'
+    assert.equal(s.editor.value.cloudConsent, false)
+    s.editor.value.baseUrl = savedConn.base_url
 
     await s.saveEditor()
     assert.equal(ctx.calls.update.length, 1)
@@ -211,7 +219,7 @@ test('設定 › AI allows editing and testing an already-saved no_signup connec
 
 test('AiConnectionEditor template renders explicit third-party consent checkbox using shared notice', async () => {
   const source = await readFile(new URL('../src/components/settings/AiConnectionEditor.vue', import.meta.url), 'utf8')
-  assert.match(source, /form\.mode === 'new' && card\.no_signup/)
+  assert.match(source, /requiresConsent\(form\.baseUrl, form\.savedUrl\)/)
   assert.match(source, /v-model="form\.cloudConsent"/)
   assert.match(source, /noSignupConsentNotice\(card\.label, 'settings'\)/)
   const setup = await import(moduleUrl(setupSource))

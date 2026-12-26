@@ -49,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from app import outbound
 from app.config import settings
 
 logger = logging.getLogger("omnikeep.llm_gateway")
@@ -458,7 +459,8 @@ async def complete(messages: List[Dict[str, Any]], source: str, options: Optiona
             attempts.append(f"{conn.status_key}/{model}:deadline")
             return None, "deadline"
         try:
-            response = await asyncio.wait_for(caller(conn, model, system, contents, config, options), left)
+            response = await asyncio.wait_for(outbound.run(outbound.Source("已授權的閘道請求"), caller,
+                                                          conn, model, system, contents, config, options), left)
             text = response.text or ""
             if not text.strip():
                 raise EmptyResponseError(conn.label)

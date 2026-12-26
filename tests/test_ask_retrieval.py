@@ -31,7 +31,7 @@ def _db():
 
 def _item(name, title, summary="摘要", content="", day=1, **extra):
     item_id = save_item({"url": f"https://ask.test/{name}", "title_l1": title, "summary_l1": summary,
-                         "content_raw": content, **extra})
+                         "content_raw": content, **extra}, capture="public")
     with closing(get_db_connection()) as db, db:
         ts = f"2026-01-{day:02d}T00:00:00+00:00"
         db.execute("UPDATE items SET created_at = ?, updated_at = ? WHERE id = ?", (ts, ts, item_id))
@@ -197,7 +197,8 @@ def test_a_runner_that_gives_no_embedding_is_logged_as_a_warning(monkeypatch, ca
 
     monkeypatch.setattr(httpx, "AsyncClient", _Down)
     with caplog.at_level(logging.WARNING, logger="omnikeep.vector"):
-        assert asyncio.run(vector._ollama_embedding("text", 256, True)) is None
+        from app import outbound
+        assert asyncio.run(outbound.run(outbound.Source("測試"), vector._ollama_embedding, "text", 256, True)) is None
     assert any("gave no embedding (ReadTimeout)" in r.getMessage() for r in caplog.records)
 
 

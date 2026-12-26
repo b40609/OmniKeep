@@ -6,6 +6,7 @@ import uuid
 import asyncio
 from typing import Dict, Any, Optional
 from urllib.parse import urlparse
+from app import outbound
 from app.database import (
     get_all_categories,
     get_item_by_id,
@@ -1092,7 +1093,9 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
                     cur_dur = int(meta.get("duration") or 0)
                     orig_dur = int(orig_meta.get("duration") or 0)
                     duration_ok = is_explicit or (orig_dur > 0 and (cur_dur == 0 or orig_dur >= max(int(cur_dur * 1.2), cur_dur + 120)))
-                    if not orig_meta.get("unavailable") and duration_ok:
+                    if (not orig_meta.get("unavailable") and duration_ok and outbound.classify(
+                            authenticated=bool(orig_meta.get("used_cookies_or_auth")), anonymous=True,
+                            availability=orig_meta.get("availability")) == "public"):
                         orig_info = {
                             "url": orig_url,
                             "title": orig_meta.get("title") or "",
@@ -1190,14 +1193,14 @@ async def run_pipeline(content_input: str, manual_category: Optional[str] = None
                        page_title: str = "", page_description: str = "",
                        as_note: bool = False, saved: Optional[Dict[str, Any]] = None,
                        user_note: str = "", intent: str = "read",
-                       target_project: str = "") -> Dict[str, Any]:
+                       target_project: str = "", browser_supplied: bool = False) -> Dict[str, Any]:
     """_run_pipeline, with one line per analysis written to the analysis trace (app/analysis_trace.py)."""
-    with analysis_trace.trace(content_input, origin, is_sub_task, prompt_version(),
+    with outbound.capture_session(), analysis_trace.trace(content_input, origin, is_sub_task, prompt_version(),
                               (settings.ANALYSIS_DEPTH or "").strip() or "standard") as current:
         item = await _run_pipeline(content_input, manual_category=manual_category, is_sub_task=is_sub_task,
                                    origin=origin, page_title=page_title, page_description=page_description,
                                    as_note=as_note, saved=saved, user_note=user_note, intent=intent,
-                                   target_project=target_project)
+                                   target_project=target_project, browser_supplied=browser_supplied)
         current.item_id = item.get("id") if isinstance(item, dict) else None
         return item
 
@@ -1207,7 +1210,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                         page_title: str = "", page_description: str = "",
                         as_note: bool = False, saved: Optional[Dict[str, Any]] = None,
                         user_note: str = "", intent: str = "read",
-                        target_project: str = "") -> Dict[str, Any]:
+                        target_project: str = "", browser_supplied: bool = False) -> Dict[str, Any]:
     """Fetch, analyse and save one link or note.
 
     With no AI connected (a fresh install) nothing is sent to any AI: the item is saved with
@@ -1260,8 +1263,9 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
     if saved is not None:
         # Kept earlier without analysis: analyse what is stored. Fetching again could come
         # back with an error page and replace the text that is already here.
-        if saved.get("analysis_status") == "private":
+        if not outbound.visible(saved):
             return saved
+        outbound.allow_capture(outbound.access(saved["id"]), saved["id"])
         url = saved["url"]
         source_type = saved.get("source_type") or "web"
         content_raw = saved.get("content_raw") or ""
@@ -1306,8 +1310,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             pre_fetch_cloud_ok = (pre_fetch_privacy is not None and not pre_fetch_privacy.is_private and not user_note)
         # Browser-provided title/description can come from a signed-in page: block cloud
         # multimodal uploads BEFORE parse_url / parse_video_reel runs.
-        browser_supplied = bool(page_title or page_description)
-        if settings.PROTECT_CLOUD_INPUTS and browser_supplied:
+        browser_supplied = browser_supplied or bool(page_title or page_description)
+        if browser_supplied:
             pre_fetch_cloud_ok = False
         from app.parsers.cookie_manager import track_fetch_auth
         with track_fetch_auth() as auth:
@@ -1316,9 +1320,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             )
         # Browser-provided text can come from a signed-in page even when
         # our own anonymous request only returns a login wall.
-        protected = settings.PROTECT_CLOUD_INPUTS and bool(
-            auth.is_set() or parsed.get("used_cookies_or_auth") or browser_supplied
-        )
+        authenticated = auth.is_set() or bool(parsed.get("used_cookies_or_auth"))
         kind = parsed["kind"]
         url = parsed["url"]
         source_type = parsed["source_type"]
@@ -1342,23 +1344,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             "youtube_availability": parsed.get("availability"),
             "pre_fetch_privacy": pre_fetch_privacy,
         }
-        if protected:
-            # Keep the page locally, outside automatic analysis/retries,
-            # cloud embeddings, native video calls and entity fan-out.
-            record = {
-                "url": url, "source_type": source_type, "origin": origin,
-                "title_l1": default_title, "category_name": manual_category or "Inbox",
-                "summary_l1": "僅存本機，未交給 AI 分析。" + (page_description or ""),
-                "content_raw": content_raw or description,
-                "user_note": user_note, "author": author, "cover_image": cover_image,
-                "analysis_status": "private", "tech_tags": [], "deep_analysis": "",
-            }
-            if origin in ("radar", FANOUT_ORIGIN) and is_url_burned(url, repo_level=origin == FANOUT_ORIGIN):
-                _drop_pending_radar_stub(url)
-                return {}
-            record["id"] = await asyncio.to_thread(save_item, record)
-            return record
-        if kind == "web" and not (page_title or page_description or user_note):
+        if kind == "web" and not (page_title or page_description or user_note or authenticated):
             # A 404, a 410 or no such domain will not open later either: say so, save nothing.
             # Sent from the browser (bookmarklet), the page did open there: a private repository.
             dead = page_message(url, parsed.get("http_status"), parsed.get("fetch_error") or "")
@@ -1368,54 +1354,39 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         if kind in BLOCK_CHECKED_KINDS:
             blocked = detect_blocked_page(content_raw, parsed.get("http_status"))
 
-        if blocked:
-            # Never analyse an error page as if it were the article (2026-11-07: X's
-            # "enable JavaScript" page came back as a confident, invented deep analysis).
-            reason_line = reason_text(blocked, parsed.get("http_status"))
-            titles = []
-            for candidate in (page_title, parsed["original_title"] or default_title):
-                candidate = (candidate or "").strip()
-                if candidate and candidate not in titles and not is_error_title(candidate):
-                    titles.append(candidate)
-            description = (page_description or "").strip()
-            has_metadata = bool(titles or description or user_note)
-            if blocked == "no_public_text":
-                # the post's own title says nothing ("Instagram 貼文"): only what the owner's browser
-                # or the owner sent is worth analysing
-                has_metadata = bool(page_title or description or user_note)
-            logger.warning("[Pipeline] %s: %s (%s)", url, reason_line,
-                           "analysing title/description only" if has_metadata else "no AI analysis")
-            if has_metadata:
-                seen = "、".join(label for label, value in (("網頁標題", titles), ("描述", description),
-                                                            ("你的備註", user_note)) if value)
-                evidence_note = blocked_page_note(reason_line, seen)
-                default_title = titles[0] if titles else _title_from_url(url)
-                meta_block = _wrap_xml(
-                    "external_metadata",
-                    f"網址：{url}\n"
-                    f"標題：{' / '.join(titles) or '（沒有標題）'}\n"
-                    f"描述：{description[:3000] or '（沒有描述）'}",
-                )
-                note_block = f"\n{_wrap_xml('user_note', user_note[:2000])}" if user_note else ""
-                primary = get_primary_provider()
-                prompt = (
-                    f"以下網址的內文沒有擷取到：{reason_line}，伺服器拿到的不是原文。\n"
-                    "只能根據下面標籤內的標題與描述分析。標題與描述沒寫到的細節（數據、規格、架構、程式碼、人名、時間）一律不要補，"
-                    "也不要用你對這個網站或專案的既有印象延伸；不要分析錯誤頁本身或網站的擋爬機制。資訊不夠就把 summary_l1 與 deep_analysis 寫短，只條列標題與描述中明確出現的資訊。\n"
-                    f"{meta_block}{note_block}\n\n"
-                    f"候選分類清單：[{cat_list_str}]\n\n"
-                    "請依據規範輸出結構化 JSON；sub_entities 只列標題或描述中明確寫出的專案，沒有就填 []。"
-                )
-                prompt += interest_profile_block()
-                blocked_pctx = {**url_pctx, "anonymous_fetch_ok": False}
-                ai_result = await _analyze_with_guardrails(primary, prompt,
-                                                           browser_summary=parsed["fallback_summary"],
-                                                           privacy_ctx=blocked_pctx)
-            else:
-                fetch_failed = True
-                ai_result = {}
-
-        elif kind == "reel_vision" and parsed.get("transcript_status") == "failed":
+        capture = outbound.classify(
+            browser=browser_supplied, authenticated=authenticated,
+            anonymous=not blocked and not parsed.get("fetch_error") and (
+                parsed.get("http_status") == 200 if kind == "web" else bool(content_raw)),
+            availability=parsed.get("availability"),
+        )
+        if capture != "public":
+            # Keep the page locally, outside automatic analysis/retries,
+            # cloud embeddings, native video calls and entity fan-out.
+            reason = reason_text(blocked, parsed.get("http_status")) if blocked else ""
+            record = {
+                "url": url, "source_type": source_type, "origin": origin,
+                "title_l1": default_title, "category_name": manual_category or "Inbox",
+                "summary_l1": "僅存本機，未交給 AI 分析。" + reason + (page_description or ""),
+                "content_raw": content_raw or description,
+                "user_note": user_note, "author": author, "cover_image": cover_image,
+                "analysis_status": "private", "tech_tags": [], "deep_analysis": "",
+            }
+            if origin in ("radar", FANOUT_ORIGIN) and is_url_burned(url, repo_level=origin == FANOUT_ORIGIN):
+                _drop_pending_radar_stub(url)
+                return {}
+            if capture == "unknown" and blocked:
+                platform = NO_PUBLIC_TEXT.get((content_raw or "").strip()) if blocked == "no_public_text" else None
+                if platform:
+                    record.update(no_public_text_fields(url, platform, default_title))
+                else:
+                    record.update(title_l1=_title_from_url(url),
+                                  summary_l1=f"{FETCH_FAILED_TAG}{reason}，只存本機，未交給 AI。",
+                                  deep_analysis=f"> ⚠️ 擷取失敗：{reason}。未能確認公開內容，未交給 AI。")
+            record["id"] = await asyncio.to_thread(save_item, record, capture=capture)
+            return record
+        outbound.allow_capture(capture)
+        if kind == "reel_vision" and parsed.get("transcript_status") == "failed":
             # The clip was not downloaded, only the post's text was: same rule as a YouTube video.
             reason_line = parsed.get("transcript_reason") or "影片沒有下載到"
             logger.warning("[Pipeline] %s: %s; no AI analysis", url, reason_line)
@@ -1665,6 +1636,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         first_line = clean_input.splitlines()[0].strip() if clean_input.splitlines() else "隨手筆記"
         default_title = first_line[:30]
 
+        outbound.allow_capture("public")  # Text entered directly, not a fetched login page.
         primary = get_primary_provider()
         note_block = _wrap_xml("user_note", content_raw[:12000])
         prompt = (
@@ -1841,7 +1813,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             _drop_pending_radar_stub(social_appendix_url or url)
             return {}
 
-    item_id = save_item(item_record)
+    item_id = save_item(item_record, capture="public")
     item_record["id"] = item_id
 
     if social_appendix_url:

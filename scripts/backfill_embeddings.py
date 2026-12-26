@@ -20,6 +20,7 @@ if str(BASE_DIR) not in sys.path:
 import httpx
 import numpy as np
 
+from app import outbound
 from app.app_settings import apply_overrides
 from app.config import settings
 from app.database import get_db_connection
@@ -61,7 +62,7 @@ def backfill_embeddings():
             WHERE id NOT IN (SELECT item_id FROM item_embeddings)
             ORDER BY created_at DESC
         """)
-        missing_rows = cursor.fetchall()
+        missing_rows = [r for r in cursor.fetchall() if outbound.visible(dict(r), db=conn)]
         total_missing = len(missing_rows)
         print(f"[Backfill] Found {total_missing} items lacking vector embeddings.")
 
@@ -94,8 +95,8 @@ def backfill_embeddings():
 
             # Call Ollama embed endpoint
             try:
-                resp = httpx.post(
-                    f"{OLLAMA_URL}/api/embed",
+                resp = outbound.post_sync(
+                    httpx, outbound.Source("向量補建", tuple(batch_ids)), "ollama", OLLAMA_URL, "/api/embed",
                     json={"model": MODEL_NAME, "input": batch_texts},
                     timeout=60.0
                 )

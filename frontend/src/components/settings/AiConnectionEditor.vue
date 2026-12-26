@@ -4,7 +4,7 @@ import { ExternalLink, KeyRound, Loader2, PlugZap } from 'lucide-vue-next'
 import Switch from '@/components/ui/switch/Switch.vue'
 import Select from '@/components/ui/select/Select.vue'
 import type { AiCard, AiSlot, AiTestResult } from '@/lib/api'
-import { noSignupConsentNotice } from '@/lib/setup'
+import { noSignupConsentNotice, requiresConsent } from '@/lib/setup'
 import { SLOT_TEXT } from '@/lib/settingsText'
 import type { AiEditor } from './aiEditor'
 
@@ -54,7 +54,7 @@ const keyPlaceholder = computed(() => {
       <p class="set-text mt-1">{{ card.limits }}</p>
       <p v-if="card.notes" class="set-text">{{ card.notes }}</p>
       <p v-if="card.ended" class="set-notice set-notice--warn mt-2">限時免費活動已在 {{ card.ends }} 結束，先到官網確認還能不能免費用。</p>
-      <div v-if="form.mode === 'new' && card.no_signup" class="mt-2">
+      <div v-if="requiresConsent(form.baseUrl, form.savedUrl)" class="mt-2">
         <label for="ai-cloud-consent" class="flex cursor-pointer items-start gap-2.5 py-2 text-sm text-muted-foreground">
           <input id="ai-cloud-consent" v-model="form.cloudConsent" type="checkbox" class="mt-1 shrink-0" />
           <span>{{ noSignupConsentNotice(card.label, 'settings') }}</span>

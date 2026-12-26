@@ -4,6 +4,7 @@ import threading
 import json
 import re
 from typing import Optional, List, Dict, Any
+from app import outbound
 from app.providers.base import BaseLLMProvider, EmptyResponseError, require_text
 from app.config import settings
 
@@ -16,7 +17,8 @@ def genai_client(key: str, vertexai: bool = False):
     """A google-genai client for one key, AI Studio or Vertex AI express mode, with a timeout."""
     from google import genai
     from google.genai import types as gtypes
-    options = gtypes.HttpOptions(timeout=TIMEOUT_MS)
+    options = gtypes.HttpOptions(timeout=TIMEOUT_MS, base_url=outbound.VERTEX if vertexai else outbound.GEMINI,
+                                async_client_args={"follow_redirects": False}, client_args={"follow_redirects": False})
     if vertexai:
         return genai.Client(api_key=key, vertexai=True, http_options=options)
     return genai.Client(api_key=key, http_options=options)
@@ -44,19 +46,23 @@ def global_model_path(exc: Exception, model: str) -> Optional[str]:
     return f"projects/{found.group(1)}/locations/global/publishers/google/models/{model}"
 
 
-async def vertex_generate(client, **kwargs):
+async def vertex_generate(client, *, status_key="gemini", **kwargs):
     """client.aio.models.generate_content with the global-endpoint retry above."""
+    async def send(params):
+        await outbound.authorize(client._api_client._http_options.base_url, status_key)
+        return await client.aio.models.generate_content(**params)
+
     model = kwargs.get("model") or ""
     remembered = _global_paths.get((_client_key(client), model))
     if remembered:
-        return await client.aio.models.generate_content(**{**kwargs, "model": remembered})
+        return await send({**kwargs, "model": remembered})
     try:
-        return await client.aio.models.generate_content(**kwargs)
+        return await send(kwargs)
     except Exception as exc:
         path = global_model_path(exc, model)
         if not path:
             raise
-        response = await client.aio.models.generate_content(**{**kwargs, "model": path})
+        response = await send({**kwargs, "model": path})
         _global_paths[(_client_key(client), model)] = path
         return response
 
@@ -74,7 +80,8 @@ async def _generate_content(client, status_key: str = "gemini", label: str = "",
     async def call():
         aio = getattr(client, "aio", None)
         if aio is not None:
-            return await vertex_generate(client, **kwargs)
+            return await vertex_generate(client, status_key=status_key, **kwargs)
+        await outbound.authorize(client._api_client._http_options.base_url, status_key)
         return await asyncio.to_thread(client.models.generate_content, **kwargs)
 
     try:

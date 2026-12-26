@@ -17,7 +17,7 @@ HEADERS = {"Authorization": f"Bearer {settings.API_KEY}"}
 
 
 def test_extra_body_is_saved_and_cleared():
-    conn = ai_connections.create({"card": "kilo", "caps": {"extra_body": OFF}})
+    conn = ai_connections.create({"card": "kilo", "caps": {"extra_body": OFF}}, cloud_consent=True)
     assert conn.caps["extra_body"] == OFF
     conn = ai_connections.update(conn.id, {"caps": {"extra_body": {}}})
     assert not conn.caps["extra_body"]
@@ -27,12 +27,12 @@ def test_extra_body_is_saved_and_cleared():
 @pytest.mark.parametrize("bad", [{"model": "other"}, {"messages": []}, "thinking off", {"x": "y" * 3000}])
 def test_extra_body_cannot_override_core_fields_or_be_huge(bad):
     with pytest.raises(AIConfigError) as exc:
-        ai_connections.create({"card": "kilo", "caps": {"extra_body": bad}})
+        ai_connections.create({"card": "kilo", "caps": {"extra_body": bad}}, cloud_consent=True)
     assert "extra_body" in exc.value.errors["caps"]
 
 
 def test_card_default_reaches_the_provider():
-    conn = ai_connections.create({"card": "kilo", "caps": {"extra_body": OFF}})
+    conn = ai_connections.create({"card": "kilo", "caps": {"extra_body": OFF}}, cloud_consent=True)
     assert build_provider(conn).extra_body == OFF
 
 
@@ -45,8 +45,9 @@ def test_provider_merges_extra_body_into_every_chat_call():
 
     provider = OpenAICompatibleProvider(base_url="http://127.0.0.1:9/v1", api_key="sk-test", model="m",
                                         extra_body=OFF)
-    provider.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    asyncio.run(provider._chat(model="m", messages=[], extra_body={"top_k": 5}))
+    from app import outbound
+    provider.client = SimpleNamespace(base_url=provider.base_url, chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    asyncio.run(outbound.run(outbound.Source("測試"), provider._chat, model="m", messages=[], extra_body={"top_k": 5}))
     assert seen[0]["extra_body"] == {**OFF, "top_k": 5}
 
 
@@ -55,6 +56,7 @@ def test_connection_test_sends_the_same_extra_body(monkeypatch):
 
     class FakeOpenAI:
         def __init__(self, **_):
+            self.base_url = _["base_url"]
             self.models = SimpleNamespace(list=self._list)
             self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
@@ -72,7 +74,9 @@ def test_connection_test_sends_the_same_extra_body(monkeypatch):
     monkeypatch.setattr(connection_checks, "AsyncOpenAI", FakeOpenAI)
     draft = SimpleNamespace(kind="openai", base_url="https://gateway.test/v1", key="", model="m",
                             caps={"json_mode": True, "extra_body": OFF})
-    result = asyncio.run(connection_checks.check_connection(draft))
+    from app import outbound
+    source = outbound.Source("測試", draft=draft.base_url)
+    result = asyncio.run(outbound.run(source, connection_checks.check_connection, draft))
     assert result["ok"] and seen == [OFF]
 
 
@@ -101,28 +105,28 @@ def test_every_preset_is_a_valid_extra_body_for_a_listed_model():
 
 
 def test_picking_a_model_with_a_preset_brings_its_extra_body_and_leaving_drops_it():
-    conn = ai_connections.create({"card": "nvidia", "key": NV_KEY})
+    conn = ai_connections.create({"card": "nvidia", "key": NV_KEY}, cloud_consent=True)
     assert not conn.caps.get("extra_body")
     conn = ai_connections.update(conn.id, {"model": DS})
     assert conn.caps["extra_body"] == NV_OFF
     assert build_provider(conn).extra_body == NV_OFF
     conn = ai_connections.update(conn.id, {"model": MINIMAX})
     assert not conn.caps.get("extra_body")
-    assert ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": DS}).caps["extra_body"] == NV_OFF
+    assert ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": DS}, cloud_consent=True).caps["extra_body"] == NV_OFF
 
 
 def test_extra_body_typed_by_hand_wins_over_the_preset():
-    conn = ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": DS, "caps": {"extra_body": {"top_k": 5}}})
+    conn = ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": DS, "caps": {"extra_body": {"top_k": 5}}}, cloud_consent=True)
     assert conn.caps["extra_body"] == {"top_k": 5}
     conn = ai_connections.update(conn.id, {"model": MINIMAX})
     assert conn.caps["extra_body"] == {"top_k": 5}  # changed by hand, so it stays
 
 
 def test_a_slot_naming_another_model_gets_that_models_preset():
-    nvidia = ai_connections.create({"card": "nvidia", "key": NV_KEY})
+    nvidia = ai_connections.create({"card": "nvidia", "key": NV_KEY}, cloud_consent=True)
     assert build_provider(nvidia, DS).extra_body == NV_OFF
     assert build_provider(nvidia).extra_body is None
-    kilo = ai_connections.create({"card": "kilo"})
+    kilo = ai_connections.create({"card": "kilo"}, cloud_consent=True)
     # No preset for that model: the connection's own switch is provider-wide.
     assert build_provider(kilo, "kilo-auto/free").extra_body == kilo.caps["extra_body"]
 
@@ -132,6 +136,7 @@ def _fake_openai(monkeypatch):
 
     class FakeOpenAI:
         def __init__(self, **_):
+            self.base_url = _["base_url"]
             self.models = SimpleNamespace(list=self._list)
             self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
@@ -156,7 +161,7 @@ def test_the_form_test_sends_what_was_typed_and_refuses_core_fields(monkeypatch)
         typed = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {"top_k": 5}, "cloud_consent": True}).json()
         cleared = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {}, "cloud_consent": True}).json()
         preset = client.post("/api/ai/test", headers=HEADERS,
-                             json={"card": "nvidia", "key": NV_KEY, "model": DS}).json()
+                             json={"cloud_consent": True, "card": "nvidia", "key": NV_KEY, "model": DS}).json()
         bad = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {"model": "x"}, "cloud_consent": True}).json()
     assert typed["ok"] and cleared["ok"] and preset["ok"]
     assert seen == [{"top_k": 5}, None, NV_OFF]
@@ -165,7 +170,7 @@ def test_the_form_test_sends_what_was_typed_and_refuses_core_fields(monkeypatch)
 
 def test_testing_a_saved_connection_with_a_slot_model_uses_its_preset(monkeypatch):
     seen = _fake_openai(monkeypatch)
-    conn = ai_connections.create({"card": "nvidia", "key": NV_KEY})
+    conn = ai_connections.create({"card": "nvidia", "key": NV_KEY}, cloud_consent=True)
     with TestClient(app) as client:
         res = client.post(f"/api/ai/connections/{conn.id}/test", headers=HEADERS, params={"model": DS}).json()
     assert res["ok"] and seen == [NV_OFF]

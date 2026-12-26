@@ -72,7 +72,7 @@ async def test_github_adapter_search():
         "total_count": 1,
         "items": [
             {
-                "full_name": "agno-agi/agno",
+                "full_name": "agno-agi/agno", "private": False,
                 "html_url": "https://github.com/agno-agi/agno",
                 "description": "Multi-modal Agent Framework",
                 "stargazers_count": 12500,

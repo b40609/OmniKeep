@@ -233,6 +233,8 @@ test('saving needs a successful test of exactly the values being saved, then fil
     const s = view.state
     s.choose('agnes')
     s.step = 'connect'
+    assert.match(s.problem, /第三方/)
+    s.cloudConsent = true
     assert.match(s.problem, /金鑰/)
     s.form.apiKey = 'sk-wizard-typed'
     await nextTick()
@@ -245,7 +247,7 @@ test('saving needs a successful test of exactly the values being saved, then fil
     ctx.nextTest = { ok: true, status: 200, message: '連線成功', detail: '', models: ['agnes-3.0-flash', 'agnes-3.5-flash'] }
     await s.test()
     assert.deepEqual(ctx.tests.at(-1), {
-      card: 'agnes', base_url: 'https://apihub.agnes-ai.com/v1', key: 'sk-wizard-typed', model: 'agnes-3.0-flash',
+      cloud_consent: true, card: 'agnes', base_url: 'https://apihub.agnes-ai.com/v1', key: 'sk-wizard-typed', model: 'agnes-3.0-flash',
     })
     assert.equal(s.canSave, true)
     assert.deepEqual(s.modelChoices, ['agnes-3.0-flash', 'agnes-3.5-flash'])
@@ -257,7 +259,7 @@ test('saving needs a successful test of exactly the values being saved, then fil
     await s.test()
     await s.save()
     assert.deepEqual(ctx.created, [{
-      card: 'agnes', base_url: 'https://apihub.agnes-ai.com/v1', key: 'sk-wizard-typed', model: 'agnes-3.5-flash',
+      cloud_consent: true, card: 'agnes', base_url: 'https://apihub.agnes-ai.com/v1', key: 'sk-wizard-typed', model: 'agnes-3.5-flash',
       slot: 'analysis',
     }])
     assert.equal(s.step, 'telegram') // the AI is connected: Telegram comes next
@@ -341,9 +343,10 @@ test('a Gemini card is tested without an address', async () => {
   try {
     await settle()
     view.state.choose('gemini')
+    view.state.cloudConsent = true
     view.state.form.apiKey = 'AIzaWizard'
     await view.state.test()
-    assert.deepEqual(ctx.tests.at(-1), { card: 'gemini', key: 'AIzaWizard', model: 'gemini-2.5-flash' })
+    assert.deepEqual(ctx.tests.at(-1), { cloud_consent: true, card: 'gemini', key: 'AIzaWizard', model: 'gemini-2.5-flash' })
   } finally { view.unmount() }
 })
 

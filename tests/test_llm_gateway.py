@@ -27,8 +27,8 @@ def _reply(text="答案", prompt=100, candidates=20, thoughts=300):
 @pytest.fixture
 def vertex():
     ai_status.forget()
-    a = ai_connections.create({"card": "vertex", "key": "AQ.vertex-key-a-1234567890", "label": "帳號 2"})
-    b = ai_connections.create({"card": "vertex", "key": "AQ.vertex-key-b-1234567890", "label": "帳號 3"})
+    a = ai_connections.create({"card": "vertex", "key": "AIza" + "a" * 20, "label": "帳號 2"}, cloud_consent=True)
+    b = ai_connections.create({"card": "vertex", "key": "AIza" + "b" * 20, "label": "帳號 3"}, cloud_consent=True)
     yield a, b
     ai_status.forget()
 
@@ -130,7 +130,7 @@ def test_the_order_and_a_low_thinking_level_come_from_the_file(vertex, tmp_path)
 
 def test_non_vertex_connections_are_never_used(vertex):
     a, _ = vertex
-    other = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
+    other = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"}, cloud_consent=True)
     calls = []
     asyncio.run(llm_gateway.complete(MESSAGES, "claude-mem", config=llm_gateway.check_config(
         {"connections": [other.id, a.id]}), caller=_caller({}, calls)))
