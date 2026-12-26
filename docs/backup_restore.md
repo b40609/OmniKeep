@@ -53,6 +53,79 @@ backup.json            格式版本、OmniKeep 版本、建立時間、快照數
 
 `2026-11-04` 之前產生的 zip 只有 `omnikeep.db`（格式 1），也可以還原，只是不含快照。
 
+## 手動更新與退回
+
+適用 Windows 的 Git 安裝，從 de03aa2 更新到 GitHub main。舊版還沒有更新腳本，新版的更新腳本只接受正式標籤。請在**原安裝目錄、同一個 PowerShell 視窗**逐行執行。任一步失敗就停，不要在資料未確認時恢復收錄。
+
+**更新前先確認隱私設定。** 已有收藏的舊庫會沿用 AI 連線和 MCP 存取，包含登入內容。若要避免外送，請在更新前停用外部連線，驗收時也要確認設定。
+
+### 備份
+
+先記下介面中的總數、各分類、含封存的搜尋結果與幾項設定。確認 Git 工作區乾淨（第一行應無輸出）、目標是目前提交的後繼（最後一行應成功）。把兩個完整提交編號另存好，避免 main 後來移動。
+
+```powershell
+git status --porcelain
+$old = git rev-parse HEAD
+git fetch origin main
+$target = git rev-parse FETCH_HEAD
+$old
+$target
+git merge-base --is-ancestor $old $target
+if ($LASTEXITCODE -ne 0) { throw '請先確認版本歷史' }
+```
+
+只暫停這份安裝的 watchdog 和收錄來源，停止這份服務。保留原本的 .env、主金鑰和消化爐去重帳本，這些不在 ZIP 內。下列指令用舊版建立本機備份，驗證 ZIP、SQLite 完整性並列出收藏總數（含封存）。記下 ZIP 完整路徑和筆數。若看不到備份或數字不符，先檢查是否用到正確的資料庫。
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$archive = & $py -c "from app.backup import snapshot_archive; print(snapshot_archive('preupgrade').resolve())"
+if ($LASTEXITCODE -ne 0) { throw '備份失敗' }
+$archive
+@'
+import sys, tempfile, zipfile
+from pathlib import Path
+from app.backup import _stage_database
+archive = Path(sys.argv[1])
+with zipfile.ZipFile(archive) as z:
+    if z.testzip() is not None:
+        sys.exit('Invalid ZIP')
+with tempfile.TemporaryDirectory() as stage:
+    print(_stage_database(archive, Path(stage)))
+'@ | & $py - $archive
+if ($LASTEXITCODE -ne 0) { throw '備份驗證失敗' }
+```
+
+### 更新
+
+以下會停在指定提交，不會移動本機分支。重裝及建置需要套件來源可用。
+
+```powershell
+git switch --detach $target
+& $py -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+& $py run.py
+```
+
+### 檢查
+
+在瀏覽器開啟 `http://127.0.0.1:5000/health`（請換成這份服務的埠），確認 `status` 為 `healthy`、`commit` 等於剛記下的目標編號。再核對完整 JSON 的 `count`、分類、封存、搜尋、長文末段及設定。確認無誤才恢復收錄和原有排程。
+
+### 退回
+
+還原會回到備份當時。若更新後已有新收藏或修改，**先另外備份新版資料並核對差異**，避免新資料遺漏。按 Ctrl+C 停止服務，確認 watchdog 仍暫停。若重開過 PowerShell，先用記下的原提交和 ZIP 完整路徑重新指定 `$old` 和 `$archive`，再設定上面的 `$py`。
+
+```powershell
+git switch --detach $old
+& $py -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+& $py scripts/restore_backup.py $archive
+& $py run.py
+```
+
+核對還原來源和目的地後輸入 `restore`，確認顯示的還原筆數正確再啟動。重做檢查，這次比對原提交。請指定該次升級的 ZIP，`--latest` 只選一般備份，舊版 `--list` 也不會列出升級前備份。
+
 ## 3. 還原步驟
 
 1. **停用 watchdog**：如果用工作排程器執行 `scripts/watchdog.ps1`，先停用那個工作，否則它一分鐘內就會把 OmniKeep 重新啟動。PowerShell 範例：

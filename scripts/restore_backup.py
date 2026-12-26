@@ -64,9 +64,11 @@ def main() -> int:
     backups, undo = _candidates()
     if args.list:
         print(f"Backups in {settings.BACKUP_DIR}:")
-        for path in backups + undo:
+        # Recovery archives are selected by name only. Keep --latest on daily backups.
+        upgrades = sorted(Path(settings.BACKUP_DIR).glob("omnikeep-preupgrade-*.zip"))
+        for path in backups + upgrades + undo:
             print("  " + _describe(path))
-        if not backups and not undo:
+        if not backups and not upgrades and not undo:
             print("  (none)")
         return 0
 

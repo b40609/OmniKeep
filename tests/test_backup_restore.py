@@ -198,6 +198,8 @@ def test_cli_lists_and_restores_the_latest_backup(local_sink, isolated_runtime):
     kept = _item("kept")
     save_html_snapshot(kept, "<html><body>原文</body></html>", "https://example.com/kept")
     backup.run_backup()
+    _item("after-daily-backup")
+    before_upgrade = backup.snapshot_archive("preupgrade")
     _stop_server_connections()
     for path in _live_files():
         path.unlink(missing_ok=True)
@@ -210,6 +212,7 @@ def test_cli_lists_and_restores_the_latest_backup(local_sink, isolated_runtime):
     cancelled = subprocess.run(script + ["--latest"], env=env, input="no\n", capture_output=True, text=True, timeout=60)
 
     assert listing.returncode == 0 and "format 2, 1 snapshots" in listing.stdout
+    assert before_upgrade.name in listing.stdout
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert "Restored 1 items and 1 snapshots" in restored.stdout
     assert _titles() == ["kept"]

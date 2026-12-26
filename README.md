@@ -40,9 +40,22 @@
 
 ### 1. 安裝
 
-不需要 agent。以下指令固定使用 v1.6.1，待該標籤發佈後才可從遠端安裝。審查草稿時請在已取出的程式碼目錄執行本機安裝腳本。
+**Windows 先試用 GitHub main**（開發版）。先裝好 Git、Python 3.12+、Node.js 20.19+ 或 22.12+（含 npm）。在空資料夾打開 PowerShell，逐行執行，遇到錯誤就停。這個方式不用 agent，也不會註冊自動啟動或 MCP。
 
-本次只在 Windows 全新資料夾驗證。macOS 和 Linux 的腳本保留供試用，未經實機驗證。
+```powershell
+git clone --branch main https://github.com/b40609/OmniKeep.git
+cd OmniKeep
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/bootstrap_env.py
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+.\.venv\Scripts\python.exe run.py
+```
+
+保留視窗，等畫面顯示服務已啟動，再跳到[打開](#2-打開)。若 5000 已有人用，啟動前可在這個視窗執行 `$env:PORT = '51827'`（換成未使用的埠），下方網址和每次重新開啟都用同一個埠。第一次下載與建置可能超過三分鐘。
+
+**一行安裝（另一種裝法）** 固定使用 v1.6.1，待該標籤發佈後才能使用。會設定自動啟動及註冊已有的 agent，已照上面試用的人不用再跑。macOS 和 Linux 的腳本未經實機驗證。
 
 ```powershell
 # Windows（Windows PowerShell 5.1 或 PowerShell 7）
@@ -61,6 +74,10 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 在這台電腦用瀏覽器打開 `http://127.0.0.1:5000`，會直接進主畫面，不用登入。
 
 第一次打開若沒有設定 AI，可以選「先不接 AI」，再略過 Telegram，直接新增連結、用關鍵字搜尋。新安裝不會自動接上免註冊的第三方 AI，也不會自動把查詢交給這些服務做向量搜尋。擷取連結仍需連線到來源網站。
+
+**試存與匯出**　按「新增」貼上一個公開文章網址，送出後在頂部搜尋文章標題中的幾個字。從右上角頭像 › 設定 › 資料與備份 › 開啟匯出 › 完整 JSON，打開下載檔，確認 `items` 裡有該網址。匯出檔不含完整設定，升級前請另做資料庫備份。
+
+**關掉再開**　上面的手動試用方式要在 PowerShell 按 Ctrl+C 停止服務，關閉網頁只會關掉分頁。下次在同一個 OmniKeep 資料夾執行 `.\.venv\Scripts\python.exe run.py`，重新整理網頁，再搜尋一次。不用重建設定檔。
 
 新增第三方 AI 或改用其他 API 位址時，請先閱讀說明並勾選同意，再測試、儲存。啟用後，允許分析的收藏可能會傳送網址、文字、影像或音訊。供應商可能保留資料或用於訓練。移除連線無法收回已送出的資料。
 
@@ -85,7 +102,9 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 
 ### 更新到新版
 
-Windows 的 Git 安裝可在停止該份服務、確定 watchdog 不會重啟它後，從安裝目錄執行下列指令。腳本不會停止其他程序、調整排程或啟動正式連接埠。
+**舊版沒有更新腳本（例如 de03aa2），或目標是 main**，請照[手動備份、更新、檢查與退回](docs/backup_restore.md#手動更新與退回)。已有收藏的舊庫會保留原來的 AI 和 MCP 存取行為。
+
+**已經有更新腳本，且要更新到已發布的正式標籤**，Windows 的 Git 安裝可在停止該份服務、確定 watchdog 不會重啟它後，從安裝目錄執行下列指令。腳本不會停止其他程序、調整排程或啟動正式連接埠。
 
 ```powershell
 .\scripts\update.ps1
@@ -222,11 +241,11 @@ AI 連線在「設定 › AI」管理，分成兩層：
 
 這一節之後都是進階內容。照「三分鐘開始用」裝好、只在這台電腦上用的話，可以不用看。
 
-三種裝法，建議用第一種：
+三種裝法。Windows 想先試用 main，請用上面的[手動試用步驟](#1-安裝)。
 
 | 裝法 | 適合 | agent 帶著設定 |
 | :--- | :--- | :--- |
-| [一行安裝](#1-安裝) | 大部分的人 | 有 |
+| [一行安裝](#1-安裝) | v1.6.1 發布後，需要自動啟動的人 | 有 |
 | [方式 A：Docker](#方式-a-docker) | 已經在用 Docker 的主機 | 沒有，要在網頁的設定頁自己設定 |
 | [方式 B：本地環境](#方式-b-本地環境) | 想自己一步一步裝 | 裝完再執行 `scripts/register_agents.py` 就有 |
 
@@ -313,6 +332,8 @@ Docker 映像預設不含本機語音轉錄，也沒有 Chrome；要加入本機
 ### 方式 B 本地環境
 
 這是什麼：不用安裝腳本，自己一步一步建立 Python 與 Node.js 環境。想完全掌握每個步驟、或要改程式時才需要。
+
+請先用 Git 取得程式碼並進入專案目錄（見[安裝](#1-安裝)的前兩行）。已完成 Windows 手動試用就不必重裝。
 
 #### 1. 安裝環境與依賴
 - **後端**：Python 3.12+（CI 測試 3.12 與 3.14）
