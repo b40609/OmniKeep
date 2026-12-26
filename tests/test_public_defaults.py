@@ -88,17 +88,31 @@ def test_watchdog_default_matches_service():
 
 def test_legacy_cloud_policy_persists_across_restart_and_explicit_reset():
     from app import app_settings
+    from app.database import save_item
 
+    # Empty library upgrade keeps both strict protections aligned with capture_v1='strict'.
     assert settings.PROTECT_CLOUD_INPUTS
+    assert not settings.MCP_ENABLED
     with closing(get_db_connection()) as conn, conn:
-        conn.execute("UPDATE ai_meta SET key = 'previous' WHERE key = 'cloud_privacy_v1'")
-    init_db()
-    assert not settings.PROTECT_CLOUD_INPUTS
-    init_db()
-    assert not settings.PROTECT_CLOUD_INPUTS
-    app_settings.save(reset=["PROTECT_CLOUD_INPUTS"])
+        conn.execute("DELETE FROM ai_meta WHERE key IN ('capture_v1', 'cloud_privacy_v1', 'mcp_access_v1')")
     init_db()
     assert settings.PROTECT_CLOUD_INPUTS
+    assert not settings.MCP_ENABLED
+
+    # A pre-existing populated library preserves previous cloud + MCP behaviour once on upgrade.
+    save_item({"url": "https://example.org/preexisting", "title_l1": "Legacy Item"})
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("DELETE FROM ai_meta WHERE key IN ('capture_v1', 'cloud_privacy_v1', 'mcp_access_v1')")
+    init_db()
+    assert not settings.PROTECT_CLOUD_INPUTS
+    assert settings.MCP_ENABLED
+    init_db()
+    assert not settings.PROTECT_CLOUD_INPUTS
+    assert settings.MCP_ENABLED
+    app_settings.save(reset=["PROTECT_CLOUD_INPUTS", "MCP_ENABLED"])
+    init_db()
+    assert settings.PROTECT_CLOUD_INPUTS
+    assert not settings.MCP_ENABLED
 
 
 async def test_cloud_template_omits_profile_even_for_video(monkeypatch):

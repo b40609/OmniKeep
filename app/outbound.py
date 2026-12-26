@@ -113,14 +113,19 @@ def snapshot(db):
 
 
 def existing_library(db=None):
-    """Only a positive, persisted upgrade decision can relax capture restrictions."""
+    """Only a positive, persisted upgrade decision (or an unupgraded DB with items) relaxes capture rules."""
     try:
         if db is None:
             from app.database import get_db_connection
             with closing(get_db_connection()) as conn:
                 return existing_library(conn)
-        row = db.execute("SELECT value FROM ai_meta WHERE key='capture_v1'").fetchone()
-        return bool(row and row[0] == "existing")
+        try:
+            row = db.execute("SELECT value FROM ai_meta WHERE key='capture_v1'").fetchone()
+        except sqlite3.Error:
+            row = None
+        if row is not None:
+            return row[0] == "existing"
+        return bool(db.execute("SELECT 1 FROM items LIMIT 1").fetchone())
     except sqlite3.Error:
         log.warning("讀不到收藏庫升級記錄，套用新安裝的保護。")
         return False
@@ -149,15 +154,13 @@ def access(item_id, db=None) -> str | None:
     return "private" if row[0] == "private" and row[1] != "unknown" else row[1] or "unknown"
 
 
-def visible(item, *, mcp=False, db=None):
+def visible(item, *, db=None):
     if not item or not item.get("id"):
         return False
-    if mcp and settings.MCP_ALLOW_PRIVATE:
-        return True
     if db is None:
         from app.database import get_db_connection
         with closing(get_db_connection()) as conn:
-            return visible(item, mcp=mcp, db=conn)
+            return visible(item, db=conn)
     return permits(access(item["id"], db), db)
 
 

@@ -113,8 +113,8 @@ SPECS: Tuple[Spec, ...] = (
     Spec("BRAIN_NUM_CTX", "brain", "本機模型上下文長度（token）", "int", minimum=2048, maximum=131072,
          help="傳給 Ollama 的 num_ctx。太小會截掉引用的文獻；越大越吃顯示卡記憶體。"),
 
-    Spec("MCP_ALLOW_PRIVATE", "profile", "允許 MCP 助理讀取私密收藏", "bool",
-         help="新庫預設關閉，開啟會讓助理讀取私密收藏，包含唯讀 SQL。升級前已有收藏的庫沿用原本的讀取權限。"),
+    Spec("MCP_ENABLED", "profile", "允許外部 AI（MCP）存取收藏", "bool",
+         help="打開後，連上的外部 AI 可以讀到你全部的收藏，包含要登入才看得到的頁面。"),
     Spec("PROTECT_CLOUD_INPUTS", "profile", "雲端分析隱藏背景和硬體", "bool",
          help="關閉後，背景和硬體可能會交給你設定的 AI。新庫預設不外送登入或來源不明的收藏。升級前已有收藏的庫沿用原本的 AI 用法。"),
     Spec("USER_BACKGROUND", "profile", "使用者背景", "text",

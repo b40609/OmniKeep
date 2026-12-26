@@ -58,11 +58,13 @@ async def test_writeback_insight_and_retrieval(monkeypatch):
     assert m is not None
     item_id = m.group(1)
 
-    # A new, unclassified writeback stays local unless MCP access is granted.
-    from app.config import settings
-    assert item_id not in await search_brain(query="Concurrency Lease")
-    monkeypatch.setattr(settings, "MCP_ALLOW_PRIVATE", True)
-    # 2. Test search_brain finds it
+    # On a fresh install, MCP protocol calls are blocked until external AI access is enabled.
+    from app.mcp_server import MCP_DISABLED_MESSAGE, mcp as mcp_instance
+    blocked = str(await mcp_instance.call_tool("hybrid_search_brain", {"query": "Concurrency Lease"}))
+    assert MCP_DISABLED_MESSAGE in blocked and item_id not in blocked
+
+    monkeypatch.setattr(settings, "MCP_ENABLED", True)
+    # 2. Test search_brain finds it once enabled
     search_res = await search_brain(query="Concurrency Lease")
     assert item_id in search_res
     assert "DemoOS Multi-Worker Concurrency Lease" in search_res

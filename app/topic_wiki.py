@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.config import settings
-from app import outbound
 from app.database import get_db_connection
 
 _GH_REPO_RE = re.compile(
@@ -104,7 +103,7 @@ def _parse_iso_dt(raw: Any) -> Optional[datetime]:
         return None
 
 
-def list_compile_topics(min_items: int = 3, limit: int = 30, *, mcp: bool = False) -> List[Dict[str, Any]]:
+def list_compile_topics(min_items: int = 3, limit: int = 30) -> List[Dict[str, Any]]:
     """統計資料庫中收錄數 >= min_items 的可編譯主題（聚合 tech_tags 與 category_name）。"""
     threshold = max(1, int(min_items))
     max_rows = max(1, min(int(limit), 100))
@@ -122,8 +121,6 @@ def list_compile_topics(min_items: int = 3, limit: int = 30, *, mcp: bool = Fals
         ).fetchall()
 
     for r in rows:
-        if mcp and not outbound.visible(dict(r), mcp=True):
-            continue
         item_id = str(r["id"])
         ts = str(r["updated_at"] or r["created_at"] or "")
         labels: List[str] = []
@@ -398,7 +395,6 @@ def compile_topic_wiki(
     include_archived: bool = False,
     write_file: bool = True,
     output_dir: Optional[Path] = None,
-    mcp: bool = False,
 ) -> Dict[str, Any]:
     """按需編譯指定主題維基 Markdown 並跑矛盾 Lint。預設 0 付費 token 成本。"""
     clean_topic = str(topic or "").strip()
@@ -406,8 +402,6 @@ def compile_topic_wiki(
         raise ValueError("主題名稱不能為空")
 
     items = fetch_topic_items(clean_topic, max_items=max_items, include_archived=include_archived)
-    if mcp:
-        items = [item for item in items if outbound.visible(item, mcp=True)]
     if len(items) < max(1, int(min_items)):
         return {
             "success": False,

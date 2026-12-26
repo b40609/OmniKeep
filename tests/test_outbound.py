@@ -119,6 +119,7 @@ async def test_mcp_batch(calls, monkeypatch, exit_name):
         ]:
             assert name in mcp.resolve_tool_names("core")
             result = str(await mcp.mcp.call_tool(name, args))
+            assert mcp.MCP_DISABLED_MESSAGE in result
             assert not any(x in result for x in ["FAKETITLE", "FAKESUMMARY", "FAKENOTE", "FAKERAW", row])
         return
     conn = ac.create({"card": "flm"}, slot="analysis", cloud_consent=True)
@@ -362,7 +363,7 @@ async def test_upgrade_old_ai_mcp_search_and_restore(calls, monkeypatch):
     monkeypatch.setattr(settings, "BACKUP_SINK", "local")
     conn = ac.create({"card": "flm"}, slot="analysis", cloud_consent=True)
     with contextlib.closing(db.get_db_connection()) as sql, sql:
-        sql.execute("UPDATE ai_meta SET key='before-'||key WHERE key IN ('capture_v1','outbound_v1',?)",
+        sql.execute("UPDATE ai_meta SET key='before-'||key WHERE key IN ('capture_v1','outbound_v1','mcp_access_v1',?)",
                     ("outbound:" + conn.status_key,))
         for ident, status in (("old", "done"), ("secret", "private")):
             sql.execute("INSERT INTO items(id,url,source_type,title_l1,summary_l1,tech_tags,analysis_status) "
@@ -433,7 +434,7 @@ async def test_library_policy_is_decided_before_new_login_capture_and_survives_r
     if populated:
         db.save_item({"url": "https://example.org/first", "title_l1": "Earlier"})
     with contextlib.closing(db.get_db_connection()) as sql, sql:
-        sql.execute("UPDATE ai_meta SET key='pre-upgrade' WHERE key='capture_v1'")
+        sql.execute("UPDATE ai_meta SET key='pre-'||key WHERE key IN ('capture_v1','mcp_access_v1')")
     db.init_db()
     conn = ac.create({"card": "flm", "min_interval": 0.1}, slot="analysis", cloud_consent=True)
     url = "https://example.org/members"
@@ -463,9 +464,9 @@ async def test_library_policy_is_decided_before_new_login_capture_and_survives_r
             ac.migrate_legacy()
         assert outbound.access(ident) == "private"
         assert outbound.visible(db.get_item_by_id(copy)) is populated
-        assert (ident in await mcp.get_item_detail(ident, include_raw=True)) is populated
-        assert (ident in await mcp.search_brain("MemberArticle")) is populated
-        assert ("MemberArticle" in await mcp.read_sql_query("SELECT content_raw FROM main.items")) is populated
+        assert (ident in str(await mcp.mcp.call_tool("get_item_detail", {"item_id": ident, "include_raw": True}))) is populated
+        assert (ident in str(await mcp.mcp.call_tool("hybrid_search_brain", {"query": "MemberArticle"}))) is populated
+        assert ("MemberArticle" in str(await mcp.mcp.call_tool("read_sql_query", {"query": "SELECT content_raw FROM main.items"}))) is populated
         assert any(i["id"] == ident for i in batch.candidates()) is populated
         assert any(i["id"] == ident for i in annotate_sources.candidates()) is populated
         calls.clear()

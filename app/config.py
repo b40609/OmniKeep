@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     BRAIN_NUM_CTX: int = 16384
     
     # Personalisation for analysis prompts (entered in the app; empty keeps prompts neutral)
-    MCP_ALLOW_PRIVATE: bool = False
+    MCP_ENABLED: bool = False
     PROTECT_CLOUD_INPUTS: bool = True
     USER_BACKGROUND: str = ""
     LOCAL_HARDWARE: str = ""
