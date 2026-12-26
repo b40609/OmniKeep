@@ -1,8 +1,14 @@
 """First-run defaults should not apply one developer's preferences to others."""
 
 from contextlib import closing
+from pathlib import Path
+from unittest.mock import AsyncMock
 
-from app.config import Settings
+from fastapi.testclient import TestClient
+
+from app import llm_gateway, security
+from app.config import Settings, settings
+from app.main import app
 from app.database import (
     add_category,
     get_all_categories,
@@ -39,3 +45,110 @@ def test_restart_preserves_user_deleted_defaults(isolated_runtime):
     add_category("我的分類")
     init_db()
     assert [cat["name"] for cat in get_all_categories()] == ["我的分類"]
+
+
+def test_failure_windows(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(security, "monotonic", lambda: now[0])
+    client = TestClient(app)
+    for n in range(10):
+        assert client.get("/api/items", headers={"X-Forwarded-For": str(n)}).status_code == 401
+    assert client.get("/api/items").status_code == 429
+    for _ in range(5):
+        assert client.post("/api/session/pair", json={"code": "bad"}).status_code == 400
+    assert client.post("/api/session/pair", json={"code": "bad"}).status_code == 429
+    other = TestClient(app, client=("192.0.2.1", 1234))
+    assert other.get("/api/items").status_code == 401
+    now[0] += 61
+    assert client.get("/api/items").status_code == 401
+    assert client.post("/api/session/pair", json={"code": "bad"}).status_code == 400
+
+
+def test_experimental_routes_closed_but_backup_independent(tmp_path):
+    client = TestClient(app, headers={"X-API-Key": settings.API_KEY})
+    for path in ("/api/watch/targets", "/api/watch/proposals", "/api/evaluations"):
+        assert client.get(path).status_code == 404
+    assert client.post("/api/items/example/evaluate").status_code == 404
+    assert client.post("/api/ingest", json={"text": "demo", "intent": "agent_eval"}).status_code == 404
+    assert client.get("/api/watch/backup/status").status_code == 200
+    config = tmp_path / "gateway.json"
+    gateway = TestClient(llm_gateway.create_app(config))
+    assert not llm_gateway.load_config(config)["connections"]
+    assert gateway.get("/v1/models").status_code == 404
+    config.write_text('{"connections":[1]}', encoding="utf-8")
+    assert gateway.get("/v1/models").status_code == 401
+    assert gateway.post("/v1/chat/completions").status_code == 401
+
+
+def test_watchdog_default_matches_service():
+    script = (Path(__file__).parents[1] / "scripts/watchdog.ps1").read_text(encoding="utf-8")
+    host = script.split("function Get-ServiceHost")[1].split("function Get-Conflicting")[0]
+    assert "return '127.0.0.1'" in host and "0.0.0.0" not in host
+
+
+def test_legacy_cloud_policy_persists_across_restart_and_explicit_reset():
+    from app import app_settings
+    from app.database import save_item
+
+    # Empty library upgrade keeps both strict protections aligned with capture_v1='strict'.
+    assert settings.PROTECT_CLOUD_INPUTS
+    assert not settings.MCP_ENABLED
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("DELETE FROM ai_meta WHERE key IN ('capture_v1', 'cloud_privacy_v1', 'mcp_access_v1')")
+    init_db()
+    assert settings.PROTECT_CLOUD_INPUTS
+    assert not settings.MCP_ENABLED
+
+    # A pre-existing populated library preserves previous cloud + MCP behaviour once on upgrade.
+    save_item({"url": "https://example.org/preexisting", "title_l1": "Legacy Item"})
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("DELETE FROM ai_meta WHERE key IN ('capture_v1', 'cloud_privacy_v1', 'mcp_access_v1')")
+    init_db()
+    assert not settings.PROTECT_CLOUD_INPUTS
+    assert settings.MCP_ENABLED
+    init_db()
+    assert not settings.PROTECT_CLOUD_INPUTS
+    assert settings.MCP_ENABLED
+    app_settings.save(reset=["PROTECT_CLOUD_INPUTS", "MCP_ENABLED"])
+    init_db()
+    assert settings.PROTECT_CLOUD_INPUTS
+    assert not settings.MCP_ENABLED
+
+
+async def test_cloud_template_omits_profile_even_for_video(monkeypatch):
+    from app import pipeline
+
+    monkeypatch.setattr(settings, "USER_BACKGROUND", "example-background")
+    monkeypatch.setattr(settings, "LOCAL_HARDWARE", "example-device")
+    send = AsyncMock(return_value={})
+    monkeypatch.setattr(pipeline, "generate_structured_intelligence", send)
+    for enabled in (True, False):
+        monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", enabled)
+        for template in (None, pipeline._video_analysis_system_prompt()):
+            await pipeline._analyze_with_guardrails(object(), "page", system_prompt=template)
+            system = send.await_args.args[2]
+            assert ("example-background" in system) != enabled
+            assert ("example-device" in system) != enabled
+
+
+async def test_authenticated_post_never_reaches_analysis_or_reindex(monkeypatch):
+    from datetime import datetime, timezone
+    from app import pipeline, refetch, reindex
+    from app.parsers.cookie_manager import mark_authenticated_fetch
+
+    async def page(url):
+        mark_authenticated_fetch()
+        return {"title": "Synthetic", "url": url, "content_raw": "private test post", "http_status": 200}
+
+    send = AsyncMock(side_effect=AssertionError("unexpected external processing"))
+    monkeypatch.setattr(pipeline, "parse_web_page", page)
+    monkeypatch.setattr(pipeline, "_analyze_with_guardrails", send)
+    monkeypatch.setattr(reindex, "generate_embedding_with_model", send)
+    monkeypatch.setattr(pipeline, "get_primary_provider", object)
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "off")
+    row = await pipeline.run_pipeline("https://example.org/post")
+    assert row["analysis_status"] == "private"
+    assert row["content_raw"] == "private test post"
+    assert not refetch.candidates(datetime.now(timezone.utc))
+    await reindex.reembed([row["id"]])
+    send.assert_not_awaited()

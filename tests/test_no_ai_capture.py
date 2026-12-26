@@ -121,8 +121,9 @@ async def test_the_browser_s_title_and_description_are_kept(no_ai_requests):
         item = await pipeline.run_pipeline(URL, page_title="會員限定：Rust 非同步實戰", page_description="從 Tokio 到 io_uring")
     stored = db.get_item_by_id(item["id"])
     assert stored["title_l1"] == "會員限定：Rust 非同步實戰"
-    assert stored["summary_l1"] == pipeline.NOT_ANALYSED_TAG + "從 Tokio 到 io_uring"
-    assert stored["analysis_status"] == "pending"
+    assert stored["summary_l1"].endswith("從 Tokio 到 io_uring")
+    assert stored["analysis_status"] == "private"
+    assert not pipeline.is_not_analysed(stored)
 
 
 async def test_a_note_is_kept_too(no_ai_requests):
@@ -271,7 +272,7 @@ async def test_a_connected_ai_that_fails_still_saves_nothing(web_page):
 
 
 async def test_a_real_connection_in_the_analysis_slot_is_used(web_page):
-    ai_connections.create({"card": "groq", "key": "gsk_test_key_for_the_slot_0001"}, slot="analysis")
+    ai_connections.create({"card": "groq", "key": "gsk_" + "x" * 26}, slot="analysis", cloud_consent=True)
     assert providers.ai_connected() is True
     with patch("app.providers.chain.ChainProvider.generate_json", new=AsyncMock(return_value=dict(GOOD))), \
          patch("app.research.tool_resolver.resolve_mentioned_tools", new=AsyncMock(return_value=[])), \

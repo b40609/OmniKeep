@@ -34,7 +34,7 @@ from app.watch.redact import redact_text, is_risky_filename
 
 def item(name="card", **extra):
     return db.save_item({"url": f"https://fixture.invalid/{name}",
-                         "title_l1": name, "origin": "radar", "tech_tags": ["Python"], **extra})
+                         "title_l1": name, "origin": "radar", "tech_tags": ["Python"], **extra}, capture="public")
 
 
 def execute(sql, args=()):
@@ -57,6 +57,7 @@ def test_all_private_routes_require_header(path):
 
 
 def test_auth_and_cors_fail_closed(monkeypatch):
+    monkeypatch.setattr(settings, "EXPERIMENT_WATCH", True)
     with TestClient(app) as client:
         health = client.get("/health").json()
         assert {k: health[k] for k in ("status", "service", "version")} == {

@@ -323,7 +323,9 @@ async def test_embedding_custom_base_url_and_gemini_async_offload(monkeypatch):
         return None
     monkeypatch.setattr("app.vector._ollama_embedding", _ollama_offline)
 
-    vec = await generate_embedding("semantic query test", is_query=True)
+    from app import outbound
+    source = outbound.Source("測試", draft=settings.OPENAI_BASE_URL.rstrip("/"))
+    vec = await outbound.run(source, generate_embedding, "semantic query test", is_query=True)
     assert len(vec) == 256
     assert abs(vec[0] - 1 / 16) < 1e-6  # re-normalised to unit length, as Ollama's vectors are
     assert captured["url"] == "https://custom-llm.example.com/v1/embeddings"
@@ -347,13 +349,16 @@ async def test_embedding_custom_base_url_and_gemini_async_offload(monkeypatch):
 
     class DummyGenaiClient:
         def __init__(self, api_key, **options):
+            from types import SimpleNamespace
+            self._api_client = SimpleNamespace(_http_options=options["http_options"])
             self.models = DummyModels()
 
     import google.genai as genai_mod
     monkeypatch.setattr(genai_mod, "Client", DummyGenaiClient)
 
     prov = GeminiProvider(api_keys=["test-gemini-key"], model="gemini-2.5-flash")
-    out_json = await prov.generate_json("test prompt")
+    out_json = await outbound.run(outbound.Source("測試", draft=outbound.GEMINI), prov.generate_json, "test prompt")
     assert out_json == {"ok": True}
-    assert len(thread_calls) == 1
+    assert thread_calls.count(DummyModels.generate_content) == 1 or sum(
+        getattr(f, "__name__", "") == "generate_content" for f in thread_calls) == 1
 

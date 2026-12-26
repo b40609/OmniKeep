@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
+from app import outbound
 from app.database import (
     save_item,
     update_watch_target,
@@ -211,15 +212,15 @@ async def _scan_target(target: Dict[str, Any]) -> Dict[str, Any]:
 
     material = redact_text("\n\n".join(sections.values()))
     # Each content category needs its own outbound grant; summary grants statistics only.
-    outbound = "\n\n".join(f"### {kind}\n{value}" for kind, value in sections.items()
+    permitted = "\n\n".join(f"### {kind}\n{value}" for kind, value in sections.items()
                                   if value and consent.get(kind))
-    send_text = redact_text(f"專案名稱：{target['name']}\n\n{outbound}")[:12000] if outbound else ""
+    send_text = redact_text(f"專案名稱：{target['name']}\n\n{permitted}")[:12000] if permitted else ""
 
     fp: Dict[str, Any]
     if send_text:
         try:
             provider = radar_provider()
-            fp = await provider.generate_json(
+            fp = await outbound.run(outbound.Source("已同意的專案監看欄位"), provider.generate_json,
                 send_text,
                 FINGERPRINT_SYSTEM_PROMPT,
             )

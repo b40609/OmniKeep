@@ -256,6 +256,7 @@ def run_once(browser_type, profile: str, base: str, playwright, problems: list[s
     try:
         context = browser.new_context(**options)
         context.add_init_script(INIT_SCRIPT)
+        context.add_init_script("sessionStorage.setItem('omnikeep-setup-later', '1')")
         # The made-up items point at real sites, and the reader asks each site for its icon. Those
         # requests are answered here where they can be (not the ones a service worker makes), and
         # what another site answers is not this app's problem: example.org has no favicon, and its

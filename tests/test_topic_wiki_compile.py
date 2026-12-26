@@ -35,7 +35,7 @@ def _save_topic_item(
         "is_read": 0,
         "deep_analysis": "核心架構分析內容",
         "community_counterpoints": counterpoints or [],
-    })
+    }, capture="public")
     if age_days > 0:
         old_iso = (datetime.now(timezone.utc) - timedelta(days=age_days)).isoformat()
         conn = get_db_connection()

@@ -86,7 +86,8 @@ def test_inbox_triage_deck_and_single_step_undo():
         assert radar_id in {x["id"] for x in client.get("/api/behavior/deck?mode=radar&limit=50").json()["items"]}
 
 
-def test_approvals_deck_decide_and_undo():
+def test_approvals_deck_decide_and_undo(monkeypatch):
+    monkeypatch.setattr(settings, "EXPERIMENT_WATCH", True)
     init_db()
     item_id = _mk("manual", title="可借鑑的滑動審批方案")
     prop = save_proposal({

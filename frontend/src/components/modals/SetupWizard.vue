@@ -14,7 +14,8 @@ import {
 } from '@/lib/api'
 import { callbackUrlFromLocation, savePendingOpenRouterOAuth } from '@/lib/openrouterOAuth'
 import {
-  cardById, connectionDraft, formProblem, guideStart, initialForm, sameValues, type ConnectionDraft, type SetupForm,
+  cardById, connectionDraft, formProblem, guideStart, initialForm, NO_SIGNUP_CONSENT_PROBLEM,
+  noSignupConsentNotice, requiresConsent, sameValues, type ConnectionDraft, type SetupForm,
 } from '@/lib/setup'
 import { TELEGRAM_TOKEN_EXAMPLE, tokenProblem } from '@/lib/telegramGuide'
 import { useItemsStore } from '@/stores/items'
@@ -26,9 +27,7 @@ import { useUiStore } from '@/stores/ui'
  * once one is connected), and Telegram can be set up later in 設定 › 收錄管道.
  * Nothing is preselected; the suggested combo comes first, every service folded under its kind of free.
  *
- * A new install already has the no-signup services connected (app/ai_connections.py STARTER_CARDS),
- * so on a first visit to an empty library the guide opens at a welcome instead: what works now and
- * how well, then Telegram, then the first link. It is shown once per browser.
+ * Existing connections are preserved. A new install never selects a cloud provider by default.
  */
 const ui = useUiStore()
 const items = useItemsStore()
@@ -53,8 +52,12 @@ const aiSaved = ref(false)
 
 const card = computed<AiCard | undefined>(() => cardById(cards.value, cardId.value))
 const values = computed(() => (card.value ? connectionDraft(card.value, form) : null))
-const problem = computed(() => (card.value ? formProblem(card.value, form) : '請先選一個服務商'))
-const canSave = computed(() => !!result.value?.ok && !!values.value && sameValues(testedValues.value, values.value) && !saving.value)
+const cloudConsent = ref(false)
+const remote = computed(() => card.value && requiresConsent(form.baseUrl))
+watch(() => form.baseUrl, () => { cloudConsent.value = false }, { flush: 'sync' })
+const needsConsent = computed(() => remote.value && !cloudConsent.value)
+const problem = computed(() => needsConsent.value ? NO_SIGNUP_CONSENT_PROBLEM : (card.value ? formProblem(card.value, form) : '請先選一個服務商'))
+const canSave = computed(() => !needsConsent.value && !!result.value?.ok && !!values.value && sameValues(testedValues.value, values.value) && !saving.value)
 const modelChoices = computed(() => [...new Set([...(card.value?.models ?? []), ...(result.value?.models ?? [])])].slice(0, 200))
 /** The AI was already connected when the guide opened: it starts at the welcome. */
 const welcomeMode = ref(false)
@@ -92,6 +95,7 @@ async function loadFeatures() {
 }
 
 function choose(id: string) {
+  cloudConsent.value = false
   cardId.value = id
   const chosen = card.value
   if (chosen) Object.assign(form, initialForm(chosen))
@@ -122,8 +126,9 @@ async function test() {
   testing.value = true
   result.value = null
   const tested = { ...values.value }
+  const payload = remote.value ? { ...tested, cloud_consent: cloudConsent.value } : tested
   try {
-    result.value = await testAiDraft(tested)
+    result.value = await testAiDraft(payload)
   } catch (e) {
     result.value = { ok: false, status: null, message: e instanceof Error ? e.message : String(e), detail: '' }
   } finally {
@@ -136,7 +141,10 @@ async function save() {
   if (!canSave.value || !values.value) return
   saving.value = true
   try {
-    await createAiConnection({ ...values.value, slot: 'analysis' })
+    const payload = remote.value
+      ? { ...values.value, slot: 'analysis' as const, cloud_consent: cloudConsent.value }
+      : { ...values.value, slot: 'analysis' as const }
+    await createAiConnection(payload)
     ui.settingsVersion++
     form.apiKey = ''
     aiSaved.value = true
@@ -220,13 +228,22 @@ watch(step, (now) => {
 
 /* ---------------- Opening and closing ---------------- */
 
-function later() {
+function deferAi() {
   try {
     sessionStorage.setItem(LATER_KEY, '1')
   } catch {
     /* private mode */
   }
+}
+
+function later() {
+  deferAi()
   ui.showSetupWizard = false
+}
+
+function skipAi() {
+  deferAi()
+  step.value = 'telegram'
 }
 
 function openFullSettings() {
@@ -394,6 +411,10 @@ onMounted(async () => {
           <div class="space-y-1 text-sm text-muted-foreground">
             <p><span class="font-semibold text-foreground">{{ card.label }}</span>：{{ card.limits }}</p>
             <p v-if="card.notes">{{ card.notes }}</p>
+            <label v-if="remote" class="flex items-start gap-2 py-2">
+              <input v-model="cloudConsent" type="checkbox" class="mt-1 shrink-0" />
+              <span>{{ noSignupConsentNotice(card.label, 'wizard') }}</span>
+            </label>
           </div>
 
           <div v-if="card.kind !== 'gemini'">
@@ -548,7 +569,7 @@ onMounted(async () => {
             <Button @click="step = 'telegram'">下一步</Button>
           </template>
           <template v-else-if="step === 'choose'">
-            <Button variant="ghost" @click="step = 'telegram'">先不接 AI</Button>
+            <Button variant="ghost" @click="skipAi">先不接 AI</Button>
             <Button :disabled="!card" @click="step = 'connect'">下一步</Button>
           </template>
           <template v-else-if="step === 'connect'">

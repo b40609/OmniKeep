@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Literal, Optional
 from app.error_translate import classify, failure_message, is_ai_failure
+from app.config import settings
 from app.network import validate_url, UnsafeURL
 from app.parsers.dead_link import DeadLinkError
 from app.pipeline import run_pipeline
@@ -69,13 +70,16 @@ async def ingest_url(
 
     user_note = (req.user_note or "").strip()
     intent = req.intent or "read"
+    if intent == "agent_eval" and not settings.EXPERIMENT_EVAL:
+        raise HTTPException(status_code=404, detail="實驗功能尚未開啟")
     target_project = (req.target_project or "").strip()
 
     # If async_mode requested (e.g. quick return for iOS shortcut / fast ingestion)
     if req.async_mode:
+        browser_hint = bool(req.page_title or req.page_description)
         task = create_ingest_task(
             url=clean_input,
-            source="api",
+            source="api_browser" if browser_hint else "api",
             category=req.category,
             user_note=user_note,
             intent=intent,

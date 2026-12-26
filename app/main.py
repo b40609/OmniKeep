@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from app import __version__, build_info
 from app.config import settings
 from app.database import close_kept_connections, init_db
+from app.routers.watch import backup_router
 from app.routers import (
     items_router, categories_router, ingest_router, line_router,
     radar_router, session_router, watch_router, behavior_router, rules_router, push_router,
@@ -179,6 +180,7 @@ app.include_router(line_router)
 app.include_router(radar_router)
 app.include_router(session_router)
 app.include_router(watch_router)
+app.include_router(backup_router)
 app.include_router(behavior_router)
 app.include_router(rules_router)
 app.include_router(push_router)

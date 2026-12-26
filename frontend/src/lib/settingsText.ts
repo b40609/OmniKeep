@@ -10,6 +10,7 @@ export interface SettingText {
 }
 
 export const SETTING_TEXT: Record<string, SettingText> = {
+  MCP_ENABLED: { label: '允許外部 AI（MCP）存取收藏', help: '打開後，連上的外部 AI 可以讀到你全部的收藏，包含要登入才看得到的頁面。' },
   ANALYSIS_DEPTH: { label: '分析深度', help: '摘要和剖析要寫多細。只影響之後的新收藏，分析過的不會重跑。' },
   USER_BACKGROUND: { label: '使用者背景', help: '你的身分、專長和手上的專案。工程與工具類的收藏會多一段結合背景的建議；留空就不加。' },
   LOCAL_HARDWARE: { label: '本機硬體', help: '這台電腦的處理器、顯示卡和記憶體。分析 AI 模型時會評估能不能在這台跑；留空則只列出需求。' },

@@ -34,12 +34,12 @@ class FakeProvider:
 def _item(item_id, **extra):
     db.save_item({"id": item_id, "url": f"https://example.com/{item_id}", "title_l1": "舊標題",
                   "summary_l1": "舊摘要", "deep_analysis": "舊分析", "category_name": "文章",
-                  "content_raw": "這是一篇關於混合搜尋的長文。" * 10, "source_type": "web", **extra})
+                  "content_raw": "這是一篇關於混合搜尋的長文。" * 10, "source_type": "web", **extra}, capture="public")
 
 
 @pytest.fixture
 def setup(isolated_runtime, monkeypatch):
-    conn = ai_connections.create({"card": "kilo"})
+    conn = ai_connections.create({"card": "kilo"}, cloud_consent=True)
     fake = FakeProvider([])
     monkeypatch.setattr(tool, "build_provider", lambda c: fake)
     return conn, fake, isolated_runtime / "run"

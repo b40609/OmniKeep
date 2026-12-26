@@ -25,7 +25,7 @@ class FakeLLM:
 
 def _item(slug):
     return save_item({"url": f"https://example.com/{slug}", "title_l1": slug, "summary_l1": "提要",
-                      "tech_tags": ["Rust"], "origin": "radar", "analysis_status": "done"})
+                      "tech_tags": ["Rust"], "origin": "radar", "analysis_status": "done"}, capture="public")
 
 
 @pytest.fixture

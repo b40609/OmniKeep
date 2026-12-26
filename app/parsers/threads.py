@@ -5,7 +5,7 @@ from typing import Dict, Any, List, Tuple
 from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from app.network import public_http_client, validate_url
-from app.parsers.cookie_manager import get_cookie_jar
+from app.parsers.cookie_manager import get_cookie_jar, site_cookies
 
 logger = logging.getLogger("omnikeep.threads")
 
@@ -176,7 +176,7 @@ async def parse_threads_page(url: str) -> Dict[str, Any]:
     """
     validate_url(url)
     html_text = ""
-    jar = get_cookie_jar()
+    jar = site_cookies(url, get_cookie_jar())
 
     # 1. First attempt: Authenticated session or direct crawler UA
     # Threads serves complete SSR markup when crawler User-Agent is presented
@@ -205,6 +205,7 @@ async def parse_threads_page(url: str) -> Dict[str, Any]:
 
     if not html_text:
         return {
+            "used_cookies_or_auth": bool(jar),
             "url": url,
             "title": "Threads 貼文（無法擷取內容）",
             "content_raw": "（未能取得 Threads 頁面內容）",
@@ -310,6 +311,8 @@ async def parse_threads_page(url: str) -> Dict[str, Any]:
     from app.parsers.transcript import attached_video_section
     spoken = await attached_video_section(media_info.get("video_url", ""))
     return {
+        "used_cookies_or_auth": bool(jar),
+        "http_status": 200,
         "url": canonical_url or url,
         "title": final_title,
         "content_raw": (content_raw or "（Threads 貼文未提供公開文字說明）") + spoken,

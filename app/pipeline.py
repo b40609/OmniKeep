@@ -6,6 +6,7 @@ import uuid
 import asyncio
 from typing import Dict, Any, Optional
 from urllib.parse import urlparse
+from app import outbound
 from app.database import (
     get_all_categories,
     get_item_by_id,
@@ -572,7 +573,7 @@ def hardware_label() -> str:
     return "硬體需求"
 
 
-def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
+def analysis_system_prompt(depth_override: Optional[str] = None, *, personal: bool = True) -> str:
     """System prompt for item analysis, personalised from the in-app settings.
 
     USER_BACKGROUND and LOCAL_HARDWARE are read on every call, so a value saved
@@ -581,6 +582,8 @@ def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
     """
     background = (settings.USER_BACKGROUND or "").strip().rstrip("。.")
     hardware = (settings.LOCAL_HARDWARE or "").strip()
+    if not personal:
+        background = hardware = ""
     if background:
         anchor = f"使用者背景：{background}。\n"
         advice = "建議要貼合使用者背景和他的電腦配置。"
@@ -594,7 +597,7 @@ def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
     parts = {
         "BACKGROUND_ANCHOR": anchor,
         "BACKGROUND_ADVICE": advice,
-        "HARDWARE_LABEL": hardware_label(),
+        "HARDWARE_LABEL": hardware_label() if personal else "硬體需求",
         "HARDWARE_VERDICT": verdict,
     }
     # One pass, so text the owner typed is never scanned for placeholders.
@@ -604,12 +607,12 @@ def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
     return f"{prompt}\n{depth_rule}" if depth_rule else prompt
 
 
-def _video_analysis_system_prompt() -> str:
+def _video_analysis_system_prompt(*, personal: bool = True) -> str:
     """F5: automatically widen YouTube analysis depth to `technical` unless user explicitly chose another mode."""
     configured = (settings.ANALYSIS_DEPTH or "").strip()
     if not configured or configured == "standard":
-        return analysis_system_prompt(depth_override="technical")
-    return analysis_system_prompt()
+        return analysis_system_prompt(depth_override="technical", personal=personal)
+    return analysis_system_prompt(personal=personal)
 
 
 def interest_profile_block() -> str:
@@ -788,6 +791,11 @@ async def _analyze_with_guardrails(provider, prompt: str, system_prompt: Optiona
         if gate is not None and permit is not None:
             if not await asyncio.to_thread(gate.verify_permit, permit):
                 raise RuntimeError("本機單槽租約已過期，中止本次背景單元送出（K8）")
+        if settings.PROTECT_CLOUD_INPUTS and not is_local_target:
+            # Build from a neutral template, even for a mixed local/cloud
+            # fallback chain. Do not attempt to redact interpolated strings.
+            system_prompt = (_video_analysis_system_prompt(personal=False) if system_prompt is not None
+                             else analysis_system_prompt(personal=False))
         return await generate_structured_intelligence(
             effective_provider, effective_prompt, system_prompt or analysis_system_prompt()
         )
@@ -824,7 +832,7 @@ ARCH_REPAIR_PROMPT = """下面這個 arch 區塊是 GitHub 專案的系統架構
 
 
 def _arch_rule() -> str:
-    text = analysis_system_prompt()
+    text = analysis_system_prompt(personal=not settings.PROTECT_CLOUD_INPUTS)
     at = text.find("- 架構圖：")
     end = text.find("- 限制：", at)
     return text[at:end].strip() if at >= 0 and end > at else ""
@@ -1055,7 +1063,8 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
     short_video = is_youtube_shorts_url(url) or is_video_reel_url(url)
     if short_video and not light:
         reel_data = await parse_video_reel(url, cloud_ok=cloud_ok)
-        parsed.update(kind="reel_vision", source_type="youtube" if is_youtube_url(url) else "reel",
+        parsed.update(kind="reel_vision", used_cookies_or_auth=bool(reel_data.get("used_cookies_or_auth")),
+                      source_type="youtube" if is_youtube_url(url) else "reel",
                       content_raw=reel_data.get("content_raw", ""),
                       cover_image=reel_data.get("cover_image", ""),
                       author=reel_data.get("author", ""),
@@ -1084,7 +1093,9 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
                     cur_dur = int(meta.get("duration") or 0)
                     orig_dur = int(orig_meta.get("duration") or 0)
                     duration_ok = is_explicit or (orig_dur > 0 and (cur_dur == 0 or orig_dur >= max(int(cur_dur * 1.2), cur_dur + 120)))
-                    if not orig_meta.get("unavailable") and duration_ok:
+                    if (not orig_meta.get("unavailable") and duration_ok and outbound.classify(
+                            authenticated=bool(orig_meta.get("used_cookies_or_auth")), anonymous=True,
+                            availability=orig_meta.get("availability")) == "public"):
                         orig_info = {
                             "url": orig_url,
                             "title": orig_meta.get("title") or "",
@@ -1109,7 +1120,8 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
         # What the frames show and the speech does not say (optional OCR, app/parsers/screen.py).
         screen = await screen_notes(url, meta, transcript.text) if transcript and transcript.status == "ok" else ""
         screen_part = f"\n\n{screen}" if screen else ""
-        parsed.update(kind="youtube", source_type="youtube",
+        parsed.update(kind="youtube", used_cookies_or_auth=bool(meta.get("used_cookies_or_auth")),
+                      source_type="youtube",
                       transcript_status=transcript.status if transcript else "",
                       transcript_reason=transcript.reason if transcript else "",
                       screen_text=screen,
@@ -1123,14 +1135,16 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
                       raw_html=meta.get("raw_html") or "")
     elif is_bilibili_url(url):
         bili_data = await parse_bilibili_video(url)
-        parsed.update(kind="bilibili", source_type="bilibili",
+        parsed.update(kind="bilibili", used_cookies_or_auth=bool(bili_data.get("used_cookies_or_auth")),
+                      source_type="bilibili",
                       content_raw=bili_data.get("content_raw", ""),
                       cover_image=bili_data.get("cover_image", ""),
                       author=bili_data.get("author", ""),
                       title=bili_data.get("title", "Bilibili 影片"))
     elif is_threads_url(url):
         threads_data = await parse_threads_page(url)
-        parsed.update(kind="threads", source_type="threads",
+        parsed.update(kind="threads", used_cookies_or_auth=bool(threads_data.get("used_cookies_or_auth")),
+                      source_type="threads",
                       url=threads_data.get("url") or url,
                       content_raw=threads_data.get("content_raw", ""),
                       cover_image=threads_data.get("cover_image", ""),
@@ -1142,7 +1156,8 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
         page_data = await parse_web_page(url)
         # The bookmarklet sends what the user's browser shows. Prefer it: the server's
         # own fetch may only reach a login wall ("未知標題").
-        parsed.update(kind="web", source_type="reel" if short_video else "web",
+        parsed.update(kind="web", used_cookies_or_auth=bool(page_data.get("used_cookies_or_auth")),
+                      source_type="reel" if short_video else "web",
                       content_raw=page_data.get("content_raw", ""),
                       cover_image=page_data.get("cover_image", ""),
                       author=page_data.get("author", ""),
@@ -1178,14 +1193,14 @@ async def run_pipeline(content_input: str, manual_category: Optional[str] = None
                        page_title: str = "", page_description: str = "",
                        as_note: bool = False, saved: Optional[Dict[str, Any]] = None,
                        user_note: str = "", intent: str = "read",
-                       target_project: str = "") -> Dict[str, Any]:
+                       target_project: str = "", browser_supplied: bool = False) -> Dict[str, Any]:
     """_run_pipeline, with one line per analysis written to the analysis trace (app/analysis_trace.py)."""
-    with analysis_trace.trace(content_input, origin, is_sub_task, prompt_version(),
+    with outbound.capture_session(), analysis_trace.trace(content_input, origin, is_sub_task, prompt_version(),
                               (settings.ANALYSIS_DEPTH or "").strip() or "standard") as current:
         item = await _run_pipeline(content_input, manual_category=manual_category, is_sub_task=is_sub_task,
                                    origin=origin, page_title=page_title, page_description=page_description,
                                    as_note=as_note, saved=saved, user_note=user_note, intent=intent,
-                                   target_project=target_project)
+                                   target_project=target_project, browser_supplied=browser_supplied)
         current.item_id = item.get("id") if isinstance(item, dict) else None
         return item
 
@@ -1195,13 +1210,24 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                         page_title: str = "", page_description: str = "",
                         as_note: bool = False, saved: Optional[Dict[str, Any]] = None,
                         user_note: str = "", intent: str = "read",
-                        target_project: str = "") -> Dict[str, Any]:
+                        target_project: str = "", browser_supplied: bool = False) -> Dict[str, Any]:
     """Fetch, analyse and save one link or note.
 
     With no AI connected (a fresh install) nothing is sent to any AI: the item is saved with
     its title, address, cover and fetched text, tagged NOT_ANALYSED_TAG. `saved` is such an
     item being analysed later: its stored content is analysed, nothing is fetched again.
     """
+    from app.digest_burn import is_url_burned
+
+    def _drop_pending_radar_stub(src_u: str) -> None:
+        if origin != "radar" or not src_u:
+            return
+        from app.database import delete_item, find_item_by_same_page
+
+        stub_row = find_item_by_same_page(src_u)
+        if stub_row and stub_row.get("analysis_status") == "pending":
+            delete_item(stub_row["id"])
+
     # 1. Fetch available categories
     cat_rows = get_all_categories()
     category_names = [c["name"] for c in cat_rows]
@@ -1237,6 +1263,12 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
     if saved is not None:
         # Kept earlier without analysis: analyse what is stored. Fetching again could come
         # back with an error page and replace the text that is already here.
+        if not outbound.visible(saved):
+            return saved
+        capture = outbound.access(saved["id"])
+        if capture is None:
+            return saved
+        outbound.allow_capture(capture, saved["id"])
         url = saved["url"]
         source_type = saved.get("source_type") or "web"
         content_raw = saved.get("content_raw") or ""
@@ -1279,9 +1311,19 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             # N-1: pass pre-fetch cloud eligibility down to parse_url / parse_video_reel so private/user_note
             # reels NEVER upload storyboard frames or audio to cloud during parsing.
             pre_fetch_cloud_ok = (pre_fetch_privacy is not None and not pre_fetch_privacy.is_private and not user_note)
-        parsed = await parse_url(
-            detected_url, page_title=page_title, page_description=page_description, cloud_ok=pre_fetch_cloud_ok
-        )
+        # Browser-provided title/description can come from a signed-in page: block cloud
+        # multimodal uploads BEFORE parse_url / parse_video_reel runs.
+        browser_supplied = browser_supplied or bool(page_title or page_description)
+        if browser_supplied and not outbound.permits("private"):
+            pre_fetch_cloud_ok = False
+        from app.parsers.cookie_manager import track_fetch_auth
+        with track_fetch_auth() as auth:
+            parsed = await parse_url(
+                detected_url, page_title=page_title, page_description=page_description, cloud_ok=pre_fetch_cloud_ok
+            )
+        # Browser-provided text can come from a signed-in page even when
+        # our own anonymous request only returns a login wall.
+        authenticated = auth.is_set() or bool(parsed.get("used_cookies_or_auth"))
         kind = parsed["kind"]
         url = parsed["url"]
         source_type = parsed["source_type"]
@@ -1305,7 +1347,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             "youtube_availability": parsed.get("availability"),
             "pre_fetch_privacy": pre_fetch_privacy,
         }
-        if kind == "web" and not (page_title or page_description or user_note):
+        if kind == "web" and not (page_title or page_description or user_note or authenticated):
             # A 404, a 410 or no such domain will not open later either: say so, save nothing.
             # Sent from the browser (bookmarklet), the page did open there: a private repository.
             dead = page_message(url, parsed.get("http_status"), parsed.get("fetch_error") or "")
@@ -1315,6 +1357,38 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         if kind in BLOCK_CHECKED_KINDS:
             blocked = detect_blocked_page(content_raw, parsed.get("http_status"))
 
+        capture = outbound.classify(
+            browser=browser_supplied, authenticated=authenticated,
+            anonymous=not blocked and not parsed.get("fetch_error") and (
+                parsed.get("http_status") == 200 if kind == "web" else bool(content_raw)),
+            availability=parsed.get("availability"),
+        )
+        if not outbound.permits(capture):
+            # Keep the page locally, outside automatic analysis/retries,
+            # cloud embeddings, native video calls and entity fan-out.
+            reason = reason_text(blocked, parsed.get("http_status")) if blocked else ""
+            record = {
+                "url": url, "source_type": source_type, "origin": origin,
+                "title_l1": default_title, "category_name": manual_category or "Inbox",
+                "summary_l1": "僅存本機，未交給 AI 分析。" + reason + (page_description or ""),
+                "content_raw": content_raw or description,
+                "user_note": user_note, "author": author, "cover_image": cover_image,
+                "analysis_status": "private", "tech_tags": [], "deep_analysis": "",
+            }
+            if origin in ("radar", FANOUT_ORIGIN) and is_url_burned(url, repo_level=origin == FANOUT_ORIGIN):
+                _drop_pending_radar_stub(url)
+                return {}
+            if capture == "unknown" and blocked:
+                platform = NO_PUBLIC_TEXT.get((content_raw or "").strip()) if blocked == "no_public_text" else None
+                if platform:
+                    record.update(no_public_text_fields(url, platform, default_title))
+                else:
+                    record.update(title_l1=_title_from_url(url),
+                                  summary_l1=f"{FETCH_FAILED_TAG}{reason}，只存本機，未交給 AI。",
+                                  deep_analysis=f"> ⚠️ 擷取失敗：{reason}。未能確認公開內容，未交給 AI。")
+            record["id"] = await asyncio.to_thread(save_item, record, capture=capture)
+            return record
+        outbound.allow_capture(capture)
         if blocked:
             # Never analyse an error page as if it were the article (2026-11-07: X's
             # "enable JavaScript" page came back as a confident, invented deep analysis).
@@ -1384,7 +1458,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 f"{content_block}\n\n"
                 "請依據規範輸出結構化 JSON：\n"
                 "- 若影片畫面（如 Hugging Face Model Card 截圖、開源卡片、論文）或說明中有提及具體開源專案/AI 模型/工具/GitHub 倉庫（如萬物定位大模型 LocateAnything 等），請務必將 is_composite 設為對應值，並於 sub_entities 完整抽離所有專案/模型（支援 Hugging Face 或 GitHub 標準網址）！\n"
-                f"- deep_analysis 的重點要收錄它的架構、規格參數與核心機制；若是 AI 模型，加上收合區「{hardware_label()}」。\n"
+                f"- deep_analysis 的重點要收錄它的架構、規格參數與核心機制；若是 AI 模型，加上收合區「{hardware_label() if not settings.PROTECT_CLOUD_INPUTS else '硬體需求'}」。\n"
                 "- 嚴禁批判內容缺乏技術價值，請專注於內容本體的精華提煉。"
                 f"{_user_note_prompt_block(user_note)}"
             )
@@ -1612,6 +1686,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         first_line = clean_input.splitlines()[0].strip() if clean_input.splitlines() else "隨手筆記"
         default_title = first_line[:30]
 
+        capture = "public"  # Text entered directly, not a fetched login page.
+        outbound.allow_capture(capture)
         primary = get_primary_provider()
         note_block = _wrap_xml("user_note", content_raw[:12000])
         prompt = (
@@ -1698,17 +1774,6 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         else None
     )
 
-    from app.digest_burn import is_url_burned
-
-    def _drop_pending_radar_stub(src_u: str) -> None:
-        if origin != "radar" or not src_u:
-            return
-        from app.database import delete_item, find_item_by_same_page
-
-        stub_row = find_item_by_same_page(src_u)
-        if stub_row and stub_row.get("analysis_status") == "pending":
-            delete_item(stub_row["id"])
-
     social_appendix_url = ""
     if single_repo_sub:
         target_repo_url = normalize_canonical_url(single_repo_sub["canonical_url"])
@@ -1744,7 +1809,9 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 existing_repo["eval_track"] = eval_track_val or existing_repo.get("eval_track", "")
                 if existing_repo.get("agent_status") in (None, "", "none"):
                     existing_repo["agent_status"] = agent_status_val
-            saved_existing_id = save_item(existing_repo)
+            prior = outbound.access(existing_repo["id"])
+            merged_capture = capture if prior == "public" else prior or "unknown"
+            saved_existing_id = save_item(existing_repo, capture=merged_capture)
             existing_repo["id"] = saved_existing_id
             save_citation({
                 "source_parent_id": saved_existing_id,
@@ -1799,7 +1866,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             _drop_pending_radar_stub(social_appendix_url or url)
             return {}
 
-    item_id = save_item(item_record)
+    item_id = save_item(item_record, capture=capture)
     item_record["id"] = item_id
 
     if social_appendix_url:
@@ -1921,6 +1988,8 @@ async def analyse_saved_item(item: Dict[str, Any]) -> Dict[str, Any]:
     same as collecting it again. Raises what run_pipeline() raises when the AI fails; the
     item then stays as it was.
     """
+    if item.get("analysis_status") == "private" and not outbound.permits("private"):
+        return item
     content = item.get("content_raw") or ""
     refetch = not content.strip() or (item.get("source_type") in BLOCK_CHECKED_KINDS and bool(detect_blocked_page(content)))
     if refetch and str(item.get("url") or "").startswith(("http://", "https://")):

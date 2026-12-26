@@ -113,11 +113,15 @@ SPECS: Tuple[Spec, ...] = (
     Spec("BRAIN_NUM_CTX", "brain", "本機模型上下文長度（token）", "int", minimum=2048, maximum=131072,
          help="傳給 Ollama 的 num_ctx。太小會截掉引用的文獻；越大越吃顯示卡記憶體。"),
 
+    Spec("MCP_ENABLED", "profile", "允許外部 AI（MCP）存取收藏", "bool",
+         help="打開後，連上的外部 AI 可以讀到你全部的收藏，包含要登入才看得到的頁面。"),
+    Spec("PROTECT_CLOUD_INPUTS", "profile", "雲端分析隱藏背景和硬體", "bool",
+         help="關閉後，背景和硬體可能會交給你設定的 AI。新庫預設不外送登入或來源不明的收藏。升級前已有收藏的庫沿用原本的 AI 用法。"),
     Spec("USER_BACKGROUND", "profile", "使用者背景", "text",
          help="給 AI 分析參考的身分、專長與手上的專案，例如「資料工程師，在做個人記帳 App」。"
               "工程與工具類內容的「我可以怎麼用」會貼合這個背景；留空就只寫一般用法。"),
     Spec("LOCAL_HARDWARE", "profile", "本機硬體", "text",
-         help="例如「Ryzen 7 / RTX 4070 12GB / 32GB RAM」。分析 AI 模型時會評估能否在這台機器上跑；"
+         help="例如「8 核心處理器、12 GB 顯示卡」。分析 AI 模型時會評估能否在這台機器上跑；"
               "留空就只寫 8、16、24 GB 顯存各能不能跑。"),
     Spec("ANALYSIS_DEPTH", "profile", "分析深度", "choice",
          choices=(("standard", "標準"),
@@ -161,16 +165,16 @@ SPECS: Tuple[Spec, ...] = (
          help="選填：指定本機 OmniKit 倉庫資料夾，用於背景 L0/L1 工具評估；留空會自動偵測，找不到則改用輕量本機評估。"),
 
     # Whether a feature that is still being worked on shows in the app, on every device.
-    # Display only: nothing in the background reads these (the radar has its own toggle).
+    # Display and API access: nothing in the background reads these (the radar has its own toggle).
     Spec("EXPERIMENT_RADAR", "labs", "探索", "bool",
          help="在側欄顯示探索。只決定介面上看不看得到；背景檢查由探索自己的啟用開關決定。"),
     Spec("EXPERIMENT_WATCH", "labs", "專案監看", "bool",
-         help="在側欄顯示專案監看。只決定介面上看不看得到；已加入的專案仍會和探索找到的內容比對。"),
+         help="在側欄顯示專案監看。關閉時停用監看 API；已加入的專案仍會和探索找到的內容比對。"),
     Spec("EXPERIMENT_DAILY_REVIEW", "labs", "每日回顧", "bool",
          help="在側欄顯示每日回顧。它沒有背景工作。"),
     Spec("EXPERIMENT_EVAL", "labs", "待決評估", "bool",
-         help="在手機底部列與側欄顯示「待決」，收藏選單也多一項「送去評估」。只決定介面上看不看得到："
-              "agent 已送來的評估仍會完成，通知裡的連結也打得開。"),
+         help="在手機底部列與側欄顯示「待決」，收藏選單也多一項「送去評估」。關閉時停用評估 API，"
+              "agent 已送來的評估仍會完成。"),
 )
 
 SPEC_BY_KEY: Dict[str, Spec] = {spec.key: spec for spec in SPECS}
@@ -378,7 +382,7 @@ def restore_baseline() -> None:
 
 
 def save(values: Optional[Dict[str, Any]] = None, reset: Iterable[str] = (), action: str = "set",
-         system: bool = False) -> List[str]:
+         system: bool = False, *, cloud_consent: bool = False) -> List[str]:
     """Validate, store and apply. `reset` drops the app's value so .env/default applies again.
 
     `system` lets OmniKeep itself write the generated settings (the push key pair),
@@ -414,11 +418,30 @@ def save(values: Optional[Dict[str, Any]] = None, reset: Iterable[str] = (), act
         if new_url != settings.OPENAI_BASE_URL.rstrip("/") and settings.OPENAI_API_KEY and not key_decided:
             # The saved key must not silently travel to a host it was never issued for.
             errors["OPENAI_API_KEY"] = "更換 API 位址時，請一併重新輸入 API 金鑰"
+    from app import outbound
+    destinations = {}
+    for name, field in outbound.LEGACY.items():
+        new_credential = name == "llm" and typed.get("OPENAI_API_KEY") and not settings.OPENAI_API_KEY
+        if field in typed or field in reset or new_credential:
+            old = getattr(settings, field)
+            url = typed.get(field, baseline_value(SPEC_BY_KEY[field]) if field in reset else old)
+            if url:
+                try:
+                    outbound.confirm(url, cloud_consent or system, None if new_credential else old)
+                    destinations[name] = url
+                except ValueError as exc:
+                    errors[field] = str(exc)
+    if typed.get("GEMINI_API_KEYS"):
+        if not settings.gemini_keys and not (cloud_consent or system):
+            errors["GEMINI_API_KEYS"] = outbound.CONSENT
+        destinations["gemini"] = outbound.GEMINI
     if errors:
         raise SettingsError(errors)
 
     now = _now()
     with _lock, closing(get_db_connection()) as conn, conn:
+        for name, url in destinations.items():
+            outbound.pin(conn, name, url)
         for key, value in typed.items():
             spec = SPEC_BY_KEY[key]
             stored = _serialize(spec, value)

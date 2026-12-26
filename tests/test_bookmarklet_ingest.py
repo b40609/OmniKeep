@@ -43,23 +43,22 @@ async def _run(provider_result, **hints):
     return item, provider.generate_json
 
 
-# The server got no text, so the analysis may only use what the browser saw, and says so
-# (app/parsers/blocked.py, 2026-11-07).
-async def test_browser_view_rescues_a_login_walled_page():
+async def test_browser_capture_stays_local_on_upgrade(monkeypatch):
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     item, generate = await _run({}, page_title="會員限定：Rust 非同步實戰", page_description="從 Tokio 到 io_uring 的效能比較")
-    prompt = generate.await_args.args[0]
+    generate.assert_not_awaited()
     saved = get_item_by_id(item["id"])
     assert saved["title_l1"] == "會員限定：Rust 非同步實戰"
-    assert saved["summary_l1"] == pipeline.METADATA_ONLY_TAG + "從 Tokio 到 io_uring 的效能比較"
-    assert "標題：會員限定：Rust 非同步實戰" in prompt
-    assert "描述：從 Tokio 到 io_uring 的效能比較" in prompt
-    assert "未能擷取到網頁內文" not in prompt
+    assert saved["summary_l1"].endswith("從 Tokio 到 io_uring 的效能比較")
+    assert saved["analysis_status"] == "private"
 
 
-async def test_ai_analysis_still_wins_over_the_hints():
-    item, _ = await _run({"title_l1": "AI 標題", "summary_l1": "AI 摘要"}, page_title="瀏覽器標題",
+async def test_analysis_never_replaces_private_browser_hints(monkeypatch):
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
+    item, generate = await _run({"title_l1": "AI 標題", "summary_l1": "AI 摘要"}, page_title="瀏覽器標題",
                          page_description="瀏覽器描述")
-    assert (item["title_l1"], item["summary_l1"]) == ("AI 標題", pipeline.METADATA_ONLY_TAG + "AI 摘要")
+    generate.assert_not_awaited()
+    assert item["title_l1"] == "瀏覽器標題" and item["summary_l1"].endswith("瀏覽器描述")
 
 
 async def test_without_hints_there_is_nothing_to_analyse():
@@ -96,3 +95,11 @@ async def test_a_note_with_one_address_is_saved_as_the_note_not_as_that_page():
     saved = get_item_by_id(item["id"])
     assert saved["source_type"] == "snippet"
     assert saved["content_raw"] == text
+
+
+async def test_new_browser_capture_is_kept_off_cloud():
+    item, generate = await _run({}, page_title="Synthetic private title", page_description="synthetic description")
+    generate.assert_not_awaited()
+    assert item["analysis_status"] == "private"
+    assert item["title_l1"] == "Synthetic private title"
+    assert "synthetic description" in item["summary_l1"]

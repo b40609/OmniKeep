@@ -24,7 +24,7 @@ def _create_test_item(origin: str, title: str, is_read: int = 0, is_starred: int
         "origin": origin,
         "is_read": is_read,
         "is_starred": is_starred,
-    })
+    }, capture="public")
     # Store embedding for vector retrieval in testing
     emb = _deterministic_local_embedding(f"{title} AI 架構 測試", dim=256)
     store_item_embedding(item_id, emb)

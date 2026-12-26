@@ -582,6 +582,21 @@ def init_db():
             updated_at TEXT NOT NULL
         )
     """)
+    from app import outbound
+    outbound.snapshot(cursor)
+    is_existing = outbound.existing_library(cursor)
+    # Pin the previous policy exactly once for pre-existing libraries, matching capture_v1.
+    # The markers also make a later explicit reset to the safer default durable.
+    cursor.execute("INSERT OR IGNORE INTO ai_meta (key, value, updated_at) "
+                   "VALUES ('cloud_privacy_v1', '1', CURRENT_TIMESTAMP)")
+    if cursor.rowcount and is_existing:
+        cursor.execute("INSERT OR IGNORE INTO app_settings (key, value, updated_at) "
+                       "VALUES ('PROTECT_CLOUD_INPUTS', 'false', CURRENT_TIMESTAMP)")
+    cursor.execute("INSERT OR IGNORE INTO ai_meta (key, value, updated_at) "
+                   "VALUES ('mcp_access_v1', '1', CURRENT_TIMESTAMP)")
+    if cursor.rowcount and is_existing:
+        cursor.execute("INSERT OR IGNORE INTO app_settings (key, value, updated_at) "
+                       "VALUES ('MCP_ENABLED', 'true', CURRENT_TIMESTAMP)")
     # 29. Requests and tokens OmniKeep sent per connection per local day (app/ai_usage.py),
     #     so the settings page can show what is left of a free tier's allowance.
     cursor.execute("""
@@ -750,13 +765,13 @@ def delete_category(name: str) -> bool:
 
 # ── Items DAO ───────────────────────────────────────────────────
 
-def save_item(item_data: Dict[str, Any]) -> str:
+def save_item(item_data: Dict[str, Any], *, capture: str = "unknown") -> str:
     with closing(get_db_connection()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        return _save_item(conn, item_data)
+        return _save_item(conn, item_data, capture)
 
 
-def _save_item(conn, item_data: Dict[str, Any]) -> str:
+def _save_item(conn, item_data: Dict[str, Any], capture: str = "unknown") -> str:
     cursor = conn.cursor()
 
     # Check if url already exists to preserve and return the true existing item id
@@ -839,6 +854,8 @@ def _save_item(conn, item_data: Dict[str, Any]) -> str:
         # An existing row keeps its own archived_at: the update above leaves it alone.
         item_data.get("archived_at") or (now if item_data.get("is_read") else None),
     ))
+    from app import outbound
+    outbound.remember(conn, item_id, capture)
     return item_id
 
 def save_item_if_new(item_data: Dict[str, Any]) -> Optional[str]:
@@ -1583,6 +1600,7 @@ def _delete_item_rows_in_tx(conn: sqlite3.Connection, item_id: str, has_vec: boo
     )
     conn.execute("UPDATE ingest_tasks SET item_id = NULL WHERE item_id = ?", (item_id,))
     conn.execute("UPDATE items SET merged_into_id = '' WHERE merged_into_id = ?", (item_id,))
+    conn.execute("DELETE FROM ai_meta WHERE key=?", ("capture:" + item_id,))
     deleted = conn.execute("DELETE FROM items WHERE id = ?", (item_id,)).rowcount > 0
     if deleted:
         _cleanup_radar_events_for_deleted_items(conn, {item_id})
@@ -2913,9 +2931,12 @@ def get_recent_taste_signals(days: int = 7) -> Dict[str, Any]:
           AND (i.category_name IS NULL OR i.category_name NOT IN ('生活娛樂', '迷因語錄', '美食', '旅遊', '隔離區'))
         ORDER BY i.created_at DESC LIMIT 20
     """, (f"-{days} days",))
+    from app import outbound
     positive_items = []
     for r in cursor.fetchall():
         d = dict(r)
+        if not outbound.visible(d, db=conn):
+            continue
         try:
             d["tech_tags"] = json.loads(d["tech_tags"]) if d["tech_tags"] else []
         except Exception:
@@ -2935,6 +2956,8 @@ def get_recent_taste_signals(days: int = 7) -> Dict[str, Any]:
     negative_items = []
     for r in cursor.fetchall():
         d = dict(r)
+        if not outbound.visible(d, db=conn):
+            continue
         try:
             d["tech_tags"] = json.loads(d["tech_tags"]) if d["tech_tags"] else []
         except Exception:

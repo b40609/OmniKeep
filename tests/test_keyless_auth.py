@@ -30,7 +30,9 @@ def test_keyless_clients_get_the_hook_and_real_keys_do_not():
         auth = client_auth(key)
         assert auth["api_key"] == PLACEHOLDER_KEY
         assert _drop_placeholder_auth in auth["http_client"].event_hooks["request"]
-    assert client_auth("sk-test-1234567890") == {"api_key": "sk-test-1234567890"}
+    auth = client_auth("synthetic")
+    assert _drop_placeholder_auth not in auth["http_client"].event_hooks["request"]
+    assert not auth["http_client"].follow_redirects
 
 
 def test_real_key_is_sent_as_bearer():
@@ -42,12 +44,13 @@ def test_real_key_is_sent_as_bearer():
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-            client = AsyncOpenAI(base_url="https://gateway.test/v1", max_retries=0, http_client=http,
-                                 **client_auth("sk-test-1234567890"))
+            auth = client_auth("synthetic")
+            client = AsyncOpenAI(base_url="https://gateway.test/v1", max_retries=0,
+                                 http_client=http, api_key=auth["api_key"])
             await client.models.list()
 
     asyncio.run(run())
-    assert seen == ["Bearer sk-test-1234567890"]
+    assert seen == ["Bearer synthetic"]
 
 
 def test_keyless_provider_uses_the_placeholder():

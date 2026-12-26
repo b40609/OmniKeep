@@ -22,7 +22,17 @@ function sessionStorageGet() {
 
 const problem = computed(() => summarizeServiceStatus(status.value))
 
-const visible = computed(() => problem.value && problem.value.text !== dismissed.value)
+const visible = computed(() => {
+  if (!problem.value || problem.value.text === dismissed.value) return false
+  if (problem.value.tab !== 'wizard') return true
+  // A deliberate no-AI session is healthy. Avoid a late banner moving the list.
+  if (ui.showSetupWizard) return false
+  try {
+    return !sessionStorage.getItem('omnikeep-setup-later')
+  } catch {
+    return true
+  }
+})
 
 async function refresh() {
   try {

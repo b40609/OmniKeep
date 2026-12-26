@@ -6,6 +6,7 @@ Discovers in-database duplicates, direct competitors, and superior alternatives 
 import logging
 import re
 from typing import Dict, Any, List, Optional
+from app import outbound
 from app.vector import search_hybrid
 from app.database import save_citation
 from app.providers import get_primary_provider
@@ -63,16 +64,16 @@ async def detect_competitors_and_alternatives(
     query = " ".join(query_words).strip() or clean_title
 
     try:
-        candidates = await search_hybrid(query, limit=6)
+        candidates = await search_hybrid(query, limit=6, usable_only=True)
     except Exception as e:
         logger.debug(f"[CompetitorDetector] search_hybrid failed: {e}")
         return None
 
-    # Filter out current item and empty entries
+    # Filter out current item, private items and empty entries
     valid_candidates = []
     for c in candidates:
         c_id = c.get("id")
-        if not c_id or c_id == item_id:
+        if not c_id or c_id == item_id or not outbound.visible(c):
             continue
         c_title = (c.get("title_l1") or "").strip()
         if not c_title or c_title in ("未命名項目", "未命名專案"):
@@ -99,7 +100,7 @@ async def detect_competitors_and_alternatives(
 
     try:
         active_provider = provider or get_primary_provider()
-        res = await active_provider.generate_json(prompt, "你是一位嚴格客觀的系統架構選型評審官。")
+        res = await outbound.run(valid_candidates, active_provider.generate_json, prompt, "你是一位嚴格客觀的系統架構選型評審官。")
         if isinstance(res, dict) and res.get("has_relation"):
             rel_type = res.get("relation_type", "competitor")
             matched_idx = res.get("matched_candidate_index", 1)

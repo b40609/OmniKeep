@@ -646,9 +646,10 @@ async def test_provider(service: str = "analysis", connection_id: str = "") -> D
     try:
         return await call_service("POST", f"/api/settings/check/{service}", json_body={"values": {}}, timeout=90.0)
     except ServiceUnavailable:
-        from app.connection_checks import run_check
+        from app.routers import settings as settings_router
         refresh_settings()
-        return {**await run_check(service, {}), "note": "OmniKeep 服務沒在跑，這次直接從本程式測試"}
+        return {**await settings_router.check_connection(service, settings_router.CheckRequest(values={})),
+                "note": "OmniKeep 服務沒在跑，這次直接從本程式測試"}
 
 
 # ── omnikeep_preview_setup / omnikeep_apply_setup ───────────────

@@ -5,8 +5,8 @@ the database or restarts services.
 
 Examples:
     python scripts/radar_metrics.py --days 7
-    python scripts/radar_metrics.py --db C:/Users/user/Desktop/OmniKeep/omnikeep.db --backtest
-    python scripts/radar_metrics.py --db C:/Users/user/Desktop/OmniKeep/omnikeep.db --gold gold.jsonl
+    python scripts/radar_metrics.py --db ./data/omnikeep.db --backtest
+    python scripts/radar_metrics.py --db ./data/omnikeep.db --gold gold.jsonl
 """
 
 from __future__ import annotations

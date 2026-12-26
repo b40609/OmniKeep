@@ -272,7 +272,7 @@ async def test_writing_tools_need_the_running_service(monkeypatch):
 
 def _agnes_connection(secret: str) -> int:
     from app import ai_connections
-    conn = ai_connections.create({"card": "agnes", "key": secret}, slot="analysis")
+    conn = ai_connections.create({"card": "agnes", "key": secret}, slot="analysis", cloud_consent=True)
     return conn.id
 
 
@@ -482,7 +482,7 @@ async def test_stdio_server_answers_a_tool_that_loads_the_pipeline():
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     params = StdioServerParameters(command=sys.executable, args=[os.path.join(root, "mcp_server.py"), "--profile", "setup"],
-                                   env={**os.environ, "OMNIKEEP_TESTING": "1"}, cwd=root)
+                                   env={**os.environ, "OMNIKEEP_TESTING": "1", "MCP_ENABLED": "true"}, cwd=root)
 
     async def run():
         with open(os.devnull, "w") as quiet:
@@ -503,8 +503,8 @@ async def test_stdio_server_answers_a_tool_that_loads_the_pipeline():
 async def test_ai_order_is_previewed_and_applied_to_the_analysis_slot(service):
     from app import ai_connections
 
-    first = ai_connections.create({"card": "agnes", "key": "sk-test-not-a-real-key-AAAA"}, slot="analysis")
-    second = ai_connections.create({"card": "agnes", "label": "Agnes 企業", "key": "wk-test-not-a-real-key-BBBB"})
+    first = ai_connections.create({"card": "agnes", "key": "sk-test-not-a-real-key-AAAA"}, slot="analysis", cloud_consent=True)
+    second = ai_connections.create({"card": "agnes", "label": "Agnes 企業", "key": "wk-test-not-a-real-key-BBBB"}, cloud_consent=True)
     answers = _first_answers(ai_order=[second.id, first.id])
 
     preview = await setup_flow.call_service("POST", "/api/setup/preview", json_body={"answers": answers})

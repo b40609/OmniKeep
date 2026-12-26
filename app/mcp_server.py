@@ -11,10 +11,14 @@ import json
 import uuid
 import sqlite3
 import argparse
+from contextlib import closing
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel.helper_types import ReadResourceContents
+from mcp.types import CallToolResult, GetPromptResult, PromptMessage, TextContent
 
+from app import outbound
 from app.config import settings
 from app.database import (
     get_items,
@@ -33,13 +37,64 @@ from app.logging_setup import configure_logging
 # that use them: a stdio server is started by every agent session and must come up
 # in about a second (docs/agent_setup_skill_design.md §7).
 
+# Single MCP access gate shared by stdio, SSE (/mcp) and Streamable HTTP (/mcp-http).
+MCP_OPEN_WHEN_DISABLED = frozenset({"omnikeep_open_settings"})
+MCP_DISABLED_MESSAGE = "外部 AI（MCP）目前尚未開啟。請先到 OmniKeep「設定 › 一般 › 外部 AI（MCP）」打開並確認後再試。"
+
+
+def _query_one(conn: sqlite3.Connection, sql: str):
+    try:
+        return conn.execute(sql).fetchone()
+    except sqlite3.Error:
+        return None
+
+
+def mcp_access_allowed() -> bool:
+    """True when external AI (MCP) is enabled for this library; takes effect immediately."""
+    from app import app_settings
+    baseline = bool(app_settings.baseline_value(app_settings.SPEC_BY_KEY["MCP_ENABLED"]))
+    try:
+        with closing(get_db_connection()) as conn:
+            row = _query_one(conn, "SELECT value FROM app_settings WHERE key = 'MCP_ENABLED'")
+            if row is not None:
+                return row[0] == "true"
+            if baseline:
+                return True
+            if _query_one(conn, "SELECT 1 FROM ai_meta WHERE key = 'mcp_access_v1'"):
+                return False
+            return outbound.existing_library(conn)
+    except sqlite3.Error:
+        return baseline
+
+
+class _GatedFastMCP(FastMCP):
+    """Single entry gate covering every registered tool, resource and prompt."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:  # type: ignore[override]
+        if name not in MCP_OPEN_WHEN_DISABLED and not mcp_access_allowed():
+            return CallToolResult(content=[TextContent(type="text", text=MCP_DISABLED_MESSAGE)], isError=True)
+        return await super().call_tool(name, arguments)
+
+    async def read_resource(self, uri):
+        if not mcp_access_allowed():
+            return [ReadResourceContents(content=MCP_DISABLED_MESSAGE, mime_type="text/plain")]
+        return await super().read_resource(uri)
+
+    async def get_prompt(self, name: str, arguments: dict[str, Any] | None = None):
+        if not mcp_access_allowed():
+            msg = PromptMessage(role="user", content=TextContent(type="text", text=MCP_DISABLED_MESSAGE))
+            return GetPromptResult(description=MCP_DISABLED_MESSAGE, messages=[msg])
+        return await super().get_prompt(name, arguments)
+
+
 # Initialize FastMCP Server
-mcp = FastMCP(
+mcp = _GatedFastMCP(
     "OmniKeep",
     dependencies=["pydantic", "sqlite3"]
 )
 
 # ── 1. Search Tool (Lean & Fast) ────────────────────────────────
+
 
 async def search_brain(
     query: str,
@@ -182,9 +237,9 @@ async def get_item_architecture(item_id: str) -> str:
 
     output.extend([
         "\n## ⚡ L1 白話核心痛點與價值",
-        item.get("summary_l1", ""),
+        item.get("summary_l1") or "",
         "\n## 📊 L2 深度技術架構與規格解構",
-        item.get("deep_analysis", "無深入分析內容。"),
+        item.get("deep_analysis") or "無深入分析內容。",
     ])
 
     counterpoints = item.get("community_counterpoints") or []
@@ -675,7 +730,7 @@ async def ask_brain_synthesis(topic: str, top_k: int = 5) -> str:
     Cross-reference multiple items in your brain related to a topic and generate
     a synthesized architectural comparison using AGNES 3.0's massive context window.
     """
-    items = get_items(query=topic, limit=min(top_k, 10))
+    items = [i for i in get_items(query=topic, limit=min(top_k, 10)) if outbound.visible(i)]
     if not items:
         return f"OmniKeep 裡沒有和「{topic}」有關的收藏，沒辦法寫跨篇綜述。"
 
@@ -708,7 +763,7 @@ async def ask_brain_synthesis(topic: str, top_k: int = 5) -> str:
     )
 
     try:
-        report = await primary.generate_text(prompt, system_prompt=system_prompt)
+        report = await outbound.run(items, primary.generate_text, prompt, system_prompt=system_prompt)
         return f"## OmniKeep 跨篇綜述：{topic}\n\n{report}"
     except Exception as e:
         return f"跨篇合成失敗：{str(e)}"
@@ -1345,9 +1400,14 @@ def main():
         from app.config import settings
         uvicorn.run("app.main:app", host=settings.HOST, port=settings.PORT)
     else:
-        # A separate process from the web service: load the keys saved in the app too.
+        # A separate process from the web service: run the same DB/settings/outbound
+        # migration as web startup so an unupgraded library works before Web starts.
+        from app.database import init_db
         from app.app_settings import apply_overrides
+        from app.ai_connections import migrate_legacy
+        init_db()
         apply_overrides()
+        migrate_legacy()
         _preload_before_stdin()
         mcp.run(transport="stdio")
 

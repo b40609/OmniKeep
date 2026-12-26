@@ -47,7 +47,7 @@ def test_dreampass_proposal_flow():
         "source_type": "web",
         "category_name": "Dev",
         "tech_tags": ["sqlite-vec", "vector", "ai"],
-    })
+    }, capture="public")
     item_id_2 = save_item({
         "url": "https://example.com/css-magic",
         "title_l1": "CSS 排版炫彩效果大全",
@@ -55,7 +55,7 @@ def test_dreampass_proposal_flow():
         "source_type": "web",
         "category_name": "Design",
         "tech_tags": ["css", "frontend"],
-    })
+    }, capture="public")
 
     # Positive signal on item 1 (star + boost), negative on item 2 (dampen)
     log_behavior_event("swipe_star", item_id=str(item_id_1))

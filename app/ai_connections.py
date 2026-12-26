@@ -462,6 +462,8 @@ def _insert(db, values: Dict[str, Any], origin: str = "") -> int:
     )
     if key:
         _store_fingerprint(db)
+    from app import outbound
+    outbound.pin(db, f"c{cur.lastrowid}", outbound.destination(values["kind"], values["base_url"], values["caps"]))
     return int(cur.lastrowid)
 
 
@@ -477,12 +479,29 @@ def _write(db, connection_id: int, values: Dict[str, Any]) -> None:
         if values["key"]:
             _store_fingerprint(db)
     params.append(connection_id)
+    from app import outbound
+    outbound.pin(db, f"c{connection_id}", outbound.destination(values["kind"], values["base_url"], values["caps"]))
     db.execute(f"UPDATE ai_connections SET {', '.join(sets)} WHERE id = ?", params)
 
 
-def create(data: Dict[str, Any], slot: Optional[str] = None) -> Connection:
+def confirm_destination(kind, base_url, caps, card, existing, consent):
+    from app import outbound
+    try:
+        url = outbound.destination(kind, base_url, caps)
+        previous = None
+        if existing and card == existing.card:
+            previous = outbound.destination(existing.kind, existing.base_url, existing.caps)
+            if not outbound.local(previous) and not outbound.is_pinned(existing.status_key, previous):
+                previous = None
+        outbound.confirm(url, consent, previous)
+    except ValueError as exc:
+        raise AIConfigError({"cloud_consent": str(exc)}) from exc
+
+
+def create(data: Dict[str, Any], slot: Optional[str] = None, *, cloud_consent: bool = False) -> Connection:
     """Save a new connection; `slot` also appends it to that slot's list."""
     values = _validate(data, None)
+    confirm_destination(values["kind"], values["base_url"], values["caps"], values["card"], None, cloud_consent)
     if slot is not None and slot not in SLOTS:
         raise AIConfigError({"slot": "沒有這個用途"})
     with _lock, closing(get_db_connection()) as db, db:
@@ -503,11 +522,12 @@ def create(data: Dict[str, Any], slot: Optional[str] = None) -> Connection:
     return get_connection(connection_id)
 
 
-def update(connection_id: int, data: Dict[str, Any]) -> Connection:
+def update(connection_id: int, data: Dict[str, Any], *, cloud_consent: bool = False) -> Connection:
     existing = get_connection(connection_id)
     if existing is None:
         raise KeyError(connection_id)
     values = _validate(data, existing)
+    confirm_destination(values["kind"], values["base_url"], values["caps"], values["card"], existing, cloud_consent)
     with _lock, closing(get_db_connection()) as db, db:
         _write(db, connection_id, values)
         if values["model"] != existing.model:
@@ -544,6 +564,7 @@ def delete(connection_id: int) -> bool:
         db.execute("DELETE FROM ai_meta WHERE key = ?", (f"{_MODEL_SWITCH_PREFIX}{int(connection_id)}",))
         gone = db.execute("DELETE FROM ai_connections WHERE id = ?", (int(connection_id),)).rowcount
         if gone:
+            db.execute("DELETE FROM ai_meta WHERE key=?", (f"outbound:c{connection_id}",))
             _audit(db, f"ai_connection:{connection_id}", "delete")
         _renumber(db)
     from app import ai_status
@@ -874,14 +895,13 @@ def migrated() -> bool:
 def migrate_legacy() -> bool:
     """Once per database: turn the flat AI settings into connections and slots.
 
-    Only what is configured becomes a connection. A fresh install with nothing for analysis gets the
-    services that need no account (STARTER_CARDS), so it can analyse right away without a sign-up
-    (2026-11-17, the owner: a newcomer should not have to register anywhere first). Returns True when
-    this call did the migration.
+    Only configured connections are migrated. An empty analysis or embedding
+    slot stays empty until the owner explicitly chooses a provider.
     """
-    starters = False
     from app.vector import remote_embedding_model
     with _lock, closing(get_db_connection()) as db, db:
+        from app import outbound
+        outbound.migrate(db)
         if db.execute("SELECT 1 FROM ai_meta WHERE key = ?", (META_MIGRATED,)).fetchone():
             return False
         if db.execute("SELECT COUNT(*) FROM ai_connections").fetchone()[0]:
@@ -934,7 +954,6 @@ def migrate_legacy() -> bool:
                 plan["embeddings"].append((ids["ollama"], settings.EMBEDDING_MODEL))
             if "openai" in ids and settings.OPENAI_API_KEY and _legacy_can_embed(openai_values["card"]):
                 plan["embeddings"].append((ids["openai"], remote_embedding_model()))
-            starters = not plan["analysis"]
             for slot, rows in plan.items():
                 for position, (connection_id, model) in enumerate(rows):
                     db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES (?, ?, ?, ?)",
@@ -942,37 +961,8 @@ def migrate_legacy() -> bool:
         db.execute("INSERT INTO ai_meta (key, value, updated_at) VALUES (?, ?, ?)", (META_MIGRATED, "1", _now()))
     if ids:
         logger.info("Moved the AI settings into %d connection(s): %s", len(set(ids.values())), ", ".join(sorted(ids)))
-    if starters:
-        _add_starters()
     _changed()
     return True
-
-
-# Services usable with no account and no key, primary first, from the 2026-11-17 tests with the real
-# analysis prompt: flm 5 s (60 a minute per IP), JarvisClaw 6 s, Kilo kilo-auto/free 35 s (200 an hour;
-# it keeps free prompts for training), OVHcloud 30 to 90 s (2 a minute). Their cards say who runs them
-# and what happens to the text. The chain moves one that keeps failing behind the others by itself.
-# Pollinations (1 reply / 45 s) is too tight to list.
-STARTER_CARDS = ("flm", "jarvisclaw", "kilo", "ovh")
-
-
-def _add_starters() -> None:
-    for card_id in STARTER_CARDS:
-        card = provider_catalog.card(card_id)
-        if card is None:
-            continue
-        try:
-            conn = create({"card": card_id}, slot="analysis")
-            # search by meaning too, when no local Ollama took that job (2026-11-18: OVHcloud's
-            # Qwen3-Embedding-8B finds as well as the best local model; 2 queries a minute, a
-            # search over that is matched by its words alone)
-            embedder = (card.get("caps") or {}).get("embedding_model")
-            if embedder and not slots()["embeddings"]:
-                with _lock, closing(get_db_connection()) as db, db:
-                    _put_slot(db, "embeddings", [(conn.id, embedder)])
-                _changed()
-        except Exception as exc:  # a card that changed shape must not stop the start-up
-            logger.warning("Could not add the no-account service %s (%s: %s)", card_id, type(exc).__name__, exc)
 
 
 # ── Keeping the flat settings and the connections in step ──────
@@ -1049,6 +1039,8 @@ def sync_from_settings(keys: Iterable[str]) -> None:
             connection_id = _by_origin(db, "legacy_ollama")
             url = (settings.OLLAMA_BASE_URL or "").strip().rstrip("/")
             if connection_id and url:
+                from app import outbound
+                outbound.pin(db, f"c{connection_id}", url)
                 db.execute("UPDATE ai_connections SET base_url = ?, enabled = 1, updated_at = ? WHERE id = ?",
                            (url, _now(), connection_id))
             elif connection_id:

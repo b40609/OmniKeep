@@ -233,7 +233,7 @@ function fmtSize(n?: number) {
           <div class="grid grid-cols-[1fr_2fr] gap-2">
             <input v-model="newName" placeholder="名稱（例如 MyProject）"
               class="rounded-lg border border-black/10 bg-white/80 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-black/10 dark:border-white/10 dark:bg-white/5" />
-            <input v-model="newPath" placeholder="資料夾完整路徑（例如 C:\Projects\MyProject）"
+            <input v-model="newPath" placeholder="請輸入要監看的資料夾完整路徑"
               class="rounded-lg border border-black/10 bg-white/80 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-black/10 dark:border-white/10 dark:bg-white/5" />
           </div>
           <div class="flex flex-wrap gap-1.5">

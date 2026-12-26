@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app import ai_connections  # noqa: E402
+from app import outbound  # noqa: E402
 from app.database import get_all_categories, get_db_connection, optimize_fts, update_item_field  # noqa: E402
 from app.pipeline import METADATA_ONLY_TAG, analysis_system_prompt, saved_item_prompt  # noqa: E402
 from app.providers import build_provider  # noqa: E402
@@ -49,7 +50,7 @@ def candidates(min_chars: int = 50) -> List[Dict[str, Any]]:
             f"SELECT * FROM items WHERE source_type NOT IN ({marks}) "
             "AND COALESCE(analysis_status, 'done') != 'pending' AND length(COALESCE(content_raw, '')) >= ? "
             "ORDER BY created_at DESC", (*SKIP_SOURCES, min_chars)).fetchall()
-    return [dict(r) for r in rows]
+        return [dict(r) for r in rows if outbound.visible(dict(r), db=db)]
 
 
 def write_backup(out: Path, items: List[Dict[str, Any]]) -> Path:
@@ -158,12 +159,12 @@ async def run(connection_id: int, out: Path, limit: Optional[int], concurrency: 
             prompt = build_prompt(item, categories)
             try:
                 try:
-                    result = await analyse(provider, prompt, system_prompt)
+                    result = await outbound.run(item, analyse, provider, prompt, system_prompt)
                 except Exception as first:
                     if fallback is None or not _rate_limited(first):
                         raise
                     stats["fallback"] = stats.get("fallback", 0) + 1
-                    result = await analyse(fallback, prompt, system_prompt)
+                    result = await outbound.run(item, analyse, fallback, prompt, system_prompt)
             except Exception as exc:
                 stats["failed"] += 1
                 in_a_row += 1

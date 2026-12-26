@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 
 import numpy as np
 
+from app import outbound
 from app.config import settings
 from app.database import get_db_connection, get_item_by_id
 from app.vector import (
@@ -97,8 +98,8 @@ def audit_embeddings() -> Dict[str, Any]:
         if actual != target:
             report["stale"].append(item_id)
     # Radar stubs awaiting analysis are indexed once analysed, like any new item.
-    report["missing"] = [i for i, item in items.items()
-                         if i not in indexed and item["analysis_status"] != "pending"]
+    excluded = ("pending",) if outbound.permits("private") else ("pending", "private")
+    report["missing"] = [i for i, item in items.items() if i not in indexed and item["analysis_status"] not in excluded]
     return report
 
 
@@ -140,9 +141,9 @@ async def reembed(item_ids: List[str], progress=lambda done, total: None) -> Dic
     in_a_row = 0
     for done, item_id in enumerate(item_ids, 1):
         item = get_item_by_id(item_id)
-        if item is None:
+        if item is None or not outbound.visible(item):
             continue
-        vec, model = await generate_embedding_with_model(item_embedding_text(item))
+        vec, model = await outbound.run(item, generate_embedding_with_model, item_embedding_text(item))
         if model != target:
             result["fell_back"] += 1
             in_a_row += 1
@@ -185,6 +186,7 @@ def pending_item_ids(limit: int = BACKFILL_BATCH) -> List[str]:
             rows = conn.execute(
                 """SELECT i.id FROM items i LEFT JOIN item_embeddings e ON e.item_id = i.id
                    WHERE COALESCE(i.analysis_status, '') != 'pending'
+                     AND (? OR COALESCE(i.analysis_status, '') != 'private')
                      AND NOT (
                          COALESCE(i.content_raw, '') = ''
                          AND COALESCE(i.deep_analysis, '') = ''
@@ -193,7 +195,7 @@ def pending_item_ids(limit: int = BACKFILL_BATCH) -> List[str]:
                      )
                      AND (e.item_id IS NULL OR e.model = ? OR (? AND e.model != ?))
                    ORDER BY i.created_at DESC LIMIT ?""",
-                (LOCAL_EMBEDDING_MODEL, int(other_models), target, limit)).fetchall()
+                (outbound.permits("private", conn), LOCAL_EMBEDDING_MODEL, int(other_models), target, limit)).fetchall()
         except Exception:  # no item_embeddings table yet: nothing has been indexed here
             return []
     return [r["id"] for r in rows]

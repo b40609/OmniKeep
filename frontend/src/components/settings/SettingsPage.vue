@@ -15,6 +15,7 @@ import AdvancedSection from './AdvancedSection.vue'
 import LabsSection from './LabsSection.vue'
 import { provideSettingsForm } from '@/composables/useSettingsForm'
 import { getApiKey } from '@/lib/api'
+import { MCP_ACCESS_NOTICE } from '@/lib/mcpAccess'
 import { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/settingsSections'
 import { useUiStore } from '@/stores/ui'
 
@@ -221,5 +222,14 @@ async function confirmLocalLogin() {
         <p class="set-text">另一個方法：在還登入著的裝置開啟「設定 › 收錄管道 › 手機登入」產生配對碼，在登入頁輸入配對碼也能登入。</p>
       </div>
     </ConfirmDialog>
+    <ConfirmDialog
+      :open="!!form.mcpEnablePending.value"
+      title="開啟外部 AI（MCP）存取？"
+      :description="`${MCP_ACCESS_NOTICE}你可以隨時在這裡關閉，關閉後會立刻生效。`"
+      confirm-label="確認開啟"
+      cancel-label="先不要"
+      @update:open="(shown: boolean) => { if (!shown) form.cancelMcpEnable() }"
+      @confirm="form.confirmMcpEnable"
+    />
   </div>
 </template>

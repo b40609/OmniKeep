@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
+from app import outbound
 from app.database import get_db_connection, get_interest_profile
 from app.vector import (
     LOCAL_EMBEDDING_MODEL,
@@ -252,7 +253,7 @@ async def load_interest_corpus_async(
     if not profile:
         return None
 
-    vec, actual_model = await generate_embedding_with_model(profile, is_query=False)
+    vec, actual_model = await outbound.run(outbound.Source("已啟用雷達的興趣設定"), generate_embedding_with_model, profile, is_query=False)
     expected_model = model or target_embedding_model()
     if actual_model == LOCAL_EMBEDDING_MODEL and expected_model != LOCAL_EMBEDDING_MODEL:
         logger.debug("[Radar:Pregate] Skipping profile anchor: real embedding model %s unavailable", expected_model)
@@ -290,7 +291,7 @@ async def score_candidates_with_embeddings(
     import httpx
 
     try:
-        vecs, actual_model = await generate_embeddings_batch(list(texts), is_query=False)
+        vecs, actual_model = await outbound.run(outbound.Source("公開雷達候選"), generate_embeddings_batch, list(texts), is_query=False)
     except (httpx.HTTPError, httpx.InvalidURL, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         logger.warning("[Radar:Pregate] Candidate batch embedding failed, degrading to keyword+tier: %s", e)
         return [None] * len(texts)

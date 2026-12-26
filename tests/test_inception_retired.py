@@ -55,6 +55,8 @@ def _seed_legacy_inception_row(enabled: int = 1, add_to_analysis: bool = True) -
                 "INSERT INTO ai_slots (slot, position, connection_id, model) VALUES ('analysis', ?, ?, '')",
                 (pos, conn_id),
             )
+        from app import outbound
+        outbound.migrate(db)
         return conn_id
 
 
@@ -73,13 +75,13 @@ def test_inception_is_removed_from_catalog_and_remote_export():
 
 def test_creating_a_new_inception_connection_is_rejected():
     with pytest.raises(ai_connections.AIConfigError) as exc:
-        ai_connections.create({"card": "inception", "key": "fake-new-key-0001"})
+        ai_connections.create({"card": "inception", "key": "fake-new-key-0001"}, cloud_consent=True)
     assert "card" in exc.value.errors
 
 
 def test_existing_inception_connection_can_still_be_managed_and_removed():
     conn_id = _seed_legacy_inception_row(enabled=1, add_to_analysis=True)
-    backup = ai_connections.create({"card": "requesty", "key": "fake-backup-key-0002"}, slot="analysis")
+    backup = ai_connections.create({"card": "requesty", "key": "fake-backup-key-0002"}, slot="analysis", cloud_consent=True)
 
     legacy = ai_connections.get_connection(conn_id)
     assert legacy is not None
@@ -109,7 +111,7 @@ def test_chain_falls_back_when_retired_inception_fails(
     monkeypatch, mode, expected_kind, expected_cd_min, expected_unusable_after_first
 ):
     conn_id = _seed_legacy_inception_row(enabled=1, add_to_analysis=True)
-    backup = ai_connections.create({"card": "requesty", "key": "fake-backup-key-0002"}, slot="analysis")
+    backup = ai_connections.create({"card": "requesty", "key": "fake-backup-key-0002"}, slot="analysis", cloud_consent=True)
     ai_status.forget()
     providers._limiters.clear()
     providers.reset_providers()
@@ -156,7 +158,8 @@ def test_chain_falls_back_when_retired_inception_fails(
             http_client=DefaultAsyncHttpxClient(transport=transport),
         )
 
-    result = asyncio.run(chain.generate_json("測試"))
+    from app import outbound
+    result = asyncio.run(outbound.run(outbound.Source("測試"), chain.generate_json, "測試"))
     assert result["title_l1"] == "備援成功"
     assert calls == ["api.inceptionlabs.ai", "router.requesty.ai"]
     status = ai_status.get(f"c{conn_id}")
@@ -172,7 +175,7 @@ def test_chain_falls_back_when_retired_inception_fails(
         monkeypatch.setattr(chain.members[0].provider.limiter, "_interval", 0.01)
         monkeypatch.setattr(chain.members[1].provider.limiter, "_min_interval", 0.01)
         monkeypatch.setattr(chain.members[1].provider.limiter, "_interval", 0.01)
-        result2 = asyncio.run(chain.generate_json("測試二"))
+        result2 = asyncio.run(outbound.run(outbound.Source("測試"), chain.generate_json, "測試二"))
         assert result2["title_l1"] == "備援成功"
         assert calls == ["api.inceptionlabs.ai", "router.requesty.ai"]
         assert ai_status.unusable(f"c{conn_id}") is True
@@ -182,7 +185,7 @@ def test_chain_falls_back_when_retired_inception_fails(
 
 
 def test_openai_provider_defaults_use_trace_calibrated_timeouts_and_no_sdk_retries():
-    cloud = ai_connections.create({"card": "requesty", "key": "fake-cloud-key-0001"})
+    cloud = ai_connections.create({"card": "requesty", "key": "fake-cloud-key-0001"}, cloud_consent=True)
     cloud_provider = providers.build_provider(cloud)
     assert isinstance(cloud_provider, OpenAICompatibleProvider)
     assert cloud_provider.max_retries == DEFAULT_MAX_RETRIES == 0
@@ -195,7 +198,7 @@ def test_openai_provider_defaults_use_trace_calibrated_timeouts_and_no_sdk_retri
     )
     assert cloud_provider.timeout.read == 360.0
 
-    keyless = ai_connections.create({"card": "kilo"})
+    keyless = ai_connections.create({"card": "kilo"}, cloud_consent=True)
     keyless_provider = providers.build_provider(keyless)
     assert isinstance(keyless_provider, OpenAICompatibleProvider)
     assert isinstance(keyless_provider.client.timeout, Timeout)
@@ -203,13 +206,13 @@ def test_openai_provider_defaults_use_trace_calibrated_timeouts_and_no_sdk_retri
     assert keyless_provider.client.max_retries == 0
     assert keyless_provider.client._client.timeout.read == 360.0
 
-    local = ai_connections.create({"card": "custom", "base_url": "http://127.0.0.1:8090/v1", "model": "local-model"})
+    local = ai_connections.create({"card": "custom", "base_url": "http://127.0.0.1:8090/v1", "model": "local-model"}, cloud_consent=True)
     local_provider = providers.build_provider(local)
     assert isinstance(local_provider, OpenAICompatibleProvider)
     assert local_provider.timeout.read == DEFAULT_LOCAL_READ_TIMEOUT == 900.0
     assert local_provider.client.max_retries == 0
 
-    proxy = ai_connections.create({"card": "freellmapi", "key": "fake-proxy-key-0001"})
+    proxy = ai_connections.create({"card": "freellmapi", "key": "fake-proxy-key-0001"}, cloud_consent=True)
     proxy_provider = providers.build_provider(proxy)
     assert isinstance(proxy_provider, OpenAICompatibleProvider)
     assert proxy_provider.timeout.read == DEFAULT_CLOUD_READ_TIMEOUT == 360.0
@@ -242,7 +245,7 @@ def _timeout_aware_transport(delays_by_host: dict[str, float], body_json: str, h
 
 def test_hung_host_times_out_once_and_pipeline_saves_via_backup():
     hung_id = _seed_legacy_inception_row(enabled=1, add_to_analysis=True)
-    ai_connections.create({"card": "requesty", "key": "fake-backup-key-0002"}, slot="analysis")
+    ai_connections.create({"card": "requesty", "key": "fake-backup-key-0002"}, slot="analysis", cloud_consent=True)
     ai_status.forget()
     providers._limiters.clear()
     providers.reset_providers()
@@ -323,7 +326,7 @@ def test_hung_host_times_out_once_and_pipeline_saves_via_backup():
 
 
 def test_slow_but_healthy_response_within_timeout_is_not_cut_off():
-    conn = ai_connections.create({"card": "requesty", "key": "fake-slow-key-0003"}, slot="analysis")
+    conn = ai_connections.create({"card": "requesty", "key": "fake-slow-key-0003"}, slot="analysis", cloud_consent=True)
     ai_status.forget()
     providers._limiters.clear()
     providers.reset_providers()
@@ -353,7 +356,8 @@ def test_slow_but_healthy_response_within_timeout_is_not_cut_off():
     )
 
     t0 = time.monotonic()
-    result = asyncio.run(provider.generate_json("慢一點但正常"))
+    from app import outbound
+    result = asyncio.run(outbound.run(outbound.Source("測試"), provider.generate_json, "慢一點但正常"))
     elapsed = time.monotonic() - t0
 
     assert result["title_l1"] == "慢回應完整通過"

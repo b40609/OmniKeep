@@ -507,6 +507,9 @@ async def transcribe_audio_stream(audio_path: str, *, cloud_ok: bool = True, hot
         try:
             with open(audio_path, "rb") as af:
                 try:
+                    from app import outbound
+                    await outbound.authorize_chat(getattr(provider, "client"), getattr(provider, "status_key"),
+                                                  getattr(provider, "base_url"))
                     resp = await provider.client.audio.transcriptions.create(
                         model="whisper-1",
                         file=af,
@@ -585,14 +588,12 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
             }
 
             def _download():
-                nonlocal used_cookies
                 try:
                     with PublicYoutubeDL(ydl_opts) as ydl:
                         return ydl.extract_info(url, download=True)
                 except Exception as e:
                     if "cookiesfrombrowser" in ydl_opts or "cookiefile" in ydl_opts:
                         logger.info(f"[Reel Analyzer] Download with session failed ({e}), retrying without session...")
-                        used_cookies = False
                         fallback_opts = {k: v for k, v in ydl_opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
                         with PublicYoutubeDL(fallback_opts) as ydl_fb:
                             return ydl_fb.extract_info(url, download=True)
@@ -646,11 +647,10 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
 
         tile_ok, audio_ok = await _run_thread(_ffmpeg_dual_stream)
 
-        # N-1: Under LAR, authenticated cookie downloads or caller-blocked URLs NEVER upload frames/audio to cloud
-        from app.local_ai.config import is_enabled as _lar_enabled
-        effective_cloud_ok = True if cloud_ok is None else bool(cloud_ok)
-        if _lar_enabled() and used_cookies:
-            effective_cloud_ok = False
+        from app import outbound
+        capture = outbound.classify(authenticated=used_cookies, anonymous=bool(info),
+                                    availability=info.get("availability"))
+        effective_cloud_ok = cloud_ok is not False and outbound.permits(capture)
 
         # 3. Parallel Multimodal Ingestion: Single Vision Call + Audio Transcript
         from app.local_ai.stt_worker import extract_stt_hotwords
@@ -658,7 +658,10 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
         vision_task = analyze_storyboard_vision(tile_path, cloud_ok=effective_cloud_ok) if tile_ok else asyncio.sleep(0, result="")
         audio_task = transcribe_audio_stream(audio_path, cloud_ok=effective_cloud_ok, hotwords=reel_hotwords) if audio_ok else asyncio.sleep(0, result="")
 
-        tasks = [asyncio.create_task(vision_task), asyncio.create_task(audio_task)]
+        with outbound.capture_session():
+            if effective_cloud_ok:
+                outbound.allow_capture(capture)
+            tasks = [asyncio.create_task(vision_task), asyncio.create_task(audio_task)]
         try:
             visual_content, audio_transcript = await asyncio.gather(*tasks)
         finally:
@@ -684,6 +687,7 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
 
         cover_image = info.get("thumbnail") or ""
         result = {
+            "used_cookies_or_auth": used_cookies or capture != "public",
             "url": url,
             "title": cleaned_title or "短影音情報",
             "content_raw": combined_raw.strip(),

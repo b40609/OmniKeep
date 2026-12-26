@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime
 from typing import List, Dict, Any
+from app import outbound
 from app.providers import get_provider
 
 
@@ -39,7 +40,7 @@ async def generate_radar_digest(item_ids: List[str], digest_type: str = "evening
     items_text_list = []
     for idx, iid in enumerate(item_ids, 1):
         item = get_item_by_id(iid)
-        if item and not item.get("archived_at"):  # an archived item is never digested
+        if item and not item.get("archived_at") and outbound.visible(item):  # archived or private items are never digested
             items.append(item)
             items_text_list.append(
                 f"[{idx}] {item['title_l1']} ({item['source_type']})\n"
@@ -60,7 +61,7 @@ async def generate_radar_digest(item_ids: List[str], digest_type: str = "evening
     # A failed write-up is neither saved nor announced. Stored, it would count as the digest
     # of its slot (the daily one is sent once a day) and be pushed as if it were the news.
     try:
-        report_md = await llm.generate_text(prompt, system_instruction)
+        report_md = await outbound.run(items, llm.generate_text, prompt, system_instruction)
     except Exception as e:
         logger.warning("[Radar:Digest] %s digest was not written (%s: %s)", digest_type, type(e).__name__, e)
         return {"success": False, "message": f"摘要產生失敗：{classify(e)['hint']}"}
@@ -75,7 +76,7 @@ async def generate_radar_digest(item_ids: List[str], digest_type: str = "evening
         "title": title,
         "digest_type": digest_type,
         "markdown_content": report_md,
-        "item_ids": item_ids
+        "item_ids": [it["id"] for it in items]
     })
 
     return {

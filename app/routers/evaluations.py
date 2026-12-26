@@ -3,14 +3,22 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.database import get_item_by_id
 from app.eval.runner import decide_evaluation, enqueue_evaluation_for_item, run_evaluation
 from app.eval.store import get_evaluation, get_evaluation_counts, list_evaluations
 
-router = APIRouter(prefix="/api", tags=["Evaluations"])
+from app.config import settings
+
+
+async def require_evaluations():
+    if not settings.EXPERIMENT_EVAL:
+        raise HTTPException(status_code=404, detail="實驗功能尚未開啟")
+
+
+router = APIRouter(prefix="/api", tags=["Evaluations"], dependencies=[Depends(require_evaluations)])
 
 
 class TriggerEvaluateRequest(BaseModel):
@@ -52,6 +60,9 @@ async def trigger_item_evaluation(item_id: str, req: Optional[TriggerEvaluateReq
     item = get_item_by_id(item_id)
     if not item:
         raise HTTPException(status_code=404, detail="找不到該收藏項目")
+    from app import outbound
+    if item.get("analysis_status") == "private" and not outbound.permits("private"):
+        raise HTTPException(status_code=409, detail="此收藏標記為僅存本機，無法送交雲端評估")
     body = req or TriggerEvaluateRequest()
     ev = enqueue_evaluation_for_item(
         item_id=item_id,

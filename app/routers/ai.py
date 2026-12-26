@@ -8,9 +8,9 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
-from app import ai_connections, ai_status, openrouter_oauth, provider_catalog
+from app import outbound, ai_connections, ai_status, openrouter_oauth, provider_catalog
 from app.ai_connections import AIConfigError
 from app.connection_checks import check_connection
 from app.openrouter_oauth import OpenRouterOAuthError
@@ -29,6 +29,7 @@ class ConnectionBody(BaseModel):
     max_concurrency: Optional[int] = None
     enabled: Optional[bool] = None
     slot: Optional[str] = None  # create only: also append to this slot
+    cloud_consent: StrictBool = False
 
 
 class SlotsBody(BaseModel):
@@ -43,6 +44,7 @@ class TestBody(BaseModel):
     key: Optional[str] = None
     extra_body: Optional[Dict[str, Any]] = None  # {} tests without the saved extra fields
     purpose: str = "chat"  # chat | embeddings
+    cloud_consent: StrictBool = False
 
 
 def _error(exc: AIConfigError) -> JSONResponse:
@@ -51,7 +53,7 @@ def _error(exc: AIConfigError) -> JSONResponse:
 
 
 def _given(body: BaseModel) -> Dict[str, Any]:
-    return {k: v for k, v in body.model_dump(exclude_unset=True).items() if k != "slot"}
+    return {k: v for k, v in body.model_dump(exclude_unset=True).items() if k not in ("slot", "cloud_consent")}
 
 
 def _overview() -> Dict[str, Any]:
@@ -75,7 +77,7 @@ async def list_connections():
 @router.post("/connections", status_code=201)
 async def create_connection(body: ConnectionBody):
     try:
-        conn = ai_connections.create(_given(body), slot=body.slot)
+        conn = ai_connections.create(_given(body), slot=body.slot, cloud_consent=body.cloud_consent)
     except AIConfigError as exc:
         return _error(exc)
     return {"connection": ai_connections.describe_connection(conn), **_overview()}
@@ -83,8 +85,11 @@ async def create_connection(body: ConnectionBody):
 
 @router.patch("/connections/{connection_id}")
 async def update_connection(connection_id: int, body: ConnectionBody):
+    existing = ai_connections.get_connection(connection_id)
+    if existing is None:
+        raise HTTPException(404, "找不到這條連線")
     try:
-        conn = ai_connections.update(connection_id, _given(body))
+        conn = ai_connections.update(connection_id, _given(body), cloud_consent=body.cloud_consent)
     except KeyError:
         raise HTTPException(404, "找不到這條連線")
     except AIConfigError as exc:
@@ -120,7 +125,8 @@ def _draft(saved: Optional[ai_connections.Connection], body: TestBody) -> Any:
     if not model:
         raise AIConfigError({"model": "請填模型名稱"})
     caps = dict(card.get("caps", {}))
-    caps.update(saved.caps if saved else {})
+    caps.update(saved.caps if saved and saved.card == card_id else {})
+    ai_connections.confirm_destination(kind, base_url, caps, card_id, saved, body.cloud_consent)
     if body.extra_body is not None:
         caps["extra_body"] = ai_connections.validate_extra_body(body.extra_body)
     else:
@@ -132,6 +138,16 @@ def _draft(saved: Optional[ai_connections.Connection], body: TestBody) -> Any:
                            caps=caps)
 
 
+async def _probe(draft, **kwargs):
+    url = outbound.destination(draft.kind, draft.base_url, draft.caps)
+    if draft.kind == "ollama" and kwargs.get("purpose") != "embeddings":
+        url += "/v1"
+    if url == outbound.GEMINI:
+        from app.connection_checks import GEMINI_OPENAI_URL
+        url = GEMINI_OPENAI_URL
+    return await outbound.run(outbound.Source("連線測試", draft=url), check_connection, draft, **kwargs)
+
+
 @router.post("/test")
 async def test_unsaved(body: TestBody):
     """Test values typed in the wizard or a new-connection form, before saving anything."""
@@ -139,7 +155,7 @@ async def test_unsaved(body: TestBody):
         draft = _draft(None, body)
     except AIConfigError as exc:
         return {"ok": False, "status": None, "message": next(iter(exc.errors.values())), "detail": ""}
-    return await check_connection(draft, purpose=body.purpose)
+    return await _probe(draft, purpose=body.purpose)
 
 
 @router.post("/connections/{connection_id}/test")
@@ -153,7 +169,7 @@ async def test_connection(connection_id: int, body: Optional[TestBody] = None,
         draft = _draft(saved, body)
     except AIConfigError as exc:
         return {"ok": False, "status": None, "message": next(iter(exc.errors.values())), "detail": ""}
-    result = await check_connection(draft, model=slot_model, purpose=body.purpose)
+    result = await _probe(draft, model=slot_model, purpose=body.purpose)
     untouched = (body.base_url is None and body.key is None and body.model is None and body.card is None
                  and body.extra_body is None)
     if untouched:
@@ -255,7 +271,7 @@ async def exchange_openrouter_oauth(body: OpenRouterOAuthExchangeBody):
             conn = ai_connections.update(int(target_id), {**extra, "key": key})
         else:
             slot = (body.slot if body.slot is not None else meta.get("slot")) or None
-            conn = ai_connections.create({"card": "openrouter", **extra, "key": key}, slot=slot)
+            conn = ai_connections.create({"card": "openrouter", **extra, "key": key}, slot=slot, cloud_consent=True)
     except AIConfigError as exc:
         return _error(exc)
     return {"connection": ai_connections.describe_connection(conn), **_overview()}

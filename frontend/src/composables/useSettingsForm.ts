@@ -5,6 +5,7 @@ import {
   type SettingField, type SettingValue, type SettingsSnapshot,
 } from '@/lib/api'
 import { LOCAL_LOGIN_KEY, turnsLocalLoginOff } from '@/lib/localLogin'
+import { MCP_ENABLED_KEY, turnsMcpOn } from '@/lib/mcpAccess'
 import { sectionOfGroup } from '@/lib/settingsSections'
 import { settingLabel } from '@/lib/settingsText'
 import { useExperimentsStore } from '@/stores/experiments'
@@ -34,6 +35,8 @@ function createSettingsForm() {
   const saved = ref(new Set<string>())
   /** A change that switches 這台電腦免登入 off waits here until the owner confirms. */
   const localLoginPending = ref<{ values: Record<string, SettingValue>; reset: string[] } | null>(null)
+  /** A change that switches 外部 AI（MCP） on waits here until the owner confirms. */
+  const mcpEnablePending = ref<{ values: Record<string, SettingValue>; reset: string[] } | null>(null)
 
   /** Unsaved work outside these drafts (the AI connection form and task lists). */
   const extraDirty = ref(false)
@@ -157,10 +160,14 @@ function createSettingsForm() {
     }
   }
 
-  /** Save, unless it would lock this computer out: then ask first (see confirmLocalLogin). */
+  /** Save, unless it locks this computer out or turns external AI (MCP) on: ask first. */
   async function guarded(values: Record<string, SettingValue>, reset: string[], quiet: boolean) {
     if (turnsLocalLoginOff(byKey.value.get(LOCAL_LOGIN_KEY), values, reset)) {
       localLoginPending.value = { values, reset }
+      return false
+    }
+    if (turnsMcpOn(byKey.value.get(MCP_ENABLED_KEY), values, reset)) {
+      mcpEnablePending.value = { values, reset }
       return false
     }
     return commit(values, reset, quiet)
@@ -196,6 +203,18 @@ function createSettingsForm() {
     if (change) resetDrafts([...Object.keys(change.values), ...change.reset])
   }
 
+  async function confirmMcpEnable() {
+    const change = mcpEnablePending.value
+    if (!change) return
+    if (await commit(change.values, change.reset, true)) mcpEnablePending.value = null
+  }
+
+  function cancelMcpEnable() {
+    const change = mcpEnablePending.value
+    mcpEnablePending.value = null
+    if (change) resetDrafts([...Object.keys(change.values), ...change.reset])
+  }
+
   function toggleIn(set: typeof clears, key: string) {
     const next = new Set(set.value)
     if (next.has(key)) next.delete(key)
@@ -223,10 +242,10 @@ function createSettingsForm() {
     (snapshot.value?.secret_key.undecryptable ?? []).filter((k) => !k.startsWith('VAPID_')).map((k) => settingLabel(k, byKey.value.get(k)?.label)))
 
   return {
-    snapshot, loadError, draft, secretDraft, clears, resets, errors, saving, saved, localLoginPending,
+    snapshot, loadError, draft, secretDraft, clears, resets, errors, saving, saved, localLoginPending, mcpEnablePending,
     byKey, dirty, extraDirty, unreadable,
     refresh, refreshKeys, apply, resetDrafts, pendingFor, changeCount, saveKeys, setNow, resetNow,
-    confirmLocalLogin, cancelLocalLogin, toggleReset, toggleClear,
+    confirmLocalLogin, cancelLocalLogin, confirmMcpEnable, cancelMcpEnable, toggleReset, toggleClear,
   }
 }
 

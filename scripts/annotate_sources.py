@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app import ai_connections  # noqa: E402
+from app import outbound  # noqa: E402
 from app.database import get_db_connection, optimize_fts, update_item_field  # noqa: E402
 from app.providers import build_provider  # noqa: E402
 
@@ -145,7 +146,7 @@ def candidates(min_chars: int = 50) -> List[Dict[str, Any]]:
             f"SELECT id, url, source_type, deep_analysis, content_raw FROM items WHERE source_type NOT IN ({marks}) "
             "AND COALESCE(analysis_status, 'done') != 'pending' AND length(COALESCE(content_raw, '')) >= ? "
             "AND length(COALESCE(deep_analysis, '')) > 0 ORDER BY created_at DESC", (*SKIP_SOURCES, min_chars)).fetchall()
-    return [dict(r) for r in rows]
+        return [dict(r) for r in rows if outbound.visible(dict(r), db=db)]
 
 
 def _current(item_id: str) -> Optional[Dict[str, Any]]:
@@ -198,7 +199,7 @@ async def run(connection_id: int, out: Path, limit: Optional[int], concurrency: 
             quotes: Dict[int, str] = {}
             if found:
                 try:
-                    answer = await provider.generate_json(build_prompt(content, [t for _, t in found]), SYSTEM)
+                    answer = await outbound.run(item, provider.generate_json, build_prompt(content, [t for _, t in found]), SYSTEM)
                     quotes = verified_quotes(answer, content, len(found))
                 except Exception as exc:
                     stats["failed"] += 1
