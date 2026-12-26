@@ -3747,56 +3747,45 @@ def get_telegram_pairing_expiry(now: float) -> Optional[float]:
 def seed_demo_items() -> List[Dict[str, Any]]:
     """Seed high-quality demo items for cold-start first time users. A demo page the user
     has already saved is left as it is; only the items actually added are returned."""
-    demos = [
-        {
-            "url": "https://www.youtube.com/watch?v=kCc8FmEb1nY",
-            "source_type": "youtube",
-            "category_name": "AI",
-            "title_l1": "Andrej Karpathy: Let's reproduce GPT-2 (124M)",
-            "summary_l1": "Andrej Karpathy 從零使用 PyTorch 重現 GPT-2 (124M) 完整訓練流程，解說權重加載、FlashAttention-2 核心融合加速與混合精度數值穩定性。",
-            "tech_tags": ["LLM", "PyTorch", "FlashAttention", "GPT-2"],
-            "deep_analysis": "## 核心技術拆解\n\n### 1. 權重與字典載入\n- 使用 HuggingFace `gpt2` 官方權重進行位元層級無損轉換。\n- 特別處理 LayerNorm 與 Linear bias 權重衰減（Weight Decay）隔離。\n\n### 2. 核心計算加速\n- 引入 FlashAttention-2 核心融合，規避中間注意力矩陣寫入高頻寬記憶體（HBM）。\n- 採 `bfloat16` 格式進行矩陣乘法，兼顧數值動態範圍與硬體張量核心利用率。\n\n### 3. 架構決策與啟發\n- 小規模實驗首選高利用率核心融合；學習率調度採 Cosine Annealing 與 Warmup。",
-            "content_raw": "Andrej Karpathy: Let's reproduce GPT-2: 124M in code, from scratch. Walkthrough of building the model, training pipeline, and optimization tricks.",
-            "author": "Andrej Karpathy",
-            "published_date": "2024-06-12",
-            "cover_image": "https://img.youtube.com/vi/kCc8FmEb1nY/hqdefault.jpg",
-            "is_starred": 1,
-            "is_read": 0,
-            "origin": "manual",
-        },
-        {
-            "url": "https://www.bilibili.com/video/BV1xx411c7mD",
-            "source_type": "bilibili",
-            "category_name": "技術架構",
-            "title_l1": "【架構解析】大模型推理記憶體頻寬瓶頸與推測解碼 (Speculative Decoding) 原理",
-            "summary_l1": "深入解析自回歸大模型推理中的記憶體頻寬受限 (Memory Bound) 瓶頸，探討 Small Draft Model + Target Model 驗證的推測解碼機制，實現 2x-3x 無損加速。",
-            "tech_tags": ["推理優化", "推測解碼", "KV Cache", "Memory Bound"],
-            "deep_analysis": "## 架構關鍵點\n\n### 1. 自回歸瓶頸根源\n- Token-by-token 生成過程具有極低算力運算強度（Arithmetic Intensity），主要時間耗費在讀取模型權重與 KV Cache。\n\n### 2. Speculative Decoding 運作機制\n- 小型 Draft 模型先行連續猜測 K 個 Token（計算速度極快）。\n- 大型 Target 模型僅需做一次矩陣前向傳播（Forward Pass）即可同時驗證 K 個 Token。\n\n### 3. 拒絕採樣 (Rejection Sampling)\n- 嚴格維持目標模型原本的機率分佈，數學層面保證輸出品質與直接採樣完全無損。",
-            "content_raw": "大模型推理加速技術解析：推測解碼（Speculative Decoding）原理、拒絕採樣機制與實務落地指引。",
-            "author": "技術架構研究組",
-            "published_date": "2024-09-18",
-            "cover_image": "",
-            "is_starred": 0,
-            "is_read": 0,
-            "origin": "manual",
-        },
-        {
-            "url": "https://github.com/fastapi/fastapi",
-            "source_type": "web",
-            "category_name": "開源專案",
-            "title_l1": "FastAPI: 現代高效能非同步 Python Web 框架核心設計",
-            "summary_l1": "FastAPI 基於 Starlette 與 Pydantic 構建，透過 Python 類型標註實現自動資料驗證與 OpenAPI 交互式文件生成，效能逼近 NodeJS 與 Go。",
-            "tech_tags": ["FastAPI", "Python", "ASGI", "OpenAPI", "Pydantic"],
-            "deep_analysis": "## 框架設計哲學\n\n### 1. 類型驅動與資料驗證\n- 全面擁抱標準 Python 3.8+ Type Hints，降低開發者心理負擔。\n- Pydantic v2 底層採用 Rust (pydantic-core) 重寫，序列化效能大幅提升。\n\n### 2. 依賴注入 (Dependency Injection)\n- `Depends()` 設計讓資料庫連線、身分驗證與權限控制能以極低耦合度橫向組合。\n\n### 3. 非同步原生架構\n- 深度整合 ASGI 標準，無縫支援非同步 WebSocket 與長輪詢情境。",
-            "content_raw": "FastAPI framework, high performance, easy to learn, fast to code, ready for production.",
-            "author": "Tiangolo",
-            "published_date": "2024-08-01",
-            "cover_image": "",
-            "is_starred": 1,
-            # Not 封存: an archived demo would be out of the list it is there to fill.
-            "is_read": 0,
-            "origin": "manual",
+    def demo(url, kind, category, title, author, summary, tags, points, exercise, cover=""):
+        return {
+            "url": url, "source_type": kind, "category_name": category,
+            "title_l1": title, "author": author, "summary_l1": summary,
+            "tech_tags": tags, "content_raw": summary, "cover_image": cover,
+            "deep_analysis": (
+                f"{summary}\n\n## 最重要的 3 件事\n\n"
+                + "\n".join(f"{n}. {point}" for n, point in enumerate(points, 1))
+                + f"\n\n<details>\n<summary>自己試試看</summary>\n\n{exercise}\n\n</details>"
+            ),
+            "is_starred": int(kind != "bilibili"), "is_read": 0, "origin": "manual",
         }
+
+    demos = [
+        demo("https://www.youtube.com/watch?v=kCc8FmEb1nY", "youtube", "影片",
+             "Andrej Karpathy：從零寫一個 GPT", "Andrej Karpathy",
+             "從預測下一個字元開始，一步步用 PyTorch 實作小型語言模型。",
+             ["GPT", "PyTorch", "Transformer"],
+             ["先把字元轉成數字，切出訓練與驗證資料。",
+              "用簡單的相鄰字元模型建立比較基準。",
+              "加入自注意力，讓模型利用更長的前文。"],
+             "用同一份短文訓練兩種模型，比較生成的句子有什麼不同。",
+             "https://img.youtube.com/vi/kCc8FmEb1nY/hqdefault.jpg"),
+        demo("https://www.bilibili.com/video/BV1Mz8G6FEdf/", "bilibili", "影片",
+             "神經網路是什麼？從辨識手寫數字開始", "3Blue1Brown（中文配音版）",
+             "從一張手寫數字圖，看神經網路怎麼把像素轉成預測。",
+             ["神經網路", "影像辨識"],
+             ["每個輸入值代表一格像素的亮度。",
+              "權重和偏差決定哪些輸入會讓下一層神經元活躍。",
+              "輸出層的數值可用來比較各個數字的可能性。"],
+             "各寫一個 3 和 8，找出能幫助區分它們的筆畫。"),
+        demo("https://github.com/fastapi/fastapi", "web", "工具",
+             "FastAPI：用 Python 型別定義網頁 API", "FastAPI",
+             "同一份型別宣告能用來檢查輸入，也能產生 API 文件。",
+             ["FastAPI", "Python", "OpenAPI"],
+             ["路由決定網址和 HTTP 方法。",
+              "參數型別讓框架能檢查請求格式。",
+              "自動產生的互動文件可以直接試送請求。"],
+             "建立一條只收整數的路由，分別輸入數字和文字，比較回應。"),
     ]
     created = []
     for d in demos:

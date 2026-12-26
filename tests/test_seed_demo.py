@@ -19,7 +19,12 @@ def test_seed_demo_items_database():
     sample = next(i for i in all_items if i["source_type"] == "youtube")
     assert "Andrej Karpathy" in sample["title_l1"]
     assert sample["summary_l1"] != ""
-    assert sample["deep_analysis"] != ""
+    assert {i["category_name"] for i in items} == {"影片", "工具"}
+    for item in items:
+        intro, points = item["deep_analysis"].split("## 最重要的 3 件事")
+        assert intro.strip() and "3. " in points and "<details>" in points and "</details>" in points
+    assert next(i["url"] for i in items if i["source_type"] == "bilibili").endswith("/BV1Mz8G6FEdf/")
+    assert seed_demo_items() == []
 
 def test_seed_demo_endpoint():
     res = client.post("/api/items/seed-demo")
