@@ -22,7 +22,6 @@ PROVIDERS = {
     "nvidia": ("NVIDIA NIM", "nvidia", "https://integrate.api.nvidia.com/v1", "deepseek-ai/deepseek-v4.1-flash",
                ["z-ai/glm-5.3-flash", "moonshotai/kimi-k2.6", "moonshotai/kimi-k3.1-pro",
                 "mistralai/mistral-large-4-1t-a52b", "minimaxai/minimax-m3.1-flash"]),
-    "inception": ("Inception", "inception", "https://api.inceptionlabs.ai/v1", "mercury-3", []),
     "itera": ("Itera Compute", "itera", "https://api.iteracompute.com/v1", "qwen/qwen3.8-27b", []),
     "sealion": ("SEA-LION", "sealion", "https://api.sea-lion.ai/v1", "aisingapore/Qwen-SEA-LION-v4.5-27B-IT", []),
     "requesty": ("Requesty", "requesty", "https://router.requesty.ai/v1", "google/gemma-4-31b-it",
@@ -37,7 +36,7 @@ PROVIDERS = {
     "cohere": ("Cohere", "custom", "https://api.cohere.ai/compatibility/v1", "command-a-03-2025", []),
 }
 ALIASES = {"nim": "nvidia", "sea-lion": "sealion", "token harbor": "tokenharbor", "z.ai": "zai",
-           "智譜": "zai", "mercury": "inception", "iteracompute": "itera"}
+           "智譜": "zai", "iteracompute": "itera"}
 
 
 def resolve(name: str):

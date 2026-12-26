@@ -21,7 +21,7 @@ def _call(provider, create):
 
 
 def test_successful_calls_add_requests_and_tokens():
-    conn = ai_connections.create({"card": "inception", "key": "sk-test-1234567890"})
+    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
     provider = build_provider(conn)
 
     async def create(**_):
@@ -36,7 +36,7 @@ def test_successful_calls_add_requests_and_tokens():
 
 
 def test_quota_progress_follows_the_card():
-    conn = ai_connections.create({"card": "inception", "key": "sk-test-1234567890"})
+    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
     ai_usage.record_success(conn.status_key, {"usage": {"prompt_tokens": 40_000_000, "completion_tokens": 10_000_000}})
     quota = ai_usage.summary(conn.id, {"tokens": 100_000_000, "period": "once"})["quota"]
     assert quota == {"unit": "tokens", "period": "once", "limit": 100_000_000, "used": 50_000_000, "percent": 50.0}
@@ -57,7 +57,7 @@ def test_the_older_flat_settings_are_not_recorded():
 
 
 def test_the_connection_list_reports_usage_and_quota():
-    conn = ai_connections.create({"card": "requesty", "key": "sk-test-1234567890"})
+    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
     ai_usage.record_success(conn.status_key, _reply())
     with TestClient(app) as client:
         listed = client.get("/api/ai/connections", headers=HEADERS).json()["connections"]
