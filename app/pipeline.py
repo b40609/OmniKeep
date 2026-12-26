@@ -1265,7 +1265,10 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         # back with an error page and replace the text that is already here.
         if not outbound.visible(saved):
             return saved
-        outbound.allow_capture(outbound.access(saved["id"]), saved["id"])
+        capture = outbound.access(saved["id"])
+        if capture is None:
+            return saved
+        outbound.allow_capture(capture, saved["id"])
         url = saved["url"]
         source_type = saved.get("source_type") or "web"
         content_raw = saved.get("content_raw") or ""
@@ -1311,7 +1314,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         # Browser-provided title/description can come from a signed-in page: block cloud
         # multimodal uploads BEFORE parse_url / parse_video_reel runs.
         browser_supplied = browser_supplied or bool(page_title or page_description)
-        if browser_supplied:
+        if browser_supplied and not outbound.permits("private"):
             pre_fetch_cloud_ok = False
         from app.parsers.cookie_manager import track_fetch_auth
         with track_fetch_auth() as auth:
@@ -1360,7 +1363,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 parsed.get("http_status") == 200 if kind == "web" else bool(content_raw)),
             availability=parsed.get("availability"),
         )
-        if capture != "public":
+        if not outbound.permits(capture):
             # Keep the page locally, outside automatic analysis/retries,
             # cloud embeddings, native video calls and entity fan-out.
             reason = reason_text(blocked, parsed.get("http_status")) if blocked else ""
@@ -1386,7 +1389,54 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             record["id"] = await asyncio.to_thread(save_item, record, capture=capture)
             return record
         outbound.allow_capture(capture)
-        if kind == "reel_vision" and parsed.get("transcript_status") == "failed":
+        if blocked:
+            # Never analyse an error page as if it were the article (2026-11-07: X's
+            # "enable JavaScript" page came back as a confident, invented deep analysis).
+            reason_line = reason_text(blocked, parsed.get("http_status"))
+            titles = []
+            for candidate in (page_title, parsed["original_title"] or default_title):
+                candidate = (candidate or "").strip()
+                if candidate and candidate not in titles and not is_error_title(candidate):
+                    titles.append(candidate)
+            description = (page_description or "").strip()
+            has_metadata = bool(titles or description or user_note)
+            if blocked == "no_public_text":
+                # the post's own title says nothing ("Instagram 貼文"): only what the owner's browser
+                # or the owner sent is worth analysing
+                has_metadata = bool(page_title or description or user_note)
+            logger.warning("[Pipeline] %s: %s (%s)", url, reason_line,
+                           "analysing title/description only" if has_metadata else "no AI analysis")
+            if has_metadata:
+                seen = "、".join(label for label, value in (("網頁標題", titles), ("描述", description),
+                                                            ("你的備註", user_note)) if value)
+                evidence_note = blocked_page_note(reason_line, seen)
+                default_title = titles[0] if titles else _title_from_url(url)
+                meta_block = _wrap_xml(
+                    "external_metadata",
+                    f"網址：{url}\n"
+                    f"標題：{' / '.join(titles) or '（沒有標題）'}\n"
+                    f"描述：{description[:3000] or '（沒有描述）'}",
+                )
+                note_block = f"\n{_wrap_xml('user_note', user_note[:2000])}" if user_note else ""
+                primary = get_primary_provider()
+                prompt = (
+                    f"以下網址的內文沒有擷取到：{reason_line}，伺服器拿到的不是原文。\n"
+                    "只能根據下面標籤內的標題與描述分析。標題與描述沒寫到的細節（數據、規格、架構、程式碼、人名、時間）一律不要補，"
+                    "也不要用你對這個網站或專案的既有印象延伸；不要分析錯誤頁本身或網站的擋爬機制。資訊不夠就把 summary_l1 與 deep_analysis 寫短，只條列標題與描述中明確出現的資訊。\n"
+                    f"{meta_block}{note_block}\n\n"
+                    f"候選分類清單：[{cat_list_str}]\n\n"
+                    "請依據規範輸出結構化 JSON；sub_entities 只列標題或描述中明確寫出的專案，沒有就填 []。"
+                )
+                prompt += interest_profile_block()
+                blocked_pctx = {**url_pctx, "anonymous_fetch_ok": False}
+                ai_result = await _analyze_with_guardrails(primary, prompt,
+                                                           browser_summary=parsed["fallback_summary"],
+                                                           privacy_ctx=blocked_pctx)
+            else:
+                fetch_failed = True
+                ai_result = {}
+
+        elif kind == "reel_vision" and parsed.get("transcript_status") == "failed":
             # The clip was not downloaded, only the post's text was: same rule as a YouTube video.
             reason_line = parsed.get("transcript_reason") or "影片沒有下載到"
             logger.warning("[Pipeline] %s: %s; no AI analysis", url, reason_line)
@@ -1636,7 +1686,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         first_line = clean_input.splitlines()[0].strip() if clean_input.splitlines() else "隨手筆記"
         default_title = first_line[:30]
 
-        outbound.allow_capture("public")  # Text entered directly, not a fetched login page.
+        capture = "public"  # Text entered directly, not a fetched login page.
+        outbound.allow_capture(capture)
         primary = get_primary_provider()
         note_block = _wrap_xml("user_note", content_raw[:12000])
         prompt = (
@@ -1758,7 +1809,9 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 existing_repo["eval_track"] = eval_track_val or existing_repo.get("eval_track", "")
                 if existing_repo.get("agent_status") in (None, "", "none"):
                     existing_repo["agent_status"] = agent_status_val
-            saved_existing_id = save_item(existing_repo)
+            prior = outbound.access(existing_repo["id"])
+            merged_capture = capture if prior == "public" else prior or "unknown"
+            saved_existing_id = save_item(existing_repo, capture=merged_capture)
             existing_repo["id"] = saved_existing_id
             save_citation({
                 "source_parent_id": saved_existing_id,
@@ -1813,7 +1866,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             _drop_pending_radar_stub(social_appendix_url or url)
             return {}
 
-    item_id = save_item(item_record, capture="public")
+    item_id = save_item(item_record, capture=capture)
     item_record["id"] = item_id
 
     if social_appendix_url:
@@ -1935,7 +1988,7 @@ async def analyse_saved_item(item: Dict[str, Any]) -> Dict[str, Any]:
     same as collecting it again. Raises what run_pipeline() raises when the AI fails; the
     item then stays as it was.
     """
-    if item.get("analysis_status") == "private":
+    if item.get("analysis_status") == "private" and not outbound.permits("private"):
         return item
     content = item.get("content_raw") or ""
     refetch = not content.strip() or (item.get("source_type") in BLOCK_CHECKED_KINDS and bool(detect_blocked_page(content)))

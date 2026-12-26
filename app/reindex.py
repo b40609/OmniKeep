@@ -98,8 +98,8 @@ def audit_embeddings() -> Dict[str, Any]:
         if actual != target:
             report["stale"].append(item_id)
     # Radar stubs awaiting analysis are indexed once analysed, like any new item.
-    report["missing"] = [i for i, item in items.items()
-                         if i not in indexed and item["analysis_status"] not in ("pending", "private")]
+    excluded = ("pending",) if outbound.permits("private") else ("pending", "private")
+    report["missing"] = [i for i, item in items.items() if i not in indexed and item["analysis_status"] not in excluded]
     return report
 
 
@@ -185,7 +185,8 @@ def pending_item_ids(limit: int = BACKFILL_BATCH) -> List[str]:
         try:
             rows = conn.execute(
                 """SELECT i.id FROM items i LEFT JOIN item_embeddings e ON e.item_id = i.id
-                   WHERE COALESCE(i.analysis_status, '') NOT IN ('pending', 'private')
+                   WHERE COALESCE(i.analysis_status, '') != 'pending'
+                     AND (? OR COALESCE(i.analysis_status, '') != 'private')
                      AND NOT (
                          COALESCE(i.content_raw, '') = ''
                          AND COALESCE(i.deep_analysis, '') = ''
@@ -194,7 +195,7 @@ def pending_item_ids(limit: int = BACKFILL_BATCH) -> List[str]:
                      )
                      AND (e.item_id IS NULL OR e.model = ? OR (? AND e.model != ?))
                    ORDER BY i.created_at DESC LIMIT ?""",
-                (LOCAL_EMBEDDING_MODEL, int(other_models), target, limit)).fetchall()
+                (outbound.permits("private", conn), LOCAL_EMBEDDING_MODEL, int(other_models), target, limit)).fetchall()
         except Exception:  # no item_embeddings table yet: nothing has been indexed here
             return []
     return [r["id"] for r in rows]

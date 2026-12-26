@@ -144,7 +144,7 @@ def candidates(min_chars: int = 50) -> List[Dict[str, Any]]:
     with closing(get_db_connection()) as db:
         rows = db.execute(
             f"SELECT id, url, source_type, deep_analysis, content_raw FROM items WHERE source_type NOT IN ({marks}) "
-            "AND analysis_status = 'done' AND length(COALESCE(content_raw, '')) >= ? "
+            "AND COALESCE(analysis_status, 'done') != 'pending' AND length(COALESCE(content_raw, '')) >= ? "
             "AND length(COALESCE(deep_analysis, '')) > 0 ORDER BY created_at DESC", (*SKIP_SOURCES, min_chars)).fetchall()
         return [dict(r) for r in rows if outbound.visible(dict(r), db=db)]
 
