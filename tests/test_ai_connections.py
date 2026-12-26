@@ -46,10 +46,12 @@ def test_catalog_lists_options_without_a_default_or_subscription_routes():
     with TestClient(app) as client:
         cards = client.get("/api/ai/catalog", headers=HEADERS).json()["cards"]
     ids = [c["id"] for c in cards]
-    for wanted in ("agnes", "gemini", "groq", "cloudflare", "openrouter", "zai", "inception", "tokenharbor",
+    for wanted in ("agnes", "gemini", "groq", "cloudflare", "openrouter", "zai", "tokenharbor",
                    "requesty", "nvidia", "aihubmix", "sealion", "itera", "kilo", "ovh", "freellmapi", "omniroute",
                    "ollama", "deepseek", "openai", "custom"):
         assert wanted in ids
+    assert "inception" not in ids
+    assert provider_catalog.guess_card("https://api.inceptionlabs.ai/v1") == "custom"
     assert len(set(ids)) == len(ids)
     for card in cards:
         assert card["verified"] and card["kind"] in ("openai", "gemini", "ollama")

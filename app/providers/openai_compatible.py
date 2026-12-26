@@ -3,7 +3,8 @@ import json
 import logging
 import re
 from typing import Optional, Dict, Any
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI, DefaultAsyncHttpxClient, RateLimitError
+from urllib.parse import urlsplit
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI, DefaultAsyncHttpxClient, RateLimitError, Timeout
 from app import ai_status, ai_usage
 from app.providers.base import BaseLLMProvider, EmptyResponseError, require_text
 from app.providers.rate_limiter import limiter
@@ -162,11 +163,43 @@ def _not_worth_waiting(exc: Exception, retry_after: Optional[float]) -> bool:
     return bool(_ALLOWANCE_USED_UP.search(str(exc)))
 
 
+# Derived from 28 days of traces/analysis-*.jsonl (2026-11-29..2026-12-26):
+# - Cloud OpenAI-compatible hosts (c1/c5/c6/c10, n=4,727 ok): c1/c6/c10 max <= 216.8s;
+#   c5 p99=239.0s, >360s only 2/2,024 (0.10%, both multi-request runs).
+# - Local llama.cpp (c18, n=650 ok): p95=400.7s, p99=737.6s, >900s only 1/650 (0.15%, 4 requests);
+#   two stalled calls hung 1801.5s/1801.6s under SDK defaults (read=600s * (1 + max_retries=2)).
+# max_retries=0 avoids multiplying _chat()'s 429 backoff (3*3=9) and stalled timeouts (3*read).
+DEFAULT_CONNECT_TIMEOUT = 10.0
+DEFAULT_WRITE_TIMEOUT = 30.0
+DEFAULT_POOL_TIMEOUT = 30.0
+DEFAULT_CLOUD_READ_TIMEOUT = 360.0
+DEFAULT_LOCAL_READ_TIMEOUT = 900.0
+DEFAULT_MAX_RETRIES = 0
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def is_local_endpoint(base_url: str) -> bool:
+    host = (urlsplit(base_url or "").hostname or "").lower()
+    return host in _LOCAL_HOSTS
+
+
+def default_timeout(base_url: str, *, is_local: Optional[bool] = None) -> Timeout:
+    """Timeout derived from trace latency: 360s read for cloud, 900s for local engines."""
+    local = is_local_endpoint(base_url) if is_local is None else is_local
+    return Timeout(
+        connect=DEFAULT_CONNECT_TIMEOUT,
+        read=DEFAULT_LOCAL_READ_TIMEOUT if local else DEFAULT_CLOUD_READ_TIMEOUT,
+        write=DEFAULT_WRITE_TIMEOUT,
+        pool=DEFAULT_POOL_TIMEOUT,
+    )
+
+
 class OpenAICompatibleProvider(BaseLLMProvider):
     def __init__(self, base_url: Optional[str] = None, api_key: Optional[str] = None, model: Optional[str] = None,
                  rate_limiter=None, status_key: str = "llm", label: str = "", json_mode: bool = True,
                  extra_body: Optional[Dict[str, Any]] = None, vision: bool = True,
-                 vision_model: Optional[str] = None):
+                 vision_model: Optional[str] = None, timeout: Optional[Timeout] = None,
+                 max_retries: Optional[int] = None, is_local: Optional[bool] = None):
         """With no arguments: the settings that predate connections (OPENAI_*), paced by the
         shared limiter. A connection (app/ai_connections.py) passes its own address, key
         (never empty: a keyless local server gets a placeholder), limiter and status key.
@@ -185,10 +218,14 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         # vision_model: the model on the same service that reads images, when the main one cannot.
         self.vision = vision
         self.vision_model = vision_model
+        self.timeout = timeout if timeout is not None else default_timeout(self.base_url, is_local=is_local)
+        self.max_retries = DEFAULT_MAX_RETRIES if max_retries is None else max_retries
 
         self.client = AsyncOpenAI(
             base_url=self.base_url,
-            **client_auth(self.api_key),
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            **client_auth(self.api_key, timeout=self.timeout),
         )
 
     async def _chat(self, **kwargs):

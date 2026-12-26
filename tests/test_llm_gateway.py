@@ -130,7 +130,7 @@ def test_the_order_and_a_low_thinking_level_come_from_the_file(vertex, tmp_path)
 
 def test_non_vertex_connections_are_never_used(vertex):
     a, _ = vertex
-    other = ai_connections.create({"card": "inception", "key": "sk-test-1234567890"})
+    other = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
     calls = []
     asyncio.run(llm_gateway.complete(MESSAGES, "claude-mem", config=llm_gateway.check_config(
         {"connections": [other.id, a.id]}), caller=_caller({}, calls)))

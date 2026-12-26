@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "revision": 2026113001,
+ "revision": 2026122601,
  "cards": {
   "agnes": {
    "label": "Agnes",
@@ -120,25 +120,6 @@
    "verified": "2026-11-23",
    "min_interval": 2.0,
    "max_concurrency": 1
-  },
-  "inception": {
-   "label": "Inception（Mercury 3）",
-   "cost": "免費額度（新帳號一次送 100M token，服務 2026-12-28 結束）",
-   "limits": "一次性額度，用完要綁卡；沒有向量。2026-11-06 實測一篇分析約 5 秒、每秒約 430 token。",
-   "notes": "目前實測最快；context 1M。標題偶爾夾簡體。Mercury API 2026-12-28 停止服務，之後要從用途裡拿掉。",
-   "model": "mercury-3",
-   "models": [
-    "mercury-3",
-    "mercury-2.5"
-   ],
-   "ends": "2026-12-28",
-   "verified": "2026-11-22",
-   "quota": {
-    "tokens": 100000000,
-    "period": "once"
-   },
-   "min_interval": 1.0,
-   "max_concurrency": 2
   },
   "tokenharbor": {
    "label": "Token Harbor（:free 模型）",
@@ -427,7 +408,6 @@
   "sealion": "recurring",
   "bazaarlink": "recurring",
   "cheapllm": "recurring",
-  "inception": "grant",
   "itera": "grant",
   "vertex": "subscription",
   "ollama": "local",

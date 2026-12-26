@@ -363,7 +363,12 @@ def _validate(data: Dict[str, Any], existing: Optional[Connection]) -> Dict[str,
     card_id = data.get("card", existing.card if existing else None)
     card = provider_catalog.card(card_id) if isinstance(card_id, str) else None
     if card is None:
-        raise AIConfigError({"card": "不是可用的服務商卡片"})
+        if existing is not None and "card" not in data:
+            # A connection saved before its card was retired can still be disabled or renamed.
+            card = {"kind": existing.kind, "label": existing.label, "base_url": existing.base_url,
+                    "model": existing.model, "key_mode": "optional", "caps": existing.caps}
+        else:
+            raise AIConfigError({"card": "不是可用的服務商卡片"})
     kind = existing.kind if existing and "card" not in data else card["kind"]
     if existing and existing.origin and "card" not in data:
         kind = existing.kind  # a migrated OpenAI-compatible Ollama keeps speaking /v1

@@ -125,20 +125,7 @@ CARDS: List[Dict[str, Any]] = [
     },
     # Added 2026-11-06 from docs/free_llm_channels_2026-11.md: each passed the full analysis
     # prompt in a live test (section 2 there). Times are one sample, not a guarantee.
-    {
-        "id": "inception", "label": "Inception（Mercury 3）", "kind": "openai",
-        "base_url": "https://api.inceptionlabs.ai/v1", "model": "mercury-3",
-        "models": ["mercury-3", "mercury-2.5"],
-        "key_mode": "required", "key_url": "https://platform.inceptionlabs.ai/",
-        "cost": "免費額度（新帳號一次送 100M token，服務 2026-12-28 結束）",
-        "limits": "一次性額度，用完要綁卡；沒有向量。2026-11-06 實測一篇分析約 5 秒、每秒約 430 token。",
-        "notes": "目前實測最快；context 1M。標題偶爾夾簡體。Mercury API 2026-12-28 停止服務，之後要從用途裡拿掉。",
-        "ends": "2026-12-28",
-        "quota": {"tokens": 100_000_000, "period": "once"},
-        "min_interval": 1.0, "max_concurrency": 2,
-        "caps": {"json_mode": True, "embeddings": False, "context": 1000000},
-        "verified": "2026-11-22",
-    },
+    # Inception (Mercury API) retired 2026-12-28 and removed from the catalog.
     {
         "id": "tokenharbor", "label": "Token Harbor（:free 模型）", "kind": "openai",
         "base_url": "https://tokenharbor.ai/v1", "model": "deepseek-v4.1-flash:free",
@@ -413,7 +400,7 @@ GROUP_BY_CARD: Dict[str, str] = {
     "openrouter": "recurring", "zai": "recurring", "tokenharbor": "recurring", "requesty": "recurring",
     "nvidia": "recurring", "aihubmix": "recurring", "sealion": "recurring",
     "bazaarlink": "recurring", "cheapllm": "recurring",
-    "inception": "grant", "itera": "grant",
+    "itera": "grant",
     "vertex": "subscription",
     "ollama": "local",
     "freellmapi": "paid", "omniroute": "paid", "deepseek": "paid", "openai": "paid", "custom": "paid",
@@ -421,7 +408,7 @@ GROUP_BY_CARD: Dict[str, str] = {
 
 # Raise it whenever a card's data changes (YYYYMMDDNN), then run `python -m app.catalog_remote --write`:
 # installs fetch catalog/omnikeep-catalog.json and use it only when its revision is higher than theirs.
-CATALOG_REVISION = 2026113001
+CATALOG_REVISION = 2026122601
 
 # The fallback order the picker suggests first (2026-11-23, layout D): a person who does not
 # want to compare 23 services gets three free connections that cover for each other, in order.
@@ -455,7 +442,7 @@ def guess_card(base_url: str, kind: str = "openai") -> str:
         return "freellmapi"
     for card_id, marker in (("agnes", "agnes-ai.com"), ("groq", "api.groq.com"),
                             ("cloudflare", "api.cloudflare.com"), ("openrouter", "openrouter.ai"),
-                            ("zai", "api.z.ai"), ("inception", "inceptionlabs.ai"), ("tokenharbor", "tokenharbor.ai"),
+                            ("zai", "api.z.ai"), ("tokenharbor", "tokenharbor.ai"),
                             ("requesty", "requesty.ai"), ("nvidia", "integrate.api.nvidia.com"),
                             ("aihubmix", "aihubmix.com"), ("sealion", "api.sea-lion.ai"),
                             ("itera", "iteracompute.com"), ("kilo", "api.kilo.ai"), ("blockrun", "blockrun.ai"),
