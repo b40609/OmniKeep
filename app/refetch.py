@@ -52,15 +52,16 @@ def incomplete(content: str, http_status: Optional[int] = None) -> bool:
 def candidates(now: datetime) -> List[Dict[str, Any]]:
     """Items collected in the last RETRY_FOR whose stored content is an error page or lacks its replies / transcript.
     An archived item is left alone: fetching and analysing it again would spend quota on what was put away."""
+    from app import outbound
     marks = ",".join("?" * len(SOURCE_TYPES))
     conn = get_db_connection()
     try:
         rows = conn.execute(
             f"SELECT id, url, origin, content_raw, created_at, updated_at FROM items "
-            f"WHERE created_at >= ? AND archived_at IS NULL AND analysis_status != 'private' AND ((source_type IN ({marks}) AND length(coalesce(content_raw, '')) <= ?) "
+            f"WHERE created_at >= ? AND archived_at IS NULL AND (? OR analysis_status != 'private') AND ((source_type IN ({marks}) AND length(coalesce(content_raw, '')) <= ?) "
             f"OR instr(content_raw, ?) > 0 OR instr(content_raw, ?) > 0) "
             f"ORDER BY created_at DESC",
-            ((now - RETRY_FOR).isoformat(), *SOURCE_TYPES, MAX_CHARS, REPLIES_MISSING, TRANSCRIPT_MISSING)).fetchall()
+            ((now - RETRY_FOR).isoformat(), outbound.permits("private", conn), *SOURCE_TYPES, MAX_CHARS, REPLIES_MISSING, TRANSCRIPT_MISSING)).fetchall()
     finally:
         conn.close()
     return [dict(r) for r in rows if incomplete(r["content_raw"])]

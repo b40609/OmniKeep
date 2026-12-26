@@ -898,7 +898,8 @@ def unusable_for_answers(item: Dict[str, Any]) -> bool:
     still show in the item list and the search box; they are only kept out of answers."""
     from app.pipeline import FETCH_FAILED_TAG
     return (FETCH_FAILED_TAG in (item.get("summary_l1") or "")
-            or item.get("analysis_status") in ("pending", "private")
+            or item.get("analysis_status") == "pending"
+            or (item.get("analysis_status") == "private" and not outbound.permits("private"))
             or item.get("category_name") in QUARANTINE_CATEGORIES)
 
 

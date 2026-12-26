@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import sqlite3
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -105,11 +106,28 @@ def _saved(key, url):
 
 
 def snapshot(db):
-    """Snapshot only once, within init_db. Never trust imported IDs, status or dates."""
-    if db.execute("INSERT OR IGNORE INTO ai_meta VALUES ('capture_v1','1',CURRENT_TIMESTAMP)").rowcount:
-        db.execute("""INSERT OR IGNORE INTO ai_meta
-                      SELECT 'capture:' || id, CASE WHEN analysis_status='private' THEN 'private'
-                      ELSE 'legacy' END, CURRENT_TIMESTAMP FROM items""")
+    """Decide once, before importing or capturing anything. A backup includes this row."""
+    db.execute("""INSERT OR IGNORE INTO ai_meta(key, value, updated_at)
+                  VALUES ('capture_v1', CASE WHEN EXISTS(SELECT 1 FROM items)
+                  THEN 'existing' ELSE 'strict' END, CURRENT_TIMESTAMP)""")
+
+
+def existing_library(db=None):
+    """Only a positive, persisted upgrade decision can relax capture restrictions."""
+    try:
+        if db is None:
+            from app.database import get_db_connection
+            with closing(get_db_connection()) as conn:
+                return existing_library(conn)
+        row = db.execute("SELECT value FROM ai_meta WHERE key='capture_v1'").fetchone()
+        return bool(row and row[0] == "existing")
+    except sqlite3.Error:
+        log.warning("讀不到收藏庫升級記錄，套用新安裝的保護。")
+        return False
+
+
+def permits(classification, db=None):
+    return classification == "public" or (classification in ("private", "unknown") and existing_library(db))
 
 
 def remember(db, item_id, classification):
@@ -119,7 +137,7 @@ def remember(db, item_id, classification):
                ("capture:" + item_id, classification))
 
 
-def access(item_id, db=None):
+def access(item_id, db=None) -> str | None:
     if db is None:
         from app.database import get_db_connection
         with closing(get_db_connection()) as conn:
@@ -127,7 +145,7 @@ def access(item_id, db=None):
     row = db.execute("""SELECT analysis_status, (SELECT value FROM ai_meta WHERE key='capture:'||items.id)
                         FROM items WHERE id=?""", (item_id,)).fetchone()
     if not row:
-        return "unknown"
+        return None
     return "private" if row[0] == "private" and row[1] != "unknown" else row[1] or "unknown"
 
 
@@ -136,7 +154,11 @@ def visible(item, *, mcp=False, db=None):
         return False
     if mcp and settings.MCP_ALLOW_PRIVATE:
         return True
-    return item.get("analysis_status") != "private" and access(item["id"], db) in ("legacy", "public")
+    if db is None:
+        from app.database import get_db_connection
+        with closing(get_db_connection()) as conn:
+            return visible(item, mcp=mcp, db=conn)
+    return permits(access(item["id"], db), db)
 
 
 def public_repo(repo):
@@ -171,9 +193,9 @@ def capture_session():
 
 
 def allow_capture(classification, item_id=None):
-    if classification not in ("public", "legacy"):
+    if not permits(classification):
         raise Blocked("資料為私密或尚未確認來源。")
-    _source.set(Source("公開擷取或已獲准的舊收藏", (item_id,) if item_id else ()))
+    _source.set(Source("公開擷取或沿用既有庫權限", (item_id,) if item_id else ()))
 
 
 async def run(source, fn, /, *args, **kwargs):
@@ -212,7 +234,7 @@ def _authorize(url, key, source=None):
         from app.database import get_db_connection
         with closing(get_db_connection()) as db:
             for item_id in set(source.ids):
-                if access(item_id, db) not in ("public", "legacy"):
+                if not permits(access(item_id, db), db):
                     raise Blocked("收藏已移除、為私密或尚未判定公開。")
 
 

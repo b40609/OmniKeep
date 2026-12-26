@@ -137,7 +137,14 @@ async def test_mcp_batch(calls, monkeypatch, exit_name):
 
 
 @pytest.mark.parametrize("mode", ["sync", "cookie", "retry", "async", "public"])
-async def test_video(calls, monkeypatch, mode):
+@pytest.mark.parametrize("populated", [False, True])
+async def test_video(calls, monkeypatch, mode, populated):
+    from app import outbound
+    if populated:
+        db.save_item({"url": "https://example.org/seed"})
+        with contextlib.closing(db.get_db_connection()) as sql, sql:
+            sql.execute("UPDATE ai_meta SET key='prior' WHERE key='capture_v1'")
+        db.init_db()
     ac.create({"card": "jarvisclaw", "min_interval": 0.1}, slot="analysis", cloud_consent=True)
 
     class Y:
@@ -195,8 +202,10 @@ async def test_video(calls, monkeypatch, mode):
     item = db.find_item_by_canonical_or_url(url) or {}
     audio = any("transcriptions" in p and "SYNTHETIC_FRAME" in body for h, p, body in calls)
     image = any("data:image/jpeg;base64" in body for h, p, body in calls)
-    assert (audio, image) == (mode == "public", mode == "public")
-    assert (item.get("analysis_status") == "private") == (mode != "public")
+    allowed = populated or mode == "public"
+    assert (audio, image) == (allowed, allowed)
+    assert (item.get("analysis_status") == "private") is not allowed
+    assert outbound.access(item["id"]) == ("public" if mode == "public" else "private")
 
 
 async def test_radar_private(calls, monkeypatch):
@@ -290,7 +299,7 @@ async def test_digest(calls):
     result = await digest.generate_radar_digest(rows)
     assert result["item_count"] == 1 and all("SUMMARYprivate" not in x for h, p, x in calls)
 
-def test_grandfather_is_a_snapshot_not_a_date_or_an_import_field(calls):
+def test_library_policy_is_fixed_and_independent_of_import_fields(calls):
     from app import outbound
     import sqlite3
 
@@ -299,7 +308,7 @@ def test_grandfather_is_a_snapshot_not_a_date_or_an_import_field(calls):
         conn.execute("INSERT INTO items(id,url,source_type,title_l1,summary_l1,tech_tags) "
                      "VALUES ('before','https://example.org/before','web','old','test','[]')")
     db.init_db()
-    assert outbound.access("before") == "legacy"
+    assert outbound.existing_library() and outbound.access("before") == "unknown"
     with contextlib.closing(db.get_db_connection()) as conn, contextlib.closing(sqlite3.connect(":memory:")) as archive:
         conn.backup(archive)
         record = dict(conn.execute("SELECT * FROM items WHERE id='before'").fetchone())
@@ -311,11 +320,11 @@ def test_grandfather_is_a_snapshot_not_a_date_or_an_import_field(calls):
         assert outbound.access("before") == "unknown"
         archive.backup(conn)
     db.init_db()
-    assert outbound.access("before") == "legacy"
+    assert outbound.existing_library() and outbound.access("before") == "unknown"
     assert outbound.access(db.save_item_if_new(record)) == "unknown"
 
 
-async def test_new_auth_capture_even_in_upgraded_library(monkeypatch, calls):
+async def test_empty_library_cannot_relax_policy_by_disabling_profile_protection(monkeypatch, calls):
     from app import outbound
 
     monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
@@ -347,7 +356,7 @@ async def test_direct_provider_call_has_no_authority(calls):
 
 
 async def test_upgrade_old_ai_mcp_search_and_restore(calls, monkeypatch):
-    """Old records predate both provenance and endpoint pins. Only a DB backup carries them."""
+    """Restore both the existing-library policy and its approved service destinations."""
     from app import backup, outbound
 
     monkeypatch.setattr(settings, "BACKUP_SINK", "local")
@@ -363,7 +372,7 @@ async def test_upgrade_old_ai_mcp_search_and_restore(calls, monkeypatch):
         db.init_db()
         ac.migrate_legacy()
     old = db.get_item_by_id("old")
-    assert old and outbound.access("old") == "legacy"
+    assert old and outbound.existing_library() and outbound.access("old") == "unknown"
     assert outbound.access("secret") == "private"
     assert [i["id"] for i in db.get_items(query="SYNTHETICold")] == ["old"]
     assert "SYNTHETICold" in await mcp.get_item_detail("old")
@@ -379,19 +388,16 @@ async def test_upgrade_old_ai_mcp_search_and_restore(calls, monkeypatch):
     db.init_db()
     ac.migrate_legacy()
     assert [outbound.access(i) for i in ("old", "secret", new_id, public_id)] == [
-        "legacy", "private", "unknown", "public"]
+        "unknown", "private", "unknown", "public"]
     imported = db.save_item_if_new({**old, "id": "copy", "url": "https://example.org/copy", "capture": "legacy"})
     assert imported and outbound.access(imported) == "unknown"
-    assert db.save_item_if_new(old) is None and outbound.access("old") == "legacy"
+    assert db.save_item_if_new(old) is None and outbound.existing_library() and outbound.access("old") == "unknown"
     for sql in ("SELECT title_l1 FROM main.items", "SELECT title_l1 FROM items_fts"):
         text = await mcp.read_sql_query(sql)
         assert "SYNTHETICold" in text and "SYNTHETICpublic" in text
-        assert "SYNTHETICsecret" not in text and "SYNTHETICunknown" not in text
-    monkeypatch.setattr(settings, "MCP_ALLOW_PRIVATE", True)
-    assert "SYNTHETICsecret" in await mcp.read_sql_query("SELECT title_l1 FROM items")
-    with pytest.raises(outbound.Blocked):
-        await outbound.run(db.get_item_by_id("secret"), provider.generate_text, "never")
-    assert len(calls) == 1
+        assert "SYNTHETICsecret" in text and "SYNTHETICunknown" in text
+    await outbound.run(db.get_item_by_id("secret"), provider.generate_text, "approved library")
+    assert len(calls) == 2
 
 
 async def test_missing_fetch_evidence_is_never_public(calls, monkeypatch):
@@ -413,3 +419,85 @@ async def test_gemini_sdk_is_checked_before_first_call_and_retry(calls):
     with pytest.raises(outbound.Blocked):
         await vertex_generate(client, model="test", contents=["never"])
     assert not calls
+
+
+@pytest.mark.parametrize("populated", [True, False])
+async def test_library_policy_is_decided_before_new_login_capture_and_survives_restore(
+        calls, monkeypatch, populated):
+    from app import backup, outbound
+    from app.radar import digest
+    from scripts import annotate_sources
+
+    monkeypatch.setattr(settings, "BACKUP_SINK", "local")
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
+    if populated:
+        db.save_item({"url": "https://example.org/first", "title_l1": "Earlier"})
+    with contextlib.closing(db.get_db_connection()) as sql, sql:
+        sql.execute("UPDATE ai_meta SET key='pre-upgrade' WHERE key='capture_v1'")
+    db.init_db()
+    conn = ac.create({"card": "flm", "min_interval": 0.1}, slot="analysis", cloud_consent=True)
+    url = "https://example.org/members"
+    page = {"title": "MemberArticle", "content_raw": "MemberArticle " * 35,
+            "http_status": 200, "used_cookies_or_auth": True}
+    monkeypatch.setattr(pipeline, "parse_web_page", AsyncMock(return_value=page))
+    monkeypatch.setattr(vector, "generate_embedding_with_model", AsyncMock(return_value=([], "")))
+    result = await pipeline.run_pipeline(url, is_sub_task=True)
+    ident = result["id"]
+    assert bool(calls) is populated
+    assert outbound.access(ident) == "private"
+    assert (result["analysis_status"] == "private") is not populated
+    assert any(i["id"] == ident for i in db.get_items(query="MemberArticle"))
+    db.update_item_field(ident, {"deep_analysis": "- 一篇至少三十個中文字的虛構說明，足夠用來驗證引用標記的批次分析是否會讀取這筆收藏。"})
+    copy = db.save_item_if_new({"url": url + "-import", "title_l1": "Unverified"})
+    assert copy
+    assert outbound.access(copy) == "unknown"
+    archive = backup.run_backup()["file_path"]
+    for restore in (False, True):
+        if restore:
+            with contextlib.closing(db.get_db_connection()) as sql, sql:
+                sql.execute("UPDATE ai_meta SET value=? WHERE key='capture_v1'",
+                            ("strict" if populated else "existing",))
+            backup.restore_backup(archive)
+        for _ in range(2):
+            db.init_db()
+            ac.migrate_legacy()
+        assert outbound.access(ident) == "private"
+        assert outbound.visible(db.get_item_by_id(copy)) is populated
+        assert (ident in await mcp.get_item_detail(ident, include_raw=True)) is populated
+        assert (ident in await mcp.search_brain("MemberArticle")) is populated
+        assert ("MemberArticle" in await mcp.read_sql_query("SELECT content_raw FROM main.items")) is populated
+        assert any(i["id"] == ident for i in batch.candidates()) is populated
+        assert any(i["id"] == ident for i in annotate_sources.candidates()) is populated
+        calls.clear()
+        outcome = await digest.generate_radar_digest([ident])
+        assert outcome["success"] is populated and bool(calls) is populated
+        calls.clear()
+        if populated:
+            await outbound.run(db.get_item_by_id(ident), providers.build_provider(conn).generate_text, "sample")
+            assert len(calls) == 1
+        else:
+            with pytest.raises(outbound.Blocked):
+                await outbound.run(db.get_item_by_id(ident), providers.build_provider(conn).generate_text, "sample")
+            assert not calls
+
+
+    out = Path(settings.DATABASE_PATH).parent
+    calls.clear()
+    await annotate_sources.run(conn.id, out / "annotations", 1, 1, 1)
+    assert any("MemberArticle" in body for _, _, body in calls) is populated
+    calls.clear()
+    batch.write_backup(out / "batch", batch.candidates())
+    await batch.run(conn.id, out / "batch", 1, 1, 1, only={ident})
+    assert any("MemberArticle" in body for _, _, body in calls) is populated
+
+
+def test_unreadable_or_invalid_policy_is_strict():
+    import sqlite3
+    from app import outbound
+
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        assert not outbound.permits("private", conn)
+        conn.execute("CREATE TABLE ai_meta(key TEXT, value TEXT)")
+        assert not outbound.permits("unknown", conn)
+        conn.execute("INSERT INTO ai_meta VALUES ('capture_v1','invalid')")
+        assert not outbound.permits("private", conn)

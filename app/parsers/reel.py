@@ -650,7 +650,7 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
         from app import outbound
         capture = outbound.classify(authenticated=used_cookies, anonymous=bool(info),
                                     availability=info.get("availability"))
-        effective_cloud_ok = cloud_ok is not False and capture == "public"
+        effective_cloud_ok = cloud_ok is not False and outbound.permits(capture)
 
         # 3. Parallel Multimodal Ingestion: Single Vision Call + Audio Transcript
         from app.local_ai.stt_worker import extract_stt_hotwords
