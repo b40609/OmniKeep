@@ -145,7 +145,7 @@ class Settings(BaseSettings):
     LINE_CHANNEL_ACCESS_TOKEN: str = ""
     LINE_ALLOWED_USER_IDS_RAW: str = Field(default="", validation_alias="LINE_ALLOWED_USER_IDS")
 
-    # Optional local OmniKit repository path for background L0/L1 tool evaluation
+    # Optional local evaluator repository path for background L0/L1 tool evaluation
     OMNIKIT_REPO_PATH: str = ""
 
     @field_validator("DATABASE_PATH", "INTERNALIZED_LEDGER_PATH")

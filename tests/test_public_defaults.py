@@ -54,6 +54,7 @@ def test_failure_windows(monkeypatch):
     for n in range(10):
         assert client.get("/api/items", headers={"X-Forwarded-For": str(n)}).status_code == 401
     assert client.get("/api/items").status_code == 429
+    assert client.get("/api/items", headers={"X-API-Key": settings.API_KEY}).status_code == 429
     for _ in range(5):
         assert client.post("/api/session/pair", json={"code": "bad"}).status_code == 400
     assert client.post("/api/session/pair", json={"code": "bad"}).status_code == 429
@@ -75,6 +76,8 @@ def test_experimental_routes_closed_but_backup_independent(tmp_path):
     gateway = TestClient(llm_gateway.create_app(config))
     assert not llm_gateway.load_config(config)["connections"]
     assert gateway.get("/v1/models").status_code == 404
+    for invalid in ("12", {"1": True}, [True], [0], [-1]):
+        assert not llm_gateway.check_config({"connections": invalid})["connections"]
     config.write_text('{"connections":[1]}', encoding="utf-8")
     assert gateway.get("/v1/models").status_code == 401
     assert gateway.post("/v1/chat/completions").status_code == 401

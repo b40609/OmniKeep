@@ -34,7 +34,9 @@ def test_global_gate_protects_future_routes_and_mounts():
                 expected = 429 if path == "/openapi.json" and method != "GET" else 401
                 assert client.request(method, path).status_code == expected
         assert not called
-        response = client.get("/future-mount/private", headers={"X-API-Key": settings.API_KEY})
+        assert client.get("/future-mount/private", headers={"X-API-Key": settings.API_KEY}).status_code == 429
+        other = TestClient(future, client=("192.0.2.7", 1234))
+        response = other.get("/future-mount/private", headers={"X-API-Key": settings.API_KEY})
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
         assert len(called) == 1

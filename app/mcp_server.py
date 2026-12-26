@@ -551,7 +551,7 @@ async def record_agent_decision(
     if not updated:
         return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
 
-    sync_note = "已同步回寫 OmniKit" if writeback.get("synced") else f"已儲存於 OmniKeep（OmniKit 回寫：{writeback.get('reason', 'local')}）"
+    sync_note = "已同步回寫評估器" if writeback.get("synced") else f"已儲存於 OmniKeep（評估器回寫：{writeback.get('reason', 'local')}）"
     extra = f" · 觸發情境：{updated.get('trigger_when')}" if updated.get("trigger_when") else ""
     return (
         f"✅ 已記錄 [{item_id}] 評估決策為 `{updated.get('agent_status')}`（{updated.get('id')}）{extra}。\n"
@@ -861,7 +861,7 @@ async def omnikeep_scan() -> str:
     """Setup step 1. Scan this machine and OmniKeep without reading personal content:
     CPU/RAM/GPU, OmniKeep version and whether its service runs, item and radar-source
     counts, AI settings in effect (keys only as configured + last four), local Ollama,
-    the last setup answers, OmniKit profile locations, and how many Chrome/Edge bookmarks
+    the last setup answers, optional evaluator profile locations, and how many Chrome/Edge bookmarks
     and GitHub stars exist (counts only). Ask only about what the scan cannot tell."""
     from app import setup_flow
     return await _setup_call(setup_flow.scan)

@@ -76,9 +76,11 @@ async def verify_api_key(request: Request, call_next):
                 content={"error": "Configure a strong API_KEY (32+ characters)"},
                 headers={"Cache-Control": "no-store"},
             )
+        # Refuse before checking the next guess, including a correct one.
+        if limited := login_failures.check(request):
+            return limited
         if not authenticated(request.headers):
-            if limited := login_failures.check(request, failed=True):
-                return limited
+            login_failures.check(request, failed=True)
             return JSONResponse(
                 status_code=401, content={"error": "Unauthorized"},
                 headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
