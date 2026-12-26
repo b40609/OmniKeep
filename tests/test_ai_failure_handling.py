@@ -167,7 +167,8 @@ async def test_a_plain_error_in_the_ai_stage_is_still_told_from_a_failed_fetch(w
     assert not error_translate.is_ai_failure(httpx.ConnectError("the page's own failure"))
 
 
-async def test_the_browser_description_stands_in_and_says_so(web_page):
+async def test_legacy_the_browser_description_stands_in_and_says_so(web_page, monkeypatch):
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     provider = _provider({}, {}, {})
     with patch("app.pipeline.get_primary_provider", return_value=provider):
         item = await pipeline.run_pipeline(URL, page_title="瀏覽器標題", page_description="瀏覽器看到的描述")

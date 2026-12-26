@@ -45,7 +45,8 @@ async def _run(provider_result, **hints):
 
 # The server got no text, so the analysis may only use what the browser saw, and says so
 # (app/parsers/blocked.py, 2026-11-07).
-async def test_browser_view_rescues_a_login_walled_page():
+async def test_legacy_browser_view_rescues_a_login_walled_page(monkeypatch):
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     item, generate = await _run({}, page_title="會員限定：Rust 非同步實戰", page_description="從 Tokio 到 io_uring 的效能比較")
     prompt = generate.await_args.args[0]
     saved = get_item_by_id(item["id"])
@@ -56,7 +57,8 @@ async def test_browser_view_rescues_a_login_walled_page():
     assert "未能擷取到網頁內文" not in prompt
 
 
-async def test_ai_analysis_still_wins_over_the_hints():
+async def test_legacy_ai_analysis_still_wins_over_the_hints(monkeypatch):
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     item, _ = await _run({"title_l1": "AI 標題", "summary_l1": "AI 摘要"}, page_title="瀏覽器標題",
                          page_description="瀏覽器描述")
     assert (item["title_l1"], item["summary_l1"]) == ("AI 標題", pipeline.METADATA_ONLY_TAG + "AI 摘要")
@@ -96,3 +98,11 @@ async def test_a_note_with_one_address_is_saved_as_the_note_not_as_that_page():
     saved = get_item_by_id(item["id"])
     assert saved["source_type"] == "snippet"
     assert saved["content_raw"] == text
+
+
+async def test_new_browser_capture_is_kept_off_cloud():
+    item, generate = await _run({}, page_title="Synthetic private title", page_description="synthetic description")
+    generate.assert_not_awaited()
+    assert item["analysis_status"] == "private"
+    assert item["title_l1"] == "Synthetic private title"
+    assert "synthetic description" in item["summary_l1"]
