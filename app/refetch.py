@@ -57,7 +57,7 @@ def candidates(now: datetime) -> List[Dict[str, Any]]:
     try:
         rows = conn.execute(
             f"SELECT id, url, origin, content_raw, created_at, updated_at FROM items "
-            f"WHERE created_at >= ? AND archived_at IS NULL AND ((source_type IN ({marks}) AND length(coalesce(content_raw, '')) <= ?) "
+            f"WHERE created_at >= ? AND archived_at IS NULL AND analysis_status != 'private' AND ((source_type IN ({marks}) AND length(coalesce(content_raw, '')) <= ?) "
             f"OR instr(content_raw, ?) > 0 OR instr(content_raw, ?) > 0) "
             f"ORDER BY created_at DESC",
             ((now - RETRY_FOR).isoformat(), *SOURCE_TYPES, MAX_CHARS, REPLIES_MISSING, TRANSCRIPT_MISSING)).fetchall()

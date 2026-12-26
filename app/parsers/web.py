@@ -164,6 +164,7 @@ async def parse_facebook_page(url: str) -> Dict[str, Any]:
             content_body += comment_block
 
     return {
+        "used_cookies_or_auth": bool(jar),
         "url": url,
         "title": final_title,
         "content_raw": content_body,
@@ -259,6 +260,7 @@ async def parse_instagram_page(url: str) -> Dict[str, Any]:
     content_body = caption or "（Instagram 貼文未提供公開文字說明）"
 
     return {
+        "used_cookies_or_auth": bool(jar),
         "url": url,
         "title": final_title,
         "content_raw": content_body,
@@ -374,6 +376,7 @@ async def parse_web_page(url: str) -> Dict[str, Any]:
     clean_content = extracted_text[:25000].strip()
 
     return {
+        "used_cookies_or_auth": bool(jar),
         "url": url,
         "title": title or "未知標題",
         "content_raw": clean_content or "（未能擷取到網頁內文）",

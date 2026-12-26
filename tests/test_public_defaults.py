@@ -1,8 +1,8 @@
 """First-run defaults should not apply one developer's preferences to others."""
 
 from contextlib import closing
-
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
@@ -84,3 +84,57 @@ def test_watchdog_default_matches_service():
     script = (Path(__file__).parents[1] / "scripts/watchdog.ps1").read_text(encoding="utf-8")
     host = script.split("function Get-ServiceHost")[1].split("function Get-Conflicting")[0]
     assert "return '127.0.0.1'" in host and "0.0.0.0" not in host
+
+
+def test_legacy_cloud_policy_persists_across_restart_and_explicit_reset():
+    from app import app_settings
+
+    assert settings.PROTECT_CLOUD_INPUTS
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("UPDATE ai_meta SET key = 'previous' WHERE key = 'cloud_privacy_v1'")
+    init_db()
+    assert not settings.PROTECT_CLOUD_INPUTS
+    init_db()
+    assert not settings.PROTECT_CLOUD_INPUTS
+    app_settings.save(reset=["PROTECT_CLOUD_INPUTS"])
+    init_db()
+    assert settings.PROTECT_CLOUD_INPUTS
+
+
+async def test_cloud_template_omits_profile_even_for_video(monkeypatch):
+    from app import pipeline
+
+    monkeypatch.setattr(settings, "USER_BACKGROUND", "example-background")
+    monkeypatch.setattr(settings, "LOCAL_HARDWARE", "example-device")
+    send = AsyncMock(return_value={})
+    monkeypatch.setattr(pipeline, "generate_structured_intelligence", send)
+    for enabled in (True, False):
+        monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", enabled)
+        for template in (None, pipeline._video_analysis_system_prompt()):
+            await pipeline._analyze_with_guardrails(object(), "page", system_prompt=template)
+            system = send.await_args.args[2]
+            assert ("example-background" in system) != enabled
+            assert ("example-device" in system) != enabled
+
+
+async def test_authenticated_post_never_reaches_analysis_or_reindex(monkeypatch):
+    from datetime import datetime, timezone
+    from app import pipeline, refetch, reindex
+    from app.parsers.cookie_manager import mark_authenticated_fetch
+
+    async def page(url):
+        mark_authenticated_fetch()
+        return {"title": "Synthetic", "url": url, "content_raw": "private test post", "http_status": 200}
+
+    send = AsyncMock(side_effect=AssertionError("unexpected external processing"))
+    monkeypatch.setattr(pipeline, "parse_web_page", page)
+    monkeypatch.setattr(pipeline, "_analyze_with_guardrails", send)
+    monkeypatch.setattr(reindex, "generate_embedding_with_model", send)
+    monkeypatch.setattr(pipeline, "get_primary_provider", object)
+    monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "off")
+    row = await pipeline.run_pipeline("https://example.org/post")
+    assert row["analysis_status"] == "private"
+    assert row["content_raw"] == "private test post"
+    assert not refetch.candidates(datetime.now(timezone.utc))
+    await reindex.reembed([row["id"]])
+    send.assert_not_awaited()

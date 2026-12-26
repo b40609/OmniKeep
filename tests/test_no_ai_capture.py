@@ -121,8 +121,9 @@ async def test_the_browser_s_title_and_description_are_kept(no_ai_requests):
         item = await pipeline.run_pipeline(URL, page_title="會員限定：Rust 非同步實戰", page_description="從 Tokio 到 io_uring")
     stored = db.get_item_by_id(item["id"])
     assert stored["title_l1"] == "會員限定：Rust 非同步實戰"
-    assert stored["summary_l1"] == pipeline.NOT_ANALYSED_TAG + "從 Tokio 到 io_uring"
-    assert stored["analysis_status"] == "pending"
+    assert stored["summary_l1"].endswith("從 Tokio 到 io_uring")
+    assert stored["analysis_status"] == "private"
+    assert not pipeline.is_not_analysed(stored)
 
 
 async def test_a_note_is_kept_too(no_ai_requests):

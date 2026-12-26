@@ -649,7 +649,8 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
         # N-1: Under LAR, authenticated cookie downloads or caller-blocked URLs NEVER upload frames/audio to cloud
         from app.local_ai.config import is_enabled as _lar_enabled
         effective_cloud_ok = True if cloud_ok is None else bool(cloud_ok)
-        if _lar_enabled() and used_cookies:
+        from app.config import settings
+        if used_cookies and (settings.PROTECT_CLOUD_INPUTS or _lar_enabled()):
             effective_cloud_ok = False
 
         # 3. Parallel Multimodal Ingestion: Single Vision Call + Audio Transcript
@@ -684,6 +685,7 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
 
         cover_image = info.get("thumbnail") or ""
         result = {
+            "used_cookies_or_auth": used_cookies,
             "url": url,
             "title": cleaned_title or "短影音情報",
             "content_raw": combined_raw.strip(),

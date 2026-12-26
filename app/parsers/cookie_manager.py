@@ -9,6 +9,8 @@ import importlib.util
 import ipaddress
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import Event
 from pathlib import Path
 from typing import Dict, Any, Iterator, Optional, List
 from urllib.parse import urlsplit
@@ -18,6 +20,26 @@ import yt_dlp.cookies
 from app.config import settings
 
 logger = logging.getLogger("omnikeep.cookie_bridge")
+
+# One capture can fan out into child tasks and asyncio.to_thread. Share
+# only a flag with them, never a cookie jar or a global authentication bit.
+_fetch_auth: ContextVar[Optional[Event]] = ContextVar("fetch_auth", default=None)
+
+
+@contextmanager
+def track_fetch_auth() -> Iterator[Event]:
+    flag = Event()
+    handle = _fetch_auth.set(flag)
+    try:
+        yield flag
+    finally:
+        _fetch_auth.reset(handle)
+
+
+def mark_authenticated_fetch() -> None:
+    if (flag := _fetch_auth.get()) is not None:
+        flag.set()
+
 
 _cached_jar: Optional[http.cookiejar.CookieJar] = None
 _cached_jar_time: float = 0
@@ -428,6 +450,7 @@ def ytdlp_cookie_opts(url: str) -> Iterator[Dict[str, Any]]:
     if len(cookies) == 0:
         browser_source = getattr(settings, "BROWSER_COOKIE_SOURCE", None)
         if browser_source and browser_source.lower() not in ("chrome", "chromium", "edge", "brave", "opera", "vivaldi"):
+            mark_authenticated_fetch()
             yield {"cookiesfrombrowser": (browser_source,)}
         else:
             yield {}
@@ -444,6 +467,7 @@ def ytdlp_cookie_opts(url: str) -> Iterator[Dict[str, Any]]:
             export.set_cookie(cookie)
         # The stdlib writer marks HttpOnly cookies on the domain field, as yt-dlp expects.
         export.save(ignore_discard=True, ignore_expires=True)
+        mark_authenticated_fetch()
         yield {"cookiefile": export.filename}
     finally:
         shutil.rmtree(folder, ignore_errors=True)  # anything still open is left to the next sweep
@@ -490,6 +514,7 @@ async def inject_playwright_cookies(context: Any, url: str) -> int:
 
     if cookies_list:
         try:
+            mark_authenticated_fetch()
             await context.add_cookies(cookies_list)
             return len(cookies_list)
         except Exception as e:

@@ -113,6 +113,9 @@ SPECS: Tuple[Spec, ...] = (
     Spec("BRAIN_NUM_CTX", "brain", "本機模型上下文長度（token）", "int", minimum=2048, maximum=131072,
          help="傳給 Ollama 的 num_ctx。太小會截掉引用的文獻；越大越吃顯示卡記憶體。"),
 
+    Spec("PROTECT_CLOUD_INPUTS", "profile", "保護個人資料與登入內容", "bool",
+         help="雲端分析不附上背景和硬體。使用登入資訊取得的內容只收藏在本機，不送去分析或建立雲端向量。"
+              "關閉會沿用舊版行為，可能將上述資料交給你設定的 AI。"),
     Spec("USER_BACKGROUND", "profile", "使用者背景", "text",
          help="給 AI 分析參考的身分、專長與手上的專案，例如「資料工程師，在做個人記帳 App」。"
               "工程與工具類內容的「我可以怎麼用」會貼合這個背景；留空就只寫一般用法。"),

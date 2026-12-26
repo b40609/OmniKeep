@@ -30,7 +30,7 @@ export const EXPERIMENTS: Experiment[] = [
     key: 'EXPERIMENT_WATCH',
     label: '專案監看',
     description: '掃描你指定的本機專案資料夾，拿新收藏和專案比對，提出可以用在專案上的建議。建議的準確度還不穩定。',
-    background: '這個開關只決定介面上看不看得到。已加入的專案仍在：探索抓到新內容時，還是會和它們比對並產生建議。',
+    background: '關閉後停用監看 API。已加入的專案仍在：探索抓到新內容時，還是會和它們比對並產生建議。',
   },
   {
     id: 'daily',
@@ -45,7 +45,7 @@ export const EXPERIMENTS: Experiment[] = [
     key: 'EXPERIMENT_EVAL',
     label: '待決評估',
     description: '在手機底部列與側欄顯示「待決」，收藏選單多一項「送去評估」：agent 先替你預研工具類收藏，再由你拍板要不要用。',
-    background: '這個開關只決定介面上看不看得到。agent 已經送來的評估仍會完成，通知裡的連結也打得開。',
+    background: '關閉後停用評估 API。agent 已經送來的評估仍會完成，重新開啟後可查看。',
   },
 ]
 

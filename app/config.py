@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     BRAIN_NUM_CTX: int = 16384
     
     # Personalisation for analysis prompts (entered in the app; empty keeps prompts neutral)
+    PROTECT_CLOUD_INPUTS: bool = True
     USER_BACKGROUND: str = ""
     LOCAL_HARDWARE: str = ""
     ANALYSIS_DEPTH: str = "standard"  # standard | concise | technical | actionable (app/pipeline.py)

@@ -98,7 +98,7 @@ def audit_embeddings() -> Dict[str, Any]:
             report["stale"].append(item_id)
     # Radar stubs awaiting analysis are indexed once analysed, like any new item.
     report["missing"] = [i for i, item in items.items()
-                         if i not in indexed and item["analysis_status"] != "pending"]
+                         if i not in indexed and item["analysis_status"] not in ("pending", "private")]
     return report
 
 
@@ -140,7 +140,7 @@ async def reembed(item_ids: List[str], progress=lambda done, total: None) -> Dic
     in_a_row = 0
     for done, item_id in enumerate(item_ids, 1):
         item = get_item_by_id(item_id)
-        if item is None:
+        if item is None or item.get("analysis_status") == "private":
             continue
         vec, model = await generate_embedding_with_model(item_embedding_text(item))
         if model != target:
@@ -184,7 +184,7 @@ def pending_item_ids(limit: int = BACKFILL_BATCH) -> List[str]:
         try:
             rows = conn.execute(
                 """SELECT i.id FROM items i LEFT JOIN item_embeddings e ON e.item_id = i.id
-                   WHERE COALESCE(i.analysis_status, '') != 'pending'
+                   WHERE COALESCE(i.analysis_status, '') NOT IN ('pending', 'private')
                      AND NOT (
                          COALESCE(i.content_raw, '') = ''
                          AND COALESCE(i.deep_analysis, '') = ''

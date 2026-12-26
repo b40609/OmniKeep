@@ -114,7 +114,9 @@ async def test_an_error_page_with_nothing_else_gets_no_ai_analysis(follow_ups):
 
 
 @pytest.mark.asyncio
-async def test_an_error_page_with_the_browser_view_is_analysed_from_that_only(follow_ups):
+async def test_legacy_browser_view_is_analysed_from_that_only(follow_ups, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     provider = _provider()
     with patch("app.pipeline.parse_web_page", new=AsyncMock(return_value=_page(X_PAGE))), \
          patch("app.pipeline.get_primary_provider", return_value=provider):

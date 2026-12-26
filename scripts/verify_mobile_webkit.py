@@ -106,6 +106,7 @@ def run_patrol(base_url: str) -> int:
         try:
             # 1. Mobile iPhone 15 Pro WebKit Patrol
             m_ctx = browser.new_context(**p.devices["iPhone 15 Pro"])
+            m_ctx.add_init_script("sessionStorage.setItem('omnikeep-setup-later', '1')")
             m_page = m_ctx.new_page()
             m_page.on("pageerror", lambda exc: page_errors.append(f"[mobile pageerror] {exc}"))
 
@@ -197,6 +198,7 @@ def run_patrol(base_url: str) -> int:
 
             # 2. Desktop WebKit Patrol (1280x800)
             d_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            d_ctx.add_init_script("sessionStorage.setItem('omnikeep-setup-later', '1')")
             d_page = d_ctx.new_page()
             d_page.on("pageerror", lambda exc: page_errors.append(f"[desktop pageerror] {exc}"))
             d_page.goto(base_url, wait_until="networkidle", timeout=20000)

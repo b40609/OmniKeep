@@ -572,7 +572,7 @@ def hardware_label() -> str:
     return "硬體需求"
 
 
-def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
+def analysis_system_prompt(depth_override: Optional[str] = None, *, personal: bool = True) -> str:
     """System prompt for item analysis, personalised from the in-app settings.
 
     USER_BACKGROUND and LOCAL_HARDWARE are read on every call, so a value saved
@@ -581,6 +581,8 @@ def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
     """
     background = (settings.USER_BACKGROUND or "").strip().rstrip("。.")
     hardware = (settings.LOCAL_HARDWARE or "").strip()
+    if not personal:
+        background = hardware = ""
     if background:
         anchor = f"使用者背景：{background}。\n"
         advice = "建議要貼合使用者背景和他的電腦配置。"
@@ -594,7 +596,7 @@ def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
     parts = {
         "BACKGROUND_ANCHOR": anchor,
         "BACKGROUND_ADVICE": advice,
-        "HARDWARE_LABEL": hardware_label(),
+        "HARDWARE_LABEL": hardware_label() if personal else "硬體需求",
         "HARDWARE_VERDICT": verdict,
     }
     # One pass, so text the owner typed is never scanned for placeholders.
@@ -604,12 +606,12 @@ def analysis_system_prompt(depth_override: Optional[str] = None) -> str:
     return f"{prompt}\n{depth_rule}" if depth_rule else prompt
 
 
-def _video_analysis_system_prompt() -> str:
+def _video_analysis_system_prompt(*, personal: bool = True) -> str:
     """F5: automatically widen YouTube analysis depth to `technical` unless user explicitly chose another mode."""
     configured = (settings.ANALYSIS_DEPTH or "").strip()
     if not configured or configured == "standard":
-        return analysis_system_prompt(depth_override="technical")
-    return analysis_system_prompt()
+        return analysis_system_prompt(depth_override="technical", personal=personal)
+    return analysis_system_prompt(personal=personal)
 
 
 def interest_profile_block() -> str:
@@ -788,6 +790,11 @@ async def _analyze_with_guardrails(provider, prompt: str, system_prompt: Optiona
         if gate is not None and permit is not None:
             if not await asyncio.to_thread(gate.verify_permit, permit):
                 raise RuntimeError("本機單槽租約已過期，中止本次背景單元送出（K8）")
+        if settings.PROTECT_CLOUD_INPUTS and not is_local_target:
+            # Build from a neutral template, even for a mixed local/cloud
+            # fallback chain. Do not attempt to redact interpolated strings.
+            system_prompt = (_video_analysis_system_prompt(personal=False) if system_prompt is not None
+                             else analysis_system_prompt(personal=False))
         return await generate_structured_intelligence(
             effective_provider, effective_prompt, system_prompt or analysis_system_prompt()
         )
@@ -824,7 +831,7 @@ ARCH_REPAIR_PROMPT = """下面這個 arch 區塊是 GitHub 專案的系統架構
 
 
 def _arch_rule() -> str:
-    text = analysis_system_prompt()
+    text = analysis_system_prompt(personal=not settings.PROTECT_CLOUD_INPUTS)
     at = text.find("- 架構圖：")
     end = text.find("- 限制：", at)
     return text[at:end].strip() if at >= 0 and end > at else ""
@@ -1055,7 +1062,8 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
     short_video = is_youtube_shorts_url(url) or is_video_reel_url(url)
     if short_video and not light:
         reel_data = await parse_video_reel(url, cloud_ok=cloud_ok)
-        parsed.update(kind="reel_vision", source_type="youtube" if is_youtube_url(url) else "reel",
+        parsed.update(kind="reel_vision", used_cookies_or_auth=bool(reel_data.get("used_cookies_or_auth")),
+                      source_type="youtube" if is_youtube_url(url) else "reel",
                       content_raw=reel_data.get("content_raw", ""),
                       cover_image=reel_data.get("cover_image", ""),
                       author=reel_data.get("author", ""),
@@ -1109,7 +1117,8 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
         # What the frames show and the speech does not say (optional OCR, app/parsers/screen.py).
         screen = await screen_notes(url, meta, transcript.text) if transcript and transcript.status == "ok" else ""
         screen_part = f"\n\n{screen}" if screen else ""
-        parsed.update(kind="youtube", source_type="youtube",
+        parsed.update(kind="youtube", used_cookies_or_auth=bool(meta.get("used_cookies_or_auth")),
+                      source_type="youtube",
                       transcript_status=transcript.status if transcript else "",
                       transcript_reason=transcript.reason if transcript else "",
                       screen_text=screen,
@@ -1123,14 +1132,16 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
                       raw_html=meta.get("raw_html") or "")
     elif is_bilibili_url(url):
         bili_data = await parse_bilibili_video(url)
-        parsed.update(kind="bilibili", source_type="bilibili",
+        parsed.update(kind="bilibili", used_cookies_or_auth=bool(bili_data.get("used_cookies_or_auth")),
+                      source_type="bilibili",
                       content_raw=bili_data.get("content_raw", ""),
                       cover_image=bili_data.get("cover_image", ""),
                       author=bili_data.get("author", ""),
                       title=bili_data.get("title", "Bilibili 影片"))
     elif is_threads_url(url):
         threads_data = await parse_threads_page(url)
-        parsed.update(kind="threads", source_type="threads",
+        parsed.update(kind="threads", used_cookies_or_auth=bool(threads_data.get("used_cookies_or_auth")),
+                      source_type="threads",
                       url=threads_data.get("url") or url,
                       content_raw=threads_data.get("content_raw", ""),
                       cover_image=threads_data.get("cover_image", ""),
@@ -1142,7 +1153,8 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
         page_data = await parse_web_page(url)
         # The bookmarklet sends what the user's browser shows. Prefer it: the server's
         # own fetch may only reach a login wall ("未知標題").
-        parsed.update(kind="web", source_type="reel" if short_video else "web",
+        parsed.update(kind="web", used_cookies_or_auth=bool(page_data.get("used_cookies_or_auth")),
+                      source_type="reel" if short_video else "web",
                       content_raw=page_data.get("content_raw", ""),
                       cover_image=page_data.get("cover_image", ""),
                       author=page_data.get("author", ""),
@@ -1202,6 +1214,17 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
     its title, address, cover and fetched text, tagged NOT_ANALYSED_TAG. `saved` is such an
     item being analysed later: its stored content is analysed, nothing is fetched again.
     """
+    from app.digest_burn import is_url_burned
+
+    def _drop_pending_radar_stub(src_u: str) -> None:
+        if origin != "radar" or not src_u:
+            return
+        from app.database import delete_item, find_item_by_same_page
+
+        stub_row = find_item_by_same_page(src_u)
+        if stub_row and stub_row.get("analysis_status") == "pending":
+            delete_item(stub_row["id"])
+
     # 1. Fetch available categories
     cat_rows = get_all_categories()
     category_names = [c["name"] for c in cat_rows]
@@ -1237,6 +1260,8 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
     if saved is not None:
         # Kept earlier without analysis: analyse what is stored. Fetching again could come
         # back with an error page and replace the text that is already here.
+        if saved.get("analysis_status") == "private":
+            return saved
         url = saved["url"]
         source_type = saved.get("source_type") or "web"
         content_raw = saved.get("content_raw") or ""
@@ -1279,8 +1304,15 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             # N-1: pass pre-fetch cloud eligibility down to parse_url / parse_video_reel so private/user_note
             # reels NEVER upload storyboard frames or audio to cloud during parsing.
             pre_fetch_cloud_ok = (pre_fetch_privacy is not None and not pre_fetch_privacy.is_private and not user_note)
-        parsed = await parse_url(
-            detected_url, page_title=page_title, page_description=page_description, cloud_ok=pre_fetch_cloud_ok
+        from app.parsers.cookie_manager import track_fetch_auth
+        with track_fetch_auth() as auth:
+            parsed = await parse_url(
+                detected_url, page_title=page_title, page_description=page_description, cloud_ok=pre_fetch_cloud_ok
+            )
+        # Browser-provided text can come from a signed-in page even when
+        # our own anonymous request only returns a login wall.
+        protected = settings.PROTECT_CLOUD_INPUTS and bool(
+            auth.is_set() or parsed.get("used_cookies_or_auth") or page_title or page_description
         )
         kind = parsed["kind"]
         url = parsed["url"]
@@ -1305,6 +1337,22 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             "youtube_availability": parsed.get("availability"),
             "pre_fetch_privacy": pre_fetch_privacy,
         }
+        if protected:
+            # Keep the page locally, outside automatic analysis/retries,
+            # cloud embeddings, native video calls and entity fan-out.
+            record = {
+                "url": url, "source_type": source_type, "origin": origin,
+                "title_l1": default_title, "category_name": manual_category or "Inbox",
+                "summary_l1": "僅存本機，未交給 AI 分析。" + (page_description or ""),
+                "content_raw": content_raw or description,
+                "user_note": user_note, "author": author, "cover_image": cover_image,
+                "analysis_status": "private", "tech_tags": [], "deep_analysis": "",
+            }
+            if origin in ("radar", FANOUT_ORIGIN) and is_url_burned(url, repo_level=origin == FANOUT_ORIGIN):
+                _drop_pending_radar_stub(url)
+                return {}
+            record["id"] = await asyncio.to_thread(save_item, record)
+            return record
         if kind == "web" and not (page_title or page_description or user_note):
             # A 404, a 410 or no such domain will not open later either: say so, save nothing.
             # Sent from the browser (bookmarklet), the page did open there: a private repository.
@@ -1384,7 +1432,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 f"{content_block}\n\n"
                 "請依據規範輸出結構化 JSON：\n"
                 "- 若影片畫面（如 Hugging Face Model Card 截圖、開源卡片、論文）或說明中有提及具體開源專案/AI 模型/工具/GitHub 倉庫（如萬物定位大模型 LocateAnything 等），請務必將 is_composite 設為對應值，並於 sub_entities 完整抽離所有專案/模型（支援 Hugging Face 或 GitHub 標準網址）！\n"
-                f"- deep_analysis 的重點要收錄它的架構、規格參數與核心機制；若是 AI 模型，加上收合區「{hardware_label()}」。\n"
+                f"- deep_analysis 的重點要收錄它的架構、規格參數與核心機制；若是 AI 模型，加上收合區「{hardware_label() if not settings.PROTECT_CLOUD_INPUTS else '硬體需求'}」。\n"
                 "- 嚴禁批判內容缺乏技術價值，請專注於內容本體的精華提煉。"
                 f"{_user_note_prompt_block(user_note)}"
             )
@@ -1697,17 +1745,6 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         if follow_up and _is_social_post_url(url)
         else None
     )
-
-    from app.digest_burn import is_url_burned
-
-    def _drop_pending_radar_stub(src_u: str) -> None:
-        if origin != "radar" or not src_u:
-            return
-        from app.database import delete_item, find_item_by_same_page
-
-        stub_row = find_item_by_same_page(src_u)
-        if stub_row and stub_row.get("analysis_status") == "pending":
-            delete_item(stub_row["id"])
 
     social_appendix_url = ""
     if single_repo_sub:
