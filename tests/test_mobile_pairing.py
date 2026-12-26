@@ -51,7 +51,8 @@ def test_wrong_guesses_drop_the_code(client):
     wrong = "".join("2" if ch != "2" else "3" for ch in code)
     for _ in range(pairing.MAX_WRONG):
         assert client.post("/api/session/pair", json={"code": wrong}).status_code == 400
-    assert client.post("/api/session/pair", json={"code": code}).status_code == 400
+    assert client.post("/api/session/pair", json={"code": code}).status_code == 429
+    assert not pairing.redeem(code)
     assert client.get("/api/session/pairing", headers=AUTH).json()["active"] is False
 
 

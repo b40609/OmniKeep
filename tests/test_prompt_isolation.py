@@ -102,7 +102,10 @@ def test_saved_item_prompt_wraps_metadata_content_and_escapes():
 
 
 @pytest.mark.asyncio
-async def test_blocked_fallback_prompt_uses_xml_isolation_and_escapes():
+async def test_blocked_fallback_prompt_uses_xml_isolation_and_escapes(monkeypatch):
+    from app.config import settings
+    # Existing libraries still allow browser metadata and need XML isolation.
+    monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     provider = _mock_provider()
     blocked_page = {
         "url": "https://x.com/user/status/1",

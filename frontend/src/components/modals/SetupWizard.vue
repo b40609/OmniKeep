@@ -221,13 +221,22 @@ watch(step, (now) => {
 
 /* ---------------- Opening and closing ---------------- */
 
-function later() {
+function deferAi() {
   try {
     sessionStorage.setItem(LATER_KEY, '1')
   } catch {
     /* private mode */
   }
+}
+
+function later() {
+  deferAi()
   ui.showSetupWizard = false
+}
+
+function skipAi() {
+  deferAi()
+  step.value = 'telegram'
 }
 
 function openFullSettings() {
@@ -553,7 +562,7 @@ onMounted(async () => {
             <Button @click="step = 'telegram'">下一步</Button>
           </template>
           <template v-else-if="step === 'choose'">
-            <Button variant="ghost" @click="step = 'telegram'">先不接 AI</Button>
+            <Button variant="ghost" @click="skipAi">先不接 AI</Button>
             <Button :disabled="!card" @click="step = 'connect'">下一步</Button>
           </template>
           <template v-else-if="step === 'connect'">

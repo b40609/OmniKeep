@@ -298,7 +298,8 @@ test('the AI step can be skipped; the Telegram step saves the token, then waits 
   try {
     await settle()
     const s = view.state
-    s.step = 'telegram' // 先不接 AI
+    s.skipAi()
+    assert.equal(sessionStorage.getItem('omnikeep-setup-later'), '1')
     await settle()
     assert.equal(s.aiSaved, false)
     assert.deepEqual(s.telegram, { configured: false, bound_user_ids: [], pairing_expires_at: null })
