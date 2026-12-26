@@ -17,7 +17,7 @@ from app.config import settings
 from app.providers.base import BaseLLMProvider, NoAIConnectionError, UnconfiguredProvider
 from app.providers.chain import ChainProvider, Member
 from app.providers.gemini import GeminiProvider
-from app.providers.openai_compatible import OpenAICompatibleProvider
+from app.providers.openai_compatible import OpenAICompatibleProvider, is_local_endpoint
 from app.providers.rate_limiter import AdaptiveRateLimiter
 
 _primary_provider: Optional[BaseLLMProvider] = None
@@ -57,10 +57,13 @@ def build_provider(conn, model: Optional[str] = None) -> BaseLLMProvider:
     from app import provider_catalog
     card_caps = (provider_catalog.card(conn.card) or {}).get("caps", {}) if getattr(conn, "card", "") else {}
     sees = conn.caps.get("vision", card_caps.get("vision", True)) is not False
+    is_local = conn.kind == "ollama" or (
+        conn.card not in ("freellmapi", "omniroute") and is_local_endpoint(base_url)
+    )
     return OpenAICompatibleProvider(base_url=base_url, api_key=conn.key or "dummy-key", model=model,
                                     json_mode=conn.caps.get("json_mode", True) is not False,
                                     vision=sees, vision_model=conn.caps.get("vision_model") or card_caps.get("vision_model"),
-                                    extra_body=extra_body_for(conn, model), **common)
+                                    extra_body=extra_body_for(conn, model), is_local=is_local, **common)
 
 
 def _legacy(slot: str) -> Optional[BaseLLMProvider]:
