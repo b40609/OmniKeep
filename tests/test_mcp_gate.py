@@ -230,18 +230,19 @@ async def test_stdio_transport_recognises_unupgraded_library_before_web_starts(t
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    db_path = tmp_path / ("existing.db" if populated else "empty.db")
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.execute("CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
-        conn.execute("INSERT INTO categories(name) VALUES ('LEGACY_CAT_777')")
-        conn.execute("CREATE TABLE items (id TEXT PRIMARY KEY, url TEXT, title_l1 TEXT)")
-        if populated:
-            conn.execute("INSERT INTO items VALUES ('old1', 'https://example.test/old', 'OLD_TITLE_777')")
+    db_path = Path(settings.DATABASE_PATH)
+    db.add_category("LEGACY_CAT_777")
+    if populated:
+        db.save_item({"id": "old1", "url": "https://example.test/old", "title_l1": "OLD_TITLE_777"})
+    # Strip upgrade markers so this DB matches a pre-upgrade library before Web has ever started.
+    with closing(db.get_db_connection()) as conn, conn:
+        conn.execute("DROP TABLE ai_meta")
+        conn.execute("DELETE FROM app_settings WHERE key IN ('MCP_ENABLED', 'PROTECT_CLOUD_INPUTS')")
 
     env = {
         **os.environ,
         "OMNIKEEP_TESTING": "1",
-        "OMNIKEEP_TEST_ROOT": str(tmp_path),
+        "OMNIKEEP_TEST_ROOT": str(db_path.parent),
         "DATABASE_PATH": str(db_path),
         "OMNIKEEP_MCP_PROFILE": "setup",
     }
@@ -395,4 +396,144 @@ def test_streamable_http_shares_same_single_mcp_gate():
         assert dis.status_code == 200, dis.text
         closed = call_sql(4)
         assert mcp_server.MCP_DISABLED_MESSAGE in closed and "SECRET_CAT_995" not in closed
+
+
+@pytest.mark.asyncio
+async def test_stdio_reset_and_restore_take_effect_immediately_without_restart(tmp_path):
+    """Issue 1: resetting MCP_ENABLED (or restoring a strict backup) must block an already-open stdio session."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    db_path = Path(settings.DATABASE_PATH)
+    item_id, _ = _seed_synthetic_library()
+    # Start from a strict install where the owner turned MCP_ENABLED on.
+    app_settings.save({"MCP_ENABLED": True})
+
+    env = {
+        **os.environ,
+        "OMNIKEEP_TESTING": "1",
+        "OMNIKEEP_TEST_ROOT": str(db_path.parent),
+        "DATABASE_PATH": str(db_path),
+        "OMNIKEEP_MCP_PROFILE": "core",
+    }
+    env.pop("MCP_ENABLED", None)
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[str(ROOT / "mcp_server.py"), "--profile", "core"],
+        env=env,
+        cwd=str(ROOT),
+    )
+
+    def _text(res) -> str:
+        return "\n".join(getattr(block, "text", str(block)) for block in res.content)
+
+    # Keep a backup snapshot of a strict DB with MCP_ENABLED unset (simulating restore).
+    strict_backup = tmp_path / "strict_unset.db"
+    with closing(sqlite3.connect(db_path)) as src, closing(sqlite3.connect(strict_backup)) as dst:
+        src.backup(dst)
+    with closing(sqlite3.connect(strict_backup)) as dst, dst:
+        dst.execute("DELETE FROM app_settings WHERE key = 'MCP_ENABLED'")
+
+    async def run():
+        with open(os.devnull, "w") as quiet:
+            async with stdio_client(params, errlog=quiet) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+
+                    # 1. Started with MCP_ENABLED=true -> reads private raw content.
+                    r1 = _text(await session.call_tool("get_item_detail", {"item_id": item_id, "include_raw": True}))
+                    assert "SYNTHETIC_SECRET_RAW_993" in r1
+
+                    # 2. Settings page clicks "重設" -> deletes row from app_settings (UI now reports False).
+                    app_settings.save(reset=["MCP_ENABLED"])
+                    r2 = _text(await session.call_tool("get_item_detail", {"item_id": item_id, "include_raw": True}))
+
+                    # 3. Re-enable, verify readable, then restore a strict backup without MCP_ENABLED row.
+                    app_settings.save({"MCP_ENABLED": True})
+                    r3 = _text(await session.call_tool("get_item_detail", {"item_id": item_id, "include_raw": True}))
+                    with closing(sqlite3.connect(strict_backup)) as src, closing(sqlite3.connect(db_path)) as dst:
+                        src.backup(dst)
+                    r4 = _text(await session.call_tool("get_item_detail", {"item_id": item_id, "include_raw": True}))
+                    return r2, r3, r4
+
+    after_reset, after_reenable, after_restore = await asyncio.wait_for(run(), timeout=60)
+    assert mcp_server.MCP_DISABLED_MESSAGE in after_reset
+    assert "SYNTHETIC_SECRET_RAW_993" not in after_reset
+    assert "SYNTHETIC_SECRET_RAW_993" in after_reenable
+    assert mcp_server.MCP_DISABLED_MESSAGE in after_restore
+    assert "SYNTHETIC_SECRET_RAW_993" not in after_restore
+
+
+@pytest.mark.asyncio
+async def test_stdio_unupgraded_legacy_db_runs_ask_brain_synthesis_without_reconsent(tmp_path):
+    """Issue 2: an upgraded legacy DB (populated + saved FLM connection) works via stdio before Web ever starts."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from app import ai_connections as ac
+
+    db_path = Path(settings.DATABASE_PATH)
+    db.save_item({
+        "url": "https://example.test/shared-topic",
+        "source_type": "web",
+        "title_l1": "SharedTopic Legacy Note",
+        "summary_l1": "Legacy summary",
+        "deep_analysis": "## SharedTopic analysis",
+        "content_raw": "SharedTopic body",
+        "analysis_status": "done",
+    })
+    conn = ac.create({"card": "flm"}, slot="analysis", cloud_consent=True)
+    # Strip post-upgrade markers so this DB matches a pre-upgrade main DB before Web runs init_db/migrate_legacy.
+    with closing(db.get_db_connection()) as sql, sql:
+        sql.execute(
+            "DELETE FROM ai_meta WHERE key IN ('capture_v1', 'cloud_privacy_v1', 'mcp_access_v1', 'outbound_v1', ?)",
+            ("outbound:" + conn.status_key,),
+        )
+        sql.execute("DELETE FROM app_settings WHERE key IN ('MCP_ENABLED', 'PROTECT_CLOUD_INPUTS')")
+
+    # Child script stubs only the final OpenAI HTTP call (after outbound.authorize) and launches real mcp_server.main().
+    launcher = tmp_path / "run_stdio_mock_llm.py"
+    launcher.write_text(
+        "import sys\n"
+        "from types import SimpleNamespace\n"
+        "from app.providers.openai_compatible import OpenAICompatibleProvider\n"
+        "async def _fake_create(self, **kwargs):\n"
+        "    return SimpleNamespace(\n"
+        "        choices=[SimpleNamespace(message=SimpleNamespace(content='MOCK_VENDOR_REPLY'))],\n"
+        "        usage=None,\n"
+        "    )\n"
+        "orig_init = OpenAICompatibleProvider.__init__\n"
+        "def _patched_init(self, *a, **kw):\n"
+        "    orig_init(self, *a, **kw)\n"
+        "    self.client.chat.completions.create = lambda **k: _fake_create(self, **k)\n"
+        "OpenAICompatibleProvider.__init__ = _patched_init\n"
+        "from app.mcp_server import main\n"
+        "sys.argv = ['mcp_server.py', '--profile', 'full']\n"
+        "main()\n",
+        encoding="utf-8",
+    )
+
+    env = {
+        **os.environ,
+        "OMNIKEEP_TESTING": "1",
+        "OMNIKEEP_TEST_ROOT": str(db_path.parent),
+        "DATABASE_PATH": str(db_path),
+        "OMNIKEEP_MCP_PROFILE": "full",
+        "PYTHONPATH": str(ROOT),
+    }
+    env.pop("MCP_ENABLED", None)
+    params = StdioServerParameters(command=sys.executable, args=[str(launcher)], env=env, cwd=str(ROOT))
+
+    async def run():
+        with open(os.devnull, "w") as quiet:
+            async with stdio_client(params, errlog=quiet) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    res = await session.call_tool("ask_brain_synthesis", {"topic": "SharedTopic"})
+                    return "\n".join(getattr(block, "text", str(block)) for block in res.content)
+
+    out = await asyncio.wait_for(run(), timeout=60)
+    assert "## OmniKeep 跨篇綜述：SharedTopic" in out
+    assert "MOCK_VENDOR_REPLY" in out
+    assert outbound.CONSENT not in out
+
 

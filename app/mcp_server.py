@@ -51,18 +51,20 @@ def _query_one(conn: sqlite3.Connection, sql: str):
 
 def mcp_access_allowed() -> bool:
     """True when external AI (MCP) is enabled for this library; takes effect immediately."""
+    from app import app_settings
+    baseline = bool(app_settings.baseline_value(app_settings.SPEC_BY_KEY["MCP_ENABLED"]))
     try:
         with closing(get_db_connection()) as conn:
             row = _query_one(conn, "SELECT value FROM app_settings WHERE key = 'MCP_ENABLED'")
             if row is not None:
                 return row[0] == "true"
-            if settings.MCP_ENABLED:
+            if baseline:
                 return True
             if _query_one(conn, "SELECT 1 FROM ai_meta WHERE key = 'mcp_access_v1'"):
                 return False
             return outbound.existing_library(conn)
     except sqlite3.Error:
-        return bool(settings.MCP_ENABLED)
+        return baseline
 
 
 class _GatedFastMCP(FastMCP):
@@ -1397,9 +1399,14 @@ def main():
         from app.config import settings
         uvicorn.run("app.main:app", host=settings.HOST, port=settings.PORT)
     else:
-        # A separate process from the web service: load the keys saved in the app too.
+        # A separate process from the web service: run the same DB/settings/outbound
+        # migration as web startup so an unupgraded library works before Web starts.
+        from app.database import init_db
         from app.app_settings import apply_overrides
+        from app.ai_connections import migrate_legacy
+        init_db()
         apply_overrides()
+        migrate_legacy()
         _preload_before_stdin()
         mcp.run(transport="stdio")
 
