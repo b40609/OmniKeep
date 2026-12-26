@@ -65,6 +65,13 @@ async def run_evaluation(eval_id: str) -> Dict[str, Any]:
     item = get_item_by_id(evaluation["item_id"])
     if not item:
         raise ValueError(f"Item not found for evaluation {eval_id}: {evaluation['item_id']}")
+    if item.get("analysis_status") == "private":
+        updated = update_evaluation(
+            eval_id,
+            status="failed",
+            error_message="此收藏標記為僅存本機，無法送交雲端評估",
+        )
+        return updated or {}
 
     adapter = get_evaluator_adapter()
     target_repo, target_url = evaluation.get("target_repo") or "", evaluation.get("target_url") or ""
@@ -143,6 +150,8 @@ def enqueue_evaluation_for_item(
     item = get_item_by_id(item_id)
     if not item:
         raise ValueError(f"Item not found: {item_id}")
+    if item.get("analysis_status") == "private":
+        raise ValueError("此收藏標記為僅存本機，無法送交雲端評估")
 
     item_updates: Dict[str, Any] = {"intent": "agent_eval", "agent_status": "queued"}
     if user_note and user_note.strip():

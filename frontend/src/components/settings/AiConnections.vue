@@ -18,7 +18,7 @@ import {
 } from '@/lib/api'
 import { autoExtraBody, extraBodyAfterModelChange, formatExtraBody, parseExtraBody } from '@/lib/extraBody'
 import { callbackUrlFromLocation, savePendingOpenRouterOAuth } from '@/lib/openrouterOAuth'
-import { formatCooldown, hasPlaceholder, recommendedSteps } from '@/lib/setup'
+import { formatCooldown, hasPlaceholder, NO_SIGNUP_CONSENT_PROBLEM, recommendedSteps } from '@/lib/setup'
 import ProviderPicker from './ProviderPicker.vue'
 import { useUiStore } from '@/stores/ui'
 
@@ -204,7 +204,7 @@ function startNew(card: AiCard) {
     model: card.model, minInterval: String(card.min_interval ?? ''), maxConcurrency: String(card.max_concurrency ?? ''),
     jsonMode: card.caps.json_mode !== false, extraBody: formatExtraBody(autoExtraBody(card, card.model)), extraFor: card.model,
     thinkingLevel: card.caps.thinking_level ?? '',
-    slot: analysisEmpty ? 'analysis' : '', errors: {}, models: [],
+    slot: analysisEmpty ? 'analysis' : '', cloudConsent: false, errors: {}, models: [],
   }
   delete tests.editor
 }
@@ -219,7 +219,7 @@ function startEdit(conn: AiConnection) {
     maxConcurrency: conn.max_concurrency == null ? '' : String(conn.max_concurrency),
     jsonMode: conn.caps.json_mode !== false, extraBody: formatExtraBody(conn.caps.extra_body), extraFor: conn.model,
     thinkingLevel: conn.caps.thinking_level ?? '',
-    slot: '', errors: {}, models: [],
+    slot: '', cloudConsent: true, errors: {}, models: [],
   }
   delete tests.editor
 }
@@ -257,6 +257,7 @@ function editorInput(): AiConnectionInput {
   }
   if (e.clearKey) input.key = ''
   else if (e.key.trim()) input.key = e.key.trim()
+  if (e.mode === 'new' && card?.no_signup) input.cloud_consent = e.cloudConsent
   return input
 }
 
@@ -264,6 +265,7 @@ const editorProblem = computed(() => {
   const e = editor.value
   const card = editorCard.value
   if (!e || !card) return '請選一個 AI 服務'
+  if (e.mode === 'new' && card.no_signup && !e.cloudConsent) return NO_SIGNUP_CONSENT_PROBLEM
   if (card.kind !== 'gemini' && hasPlaceholder(e.baseUrl)) return '把 API 位址裡角括號的部分（例如 <帳號 ID>）換成你自己的值'
   if (e.mode === 'new' && card.key_mode === 'required' && !e.key.trim()) return '請輸入 API 金鑰'
   if (!e.model.trim()) return '請填模型名稱'
@@ -280,7 +282,7 @@ async function testEditor() {
   try {
     const result = e.mode === 'edit' && e.id
       ? await testAiConnection(e.id, { ...draft, key: e.key.trim() || undefined })
-      : await testAiDraft({ card: e.cardId, ...draft })
+      : await testAiDraft({ card: e.cardId, ...draft, ...(input.cloud_consent !== undefined ? { cloud_consent: input.cloud_consent } : {}) })
     tests.editor = result
     if (result.models?.length) e.models = result.models
     if (result.json_mode === false) e.jsonMode = false

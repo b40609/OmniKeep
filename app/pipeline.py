@@ -1304,6 +1304,11 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
             # N-1: pass pre-fetch cloud eligibility down to parse_url / parse_video_reel so private/user_note
             # reels NEVER upload storyboard frames or audio to cloud during parsing.
             pre_fetch_cloud_ok = (pre_fetch_privacy is not None and not pre_fetch_privacy.is_private and not user_note)
+        # Browser-provided title/description can come from a signed-in page: block cloud
+        # multimodal uploads BEFORE parse_url / parse_video_reel runs.
+        browser_supplied = bool(page_title or page_description)
+        if settings.PROTECT_CLOUD_INPUTS and browser_supplied:
+            pre_fetch_cloud_ok = False
         from app.parsers.cookie_manager import track_fetch_auth
         with track_fetch_auth() as auth:
             parsed = await parse_url(
@@ -1312,7 +1317,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         # Browser-provided text can come from a signed-in page even when
         # our own anonymous request only returns a login wall.
         protected = settings.PROTECT_CLOUD_INPUTS and bool(
-            auth.is_set() or parsed.get("used_cookies_or_auth") or page_title or page_description
+            auth.is_set() or parsed.get("used_cookies_or_auth") or browser_supplied
         )
         kind = parsed["kind"]
         url = parsed["url"]
@@ -1958,6 +1963,8 @@ async def analyse_saved_item(item: Dict[str, Any]) -> Dict[str, Any]:
     same as collecting it again. Raises what run_pipeline() raises when the AI fails; the
     item then stays as it was.
     """
+    if item.get("analysis_status") == "private":
+        return item
     content = item.get("content_raw") or ""
     refetch = not content.strip() or (item.get("source_type") in BLOCK_CHECKED_KINDS and bool(detect_blocked_page(content)))
     if refetch and str(item.get("url") or "").startswith(("http://", "https://")):

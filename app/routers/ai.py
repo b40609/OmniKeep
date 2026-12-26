@@ -29,6 +29,7 @@ class ConnectionBody(BaseModel):
     max_concurrency: Optional[int] = None
     enabled: Optional[bool] = None
     slot: Optional[str] = None  # create only: also append to this slot
+    cloud_consent: bool = False  # required for new no_signup third-party cards
 
 
 class SlotsBody(BaseModel):
@@ -43,6 +44,17 @@ class TestBody(BaseModel):
     key: Optional[str] = None
     extra_body: Optional[Dict[str, Any]] = None  # {} tests without the saved extra fields
     purpose: str = "chat"  # chat | embeddings
+    cloud_consent: bool = False  # required for unsaved/new no_signup third-party cards
+
+
+_NO_SIGNUP_CONSENT_ERROR = "使用免註冊第三方 AI 前，請先閱讀並勾選同意第三方資料使用說明"
+
+
+def _require_no_signup_consent(card: Optional[Dict[str, Any]], consent: bool,
+                               *, saved_card: Optional[str] = None) -> None:
+    """Single consent gate for no_signup third-party cards; saved connections keep editing/testing as before."""
+    if card and card.get("no_signup") and saved_card != card.get("id") and not consent:
+        raise AIConfigError({"cloud_consent": _NO_SIGNUP_CONSENT_ERROR})
 
 
 def _error(exc: AIConfigError) -> JSONResponse:
@@ -51,7 +63,7 @@ def _error(exc: AIConfigError) -> JSONResponse:
 
 
 def _given(body: BaseModel) -> Dict[str, Any]:
-    return {k: v for k, v in body.model_dump(exclude_unset=True).items() if k != "slot"}
+    return {k: v for k, v in body.model_dump(exclude_unset=True).items() if k not in ("slot", "cloud_consent")}
 
 
 def _overview() -> Dict[str, Any]:
@@ -75,6 +87,8 @@ async def list_connections():
 @router.post("/connections", status_code=201)
 async def create_connection(body: ConnectionBody):
     try:
+        card = provider_catalog.card(body.card or "")
+        _require_no_signup_consent(card, body.cloud_consent)
         conn = ai_connections.create(_given(body), slot=body.slot)
     except AIConfigError as exc:
         return _error(exc)
@@ -83,7 +97,13 @@ async def create_connection(body: ConnectionBody):
 
 @router.patch("/connections/{connection_id}")
 async def update_connection(connection_id: int, body: ConnectionBody):
+    existing = ai_connections.get_connection(connection_id)
+    if existing is None:
+        raise HTTPException(404, "找不到這條連線")
     try:
+        if body.card is not None and body.card != existing.card:
+            _require_no_signup_consent(provider_catalog.card(body.card), body.cloud_consent,
+                                       saved_card=existing.card)
         conn = ai_connections.update(connection_id, _given(body))
     except KeyError:
         raise HTTPException(404, "找不到這條連線")
@@ -105,6 +125,7 @@ def _draft(saved: Optional[ai_connections.Connection], body: TestBody) -> Any:
     card = provider_catalog.card(card_id or "")
     if card is None:
         raise AIConfigError({"card": "不是可用的服務商卡片"})
+    _require_no_signup_consent(card, body.cloud_consent, saved_card=saved.card if saved else None)
     kind = saved.kind if saved and not body.card else card["kind"]
     base_url = (body.base_url if body.base_url is not None else (saved.base_url if saved else card["base_url"])).strip()
     key = body.key if body.key is not None else (saved.key if saved else "")

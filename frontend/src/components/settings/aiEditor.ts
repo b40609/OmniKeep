@@ -20,6 +20,8 @@ export interface AiEditor {
   /** Gemini / Vertex thinking level; '' keeps the model's default */
   thinkingLevel: '' | 'low' | 'medium' | 'high'
   slot: AiSlotId | ''
+  /** explicit per-card opt-in for new no_signup third-party services */
+  cloudConsent: boolean
   errors: Record<string, string>
   models: string[]
 }

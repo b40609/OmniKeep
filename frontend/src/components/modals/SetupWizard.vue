@@ -14,7 +14,8 @@ import {
 } from '@/lib/api'
 import { callbackUrlFromLocation, savePendingOpenRouterOAuth } from '@/lib/openrouterOAuth'
 import {
-  cardById, connectionDraft, formProblem, guideStart, initialForm, sameValues, type ConnectionDraft, type SetupForm,
+  cardById, connectionDraft, formProblem, guideStart, initialForm, NO_SIGNUP_CONSENT_PROBLEM,
+  noSignupConsentNotice, sameValues, type ConnectionDraft, type SetupForm,
 } from '@/lib/setup'
 import { TELEGRAM_TOKEN_EXAMPLE, tokenProblem } from '@/lib/telegramGuide'
 import { useItemsStore } from '@/stores/items'
@@ -53,7 +54,7 @@ const card = computed<AiCard | undefined>(() => cardById(cards.value, cardId.val
 const values = computed(() => (card.value ? connectionDraft(card.value, form) : null))
 const cloudConsent = ref(false)
 const needsConsent = computed(() => card.value?.no_signup && !cloudConsent.value)
-const problem = computed(() => needsConsent.value ? '請先確認第三方資料使用說明' : (card.value ? formProblem(card.value, form) : '請先選一個服務商'))
+const problem = computed(() => needsConsent.value ? NO_SIGNUP_CONSENT_PROBLEM : (card.value ? formProblem(card.value, form) : '請先選一個服務商'))
 const canSave = computed(() => !needsConsent.value && !!result.value?.ok && !!values.value && sameValues(testedValues.value, values.value) && !saving.value)
 const modelChoices = computed(() => [...new Set([...(card.value?.models ?? []), ...(result.value?.models ?? [])])].slice(0, 200))
 /** The AI was already connected when the guide opened: it starts at the welcome. */
@@ -123,8 +124,9 @@ async function test() {
   testing.value = true
   result.value = null
   const tested = { ...values.value }
+  const payload = card.value?.no_signup ? { ...tested, cloud_consent: cloudConsent.value } : tested
   try {
-    result.value = await testAiDraft(tested)
+    result.value = await testAiDraft(payload)
   } catch (e) {
     result.value = { ok: false, status: null, message: e instanceof Error ? e.message : String(e), detail: '' }
   } finally {
@@ -137,7 +139,10 @@ async function save() {
   if (!canSave.value || !values.value) return
   saving.value = true
   try {
-    await createAiConnection({ ...values.value, slot: 'analysis' })
+    const payload = card.value?.no_signup
+      ? { ...values.value, slot: 'analysis' as const, cloud_consent: cloudConsent.value }
+      : { ...values.value, slot: 'analysis' as const }
+    await createAiConnection(payload)
     ui.settingsVersion++
     form.apiKey = ''
     aiSaved.value = true
@@ -406,7 +411,7 @@ onMounted(async () => {
             <p v-if="card.notes">{{ card.notes }}</p>
             <label v-if="card.no_signup" class="flex items-start gap-2 py-2">
               <input v-model="cloudConsent" type="checkbox" class="mt-1 shrink-0" />
-              <span>我同意連線至第三方 {{ card.label }}。測試會送出測試文字，儲存後會將待分析及新收藏的網址、內容或影像送給該服務，對方可能保留或用於訓練。不勾選可回上一步選「先不接 AI」，仍能收藏和搜尋。</span>
+              <span>{{ noSignupConsentNotice(card.label, 'wizard') }}</span>
             </label>
           </div>
 

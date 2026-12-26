@@ -60,6 +60,8 @@ async def trigger_item_evaluation(item_id: str, req: Optional[TriggerEvaluateReq
     item = get_item_by_id(item_id)
     if not item:
         raise HTTPException(status_code=404, detail="找不到該收藏項目")
+    if item.get("analysis_status") == "private":
+        raise HTTPException(status_code=409, detail="此收藏標記為僅存本機，無法送交雲端評估")
     body = req or TriggerEvaluateRequest()
     ev = enqueue_evaluation_for_item(
         item_id=item_id,
