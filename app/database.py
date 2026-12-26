@@ -2917,6 +2917,7 @@ def get_recent_taste_signals(days: int = 7) -> Dict[str, Any]:
         LEFT JOIN behavior_events b ON b.item_id = i.id
         WHERE (i.is_starred = 1 OR b.event_type IN ('swipe_star', 'boost', 'open_snapshot'))
           AND julianday(i.created_at) > julianday('now', ?)
+          AND i.analysis_status != 'private'
           AND (i.category_name IS NULL OR i.category_name NOT IN ('生活娛樂', '迷因語錄', '美食', '旅遊', '隔離區'))
         ORDER BY i.created_at DESC LIMIT 20
     """, (f"-{days} days",))
@@ -2936,6 +2937,7 @@ def get_recent_taste_signals(days: int = 7) -> Dict[str, Any]:
         JOIN items i ON b.item_id = i.id
         WHERE b.event_type IN ('dampen', 'mute', 'swipe_down')
           AND julianday(b.created_at) > julianday('now', ?)
+          AND i.analysis_status != 'private'
           AND (i.category_name IS NULL OR i.category_name NOT IN ('生活娛樂', '迷因語錄', '美食', '旅遊', '隔離區'))
         ORDER BY b.created_at DESC LIMIT 15
     """, (f"-{days} days",))

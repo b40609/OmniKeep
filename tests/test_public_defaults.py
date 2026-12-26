@@ -141,3 +141,25 @@ async def test_authenticated_post_never_reaches_analysis_or_reindex(monkeypatch)
     assert not refetch.candidates(datetime.now(timezone.utc))
     await reindex.reembed([row["id"]])
     send.assert_not_awaited()
+
+
+async def test_synthesis_and_taste_prompts_exclude_private_items(monkeypatch):
+    from app import mcp_server, providers
+    from app.database import get_recent_taste_signals, log_behavior_event, save_item
+
+    for status in ("private", "done"):
+        item_id = save_item({"url": "https://example.org/" + status, "analysis_status": status,
+                             "title_l1": "Orchid " + status, "source_type": "web"})
+        for event in ("boost", "dampen"):
+            log_behavior_event(event, item_id=item_id)
+    signals = get_recent_taste_signals()
+    for group in ("positive_items", "negative_items"):
+        assert [item["title_l1"] for item in signals[group]] == ["Orchid done"]
+
+    provider = AsyncMock()
+    monkeypatch.setattr(providers, "get_provider", lambda slot: provider)
+    await mcp_server.ask_brain_synthesis("Orchid")
+    prompt = provider.generate_text.await_args.args[0]
+    assert "Orchid done" in prompt and "Orchid private" not in prompt
+    await mcp_server.ask_brain_synthesis("private")
+    provider.generate_text.assert_awaited_once()

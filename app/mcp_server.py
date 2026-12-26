@@ -671,11 +671,10 @@ async def dismiss_with_evidence(
 # ── 9. Ask Brain Synthesis Tool (Cross-Article Report) ───────────
 
 async def ask_brain_synthesis(topic: str, top_k: int = 5) -> str:
-    """
-    Cross-reference multiple items in your brain related to a topic and generate
-    a synthesized architectural comparison using AGNES 3.0's massive context window.
-    """
-    items = get_items(query=topic, limit=min(top_k, 10))
+    """Synthesize a comparison without passing signed-in pages to the provider."""
+    import asyncio
+    matches = await asyncio.to_thread(get_items, query=topic, limit=min(top_k, 10))
+    items = [item for item in matches if item.get("analysis_status") != "private"]
     if not items:
         return f"OmniKeep 裡沒有和「{topic}」有關的收藏，沒辦法寫跨篇綜述。"
 
