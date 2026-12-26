@@ -99,6 +99,8 @@ async def maybe_propose_for_item(item: Dict[str, Any]) -> Optional[Dict[str, Any
 
 
 async def _propose(item):
+    if item.get("analysis_status") == "private":
+        return None
     match = _best_target_match(item)
     if not match:
         return None

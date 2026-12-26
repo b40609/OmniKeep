@@ -63,16 +63,16 @@ async def detect_competitors_and_alternatives(
     query = " ".join(query_words).strip() or clean_title
 
     try:
-        candidates = await search_hybrid(query, limit=6)
+        candidates = await search_hybrid(query, limit=6, usable_only=True)
     except Exception as e:
         logger.debug(f"[CompetitorDetector] search_hybrid failed: {e}")
         return None
 
-    # Filter out current item and empty entries
+    # Filter out current item, private items and empty entries
     valid_candidates = []
     for c in candidates:
         c_id = c.get("id")
-        if not c_id or c_id == item_id:
+        if not c_id or c_id == item_id or c.get("analysis_status") == "private":
             continue
         c_title = (c.get("title_l1") or "").strip()
         if not c_title or c_title in ("未命名項目", "未命名專案"):

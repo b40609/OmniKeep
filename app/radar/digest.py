@@ -39,7 +39,7 @@ async def generate_radar_digest(item_ids: List[str], digest_type: str = "evening
     items_text_list = []
     for idx, iid in enumerate(item_ids, 1):
         item = get_item_by_id(iid)
-        if item and not item.get("archived_at"):  # an archived item is never digested
+        if item and not item.get("archived_at") and item.get("analysis_status") != "private":  # archived or private items are never digested
             items.append(item)
             items_text_list.append(
                 f"[{idx}] {item['title_l1']} ({item['source_type']})\n"
@@ -75,7 +75,7 @@ async def generate_radar_digest(item_ids: List[str], digest_type: str = "evening
         "title": title,
         "digest_type": digest_type,
         "markdown_content": report_md,
-        "item_ids": item_ids
+        "item_ids": [it["id"] for it in items]
     })
 
     return {
