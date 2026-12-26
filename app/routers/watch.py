@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from pydantic import BaseModel
 from typing import Optional, Dict
 
@@ -17,7 +17,13 @@ from app.database import (
 from app.watch.scanner import scan_target_by_id
 from app.backup import run_backup_async
 
-router = APIRouter(prefix="/api/watch", tags=["Watch & Proposals"])
+
+async def require_watch():
+    if not settings.EXPERIMENT_WATCH:
+        raise HTTPException(status_code=404, detail="實驗功能尚未開啟")
+
+
+router = APIRouter(prefix="/api/watch", tags=["Watch & Proposals"], dependencies=[Depends(require_watch)])
 
 
 class TargetCreate(BaseModel):
@@ -58,7 +64,8 @@ async def create_target(req: TargetCreate):
     if req.preset == "custom" and not (req.read_scope and req.outbound_consent):
         raise HTTPException(400, "custom preset requires explicit read_scope and outbound_consent")
     from pathlib import Path
-    if not Path(req.path).exists():
+    import asyncio
+    if not await asyncio.to_thread(Path(req.path).is_dir):
         raise HTTPException(400, f"path does not exist: {req.path}")
     return add_watch_target(req.name, req.path, req.target_type,
                             req.preset if req.preset in WATCH_PRESETS else "custom",
@@ -122,13 +129,16 @@ async def decide(proposal_id: str, req: ProposalDecide):
 
 # ── Backup endpoints ─────────────────────────────────────────────
 
-@router.post("/backup/run")
+backup_router = APIRouter(prefix="/api/watch", tags=["Backup"])
+
+
+@backup_router.post("/backup/run")
 async def backup_now(background_tasks: BackgroundTasks):
     background_tasks.add_task(run_backup_async)
     return {"success": True, "status": "queued", "sink": settings.BACKUP_SINK}
 
 
-@router.get("/backup/status")
+@backup_router.get("/backup/status")
 async def backup_status():
     return {
         "sink": settings.BACKUP_SINK,

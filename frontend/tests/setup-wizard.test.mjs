@@ -31,7 +31,7 @@ const CARDS = [
     limits: '', notes: '', verified: '2026-11-05' },
   { id: 'custom', label: '自訂 OpenAI 相容端點', kind: 'openai', base_url: '', model: '', models: [],
     key_mode: 'optional', key_url: '', editable_url: true, cost: '', limits: '', notes: '', verified: '2026-11-05' },
-  { id: 'kilo', label: 'Kilo Gateway', kind: 'openai', base_url: 'https://api.kilo.ai/api/gateway', model: 'm', models: [],
+  { id: 'kilo', no_signup: true, label: 'Kilo Gateway', kind: 'openai', base_url: 'https://api.kilo.ai/api/gateway', model: 'm', models: [],
     key_mode: 'none', key_url: '', editable_url: false, cost: '免費（不用金鑰）', limits: '', notes: '',
     no_signup: true, verified: '2026-11-05' },
   { id: 'itera', label: 'Itera Compute', kind: 'openai', base_url: 'https://api.example.test/v1', model: 'm', models: [],
@@ -280,6 +280,15 @@ test('the guide lists every card and hands the picker the suggested combo, with 
     assert.equal(s.cardId, '')
     s.choose('kilo')
     assert.equal(s.cardId, 'kilo')
+    assert.equal(s.cloudConsent, false)
+    await s.test()
+    assert.equal(ctx.tests.length, 0)
+    s.cloudConsent = true
+    await s.test()
+    assert.equal(ctx.tests.length, 1)
+    s.choose('kilo')
+    assert.equal(s.cloudConsent, false)
+    assert.equal(s.canSave, false)
   } finally { view.unmount() }
 })
 

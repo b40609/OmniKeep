@@ -117,7 +117,7 @@ SPECS: Tuple[Spec, ...] = (
          help="給 AI 分析參考的身分、專長與手上的專案，例如「資料工程師，在做個人記帳 App」。"
               "工程與工具類內容的「我可以怎麼用」會貼合這個背景；留空就只寫一般用法。"),
     Spec("LOCAL_HARDWARE", "profile", "本機硬體", "text",
-         help="例如「Ryzen 7 / RTX 4070 12GB / 32GB RAM」。分析 AI 模型時會評估能否在這台機器上跑；"
+         help="例如「8 核心處理器、12 GB 顯示卡」。分析 AI 模型時會評估能否在這台機器上跑；"
               "留空就只寫 8、16、24 GB 顯存各能不能跑。"),
     Spec("ANALYSIS_DEPTH", "profile", "分析深度", "choice",
          choices=(("standard", "標準"),
@@ -161,16 +161,16 @@ SPECS: Tuple[Spec, ...] = (
          help="選填：指定本機 OmniKit 倉庫資料夾，用於背景 L0/L1 工具評估；留空會自動偵測，找不到則改用輕量本機評估。"),
 
     # Whether a feature that is still being worked on shows in the app, on every device.
-    # Display only: nothing in the background reads these (the radar has its own toggle).
+    # Display and API access: nothing in the background reads these (the radar has its own toggle).
     Spec("EXPERIMENT_RADAR", "labs", "探索", "bool",
          help="在側欄顯示探索。只決定介面上看不看得到；背景檢查由探索自己的啟用開關決定。"),
     Spec("EXPERIMENT_WATCH", "labs", "專案監看", "bool",
-         help="在側欄顯示專案監看。只決定介面上看不看得到；已加入的專案仍會和探索找到的內容比對。"),
+         help="在側欄顯示專案監看。關閉時停用監看 API；已加入的專案仍會和探索找到的內容比對。"),
     Spec("EXPERIMENT_DAILY_REVIEW", "labs", "每日回顧", "bool",
          help="在側欄顯示每日回顧。它沒有背景工作。"),
     Spec("EXPERIMENT_EVAL", "labs", "待決評估", "bool",
-         help="在手機底部列與側欄顯示「待決」，收藏選單也多一項「送去評估」。只決定介面上看不看得到："
-              "agent 已送來的評估仍會完成，通知裡的連結也打得開。"),
+         help="在手機底部列與側欄顯示「待決」，收藏選單也多一項「送去評估」。關閉時停用評估 API，"
+              "agent 已送來的評估仍會完成。"),
 )
 
 SPEC_BY_KEY: Dict[str, Spec] = {spec.key: spec for spec in SPECS}

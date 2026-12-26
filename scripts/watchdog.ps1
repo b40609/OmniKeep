@@ -78,7 +78,7 @@ function Repair-ProcessTempEnv {
 }
 Repair-ProcessTempEnv
 
-# The port and bind host the service listens on: PORT / HOST in .env, 5000 / 0.0.0.0 by default.
+# The port and bind host the service listens on: PORT / HOST in .env, 5000 / 127.0.0.1 by default.
 function Get-ServicePort([string]$root) {
     $envFile = Join-Path $root '.env'
     if (Test-Path $envFile -PathType Leaf) {
@@ -90,14 +90,16 @@ function Get-ServicePort([string]$root) {
 }
 function Get-ServiceHost([string]$root) {
     $envFile = Join-Path $root '.env'
-    if (Test-Path $envFile -PathType Leaf) {
-        foreach ($line in [IO.File]::ReadAllLines($envFile)) {
-            if ($line -match '^\s*HOST\s*=\s*["'']?([^"''#\s]+)["'']?\s*(#.*)?$') { return $Matches[1].Trim() }
+    try {
+        if (Test-Path $envFile -PathType Leaf) {
+            foreach ($line in [IO.File]::ReadAllLines($envFile)) {
+                if ($line -match '^\s*HOST\s*=\s*["'']?([^"''#\s]+)["'']?\s*(#.*)?$') { return $Matches[1].Trim() }
+            }
         }
-    }
-    return '0.0.0.0'
+    } catch { Write-Warning 'HOST unavailable; using loopback.' }
+    return '127.0.0.1'
 }
-function Get-ConflictingPortListeners([int]$listenPort, [string]$bindHost = '0.0.0.0') {
+function Get-ConflictingPortListeners([int]$listenPort, [string]$bindHost = '127.0.0.1') {
     # Reverse proxies such as Tailscale Serve bind the same port on their virtual adapter IP
     # (e.g. 100.x / fd7a:...) to forward into 127.0.0.1:$listenPort. Only listeners bound to
     # loopback, wildcard, or the exact configured bind host conflict with starting the service.
@@ -215,7 +217,7 @@ function Test-ProcessesPastStartupGrace([object[]]$procs, [int]$graceSeconds) {
     return ($ageSec -ge $graceSeconds)
 }
 
-function Stop-HungProcesses([object[]]$procs, [int]$listenPort, [string]$bindHost = '0.0.0.0') {
+function Stop-HungProcesses([object[]]$procs, [int]$listenPort, [string]$bindHost = '127.0.0.1') {
     $pidList = @()
     foreach ($p in $procs) {
         $pidList += [int]$p.ProcessId

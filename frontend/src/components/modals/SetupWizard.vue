@@ -26,9 +26,7 @@ import { useUiStore } from '@/stores/ui'
  * once one is connected), and Telegram can be set up later in 設定 › 收錄管道.
  * Nothing is preselected; the suggested combo comes first, every service folded under its kind of free.
  *
- * A new install already has the no-signup services connected (app/ai_connections.py STARTER_CARDS),
- * so on a first visit to an empty library the guide opens at a welcome instead: what works now and
- * how well, then Telegram, then the first link. It is shown once per browser.
+ * Existing connections are preserved. A new install never selects a cloud provider by default.
  */
 const ui = useUiStore()
 const items = useItemsStore()
@@ -53,8 +51,10 @@ const aiSaved = ref(false)
 
 const card = computed<AiCard | undefined>(() => cardById(cards.value, cardId.value))
 const values = computed(() => (card.value ? connectionDraft(card.value, form) : null))
-const problem = computed(() => (card.value ? formProblem(card.value, form) : '請先選一個服務商'))
-const canSave = computed(() => !!result.value?.ok && !!values.value && sameValues(testedValues.value, values.value) && !saving.value)
+const cloudConsent = ref(false)
+const needsConsent = computed(() => card.value?.no_signup && !cloudConsent.value)
+const problem = computed(() => needsConsent.value ? '請先確認第三方資料使用說明' : (card.value ? formProblem(card.value, form) : '請先選一個服務商'))
+const canSave = computed(() => !needsConsent.value && !!result.value?.ok && !!values.value && sameValues(testedValues.value, values.value) && !saving.value)
 const modelChoices = computed(() => [...new Set([...(card.value?.models ?? []), ...(result.value?.models ?? [])])].slice(0, 200))
 /** The AI was already connected when the guide opened: it starts at the welcome. */
 const welcomeMode = ref(false)
@@ -92,6 +92,7 @@ async function loadFeatures() {
 }
 
 function choose(id: string) {
+  cloudConsent.value = false
   cardId.value = id
   const chosen = card.value
   if (chosen) Object.assign(form, initialForm(chosen))
@@ -394,6 +395,10 @@ onMounted(async () => {
           <div class="space-y-1 text-sm text-muted-foreground">
             <p><span class="font-semibold text-foreground">{{ card.label }}</span>：{{ card.limits }}</p>
             <p v-if="card.notes">{{ card.notes }}</p>
+            <label v-if="card.no_signup" class="flex items-start gap-2 py-2">
+              <input v-model="cloudConsent" type="checkbox" class="mt-1 shrink-0" />
+              <span>我同意連線至第三方 {{ card.label }}。測試會送出測試文字，儲存後會將待分析及新收藏的網址、內容或影像送給該服務，對方可能保留或用於訓練。不勾選可回上一步選「先不接 AI」，仍能收藏和搜尋。</span>
+            </label>
           </div>
 
           <div v-if="card.kind !== 'gemini'">

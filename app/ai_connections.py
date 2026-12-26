@@ -874,12 +874,9 @@ def migrated() -> bool:
 def migrate_legacy() -> bool:
     """Once per database: turn the flat AI settings into connections and slots.
 
-    Only what is configured becomes a connection. A fresh install with nothing for analysis gets the
-    services that need no account (STARTER_CARDS), so it can analyse right away without a sign-up
-    (2026-11-17, the owner: a newcomer should not have to register anywhere first). Returns True when
-    this call did the migration.
+    Only configured connections are migrated. An empty analysis or embedding
+    slot stays empty until the owner explicitly chooses a provider.
     """
-    starters = False
     from app.vector import remote_embedding_model
     with _lock, closing(get_db_connection()) as db, db:
         if db.execute("SELECT 1 FROM ai_meta WHERE key = ?", (META_MIGRATED,)).fetchone():
@@ -934,7 +931,6 @@ def migrate_legacy() -> bool:
                 plan["embeddings"].append((ids["ollama"], settings.EMBEDDING_MODEL))
             if "openai" in ids and settings.OPENAI_API_KEY and _legacy_can_embed(openai_values["card"]):
                 plan["embeddings"].append((ids["openai"], remote_embedding_model()))
-            starters = not plan["analysis"]
             for slot, rows in plan.items():
                 for position, (connection_id, model) in enumerate(rows):
                     db.execute("INSERT INTO ai_slots (slot, position, connection_id, model) VALUES (?, ?, ?, ?)",
@@ -942,37 +938,8 @@ def migrate_legacy() -> bool:
         db.execute("INSERT INTO ai_meta (key, value, updated_at) VALUES (?, ?, ?)", (META_MIGRATED, "1", _now()))
     if ids:
         logger.info("Moved the AI settings into %d connection(s): %s", len(set(ids.values())), ", ".join(sorted(ids)))
-    if starters:
-        _add_starters()
     _changed()
     return True
-
-
-# Services usable with no account and no key, primary first, from the 2026-11-17 tests with the real
-# analysis prompt: flm 5 s (60 a minute per IP), JarvisClaw 6 s, Kilo kilo-auto/free 35 s (200 an hour;
-# it keeps free prompts for training), OVHcloud 30 to 90 s (2 a minute). Their cards say who runs them
-# and what happens to the text. The chain moves one that keeps failing behind the others by itself.
-# Pollinations (1 reply / 45 s) is too tight to list.
-STARTER_CARDS = ("flm", "jarvisclaw", "kilo", "ovh")
-
-
-def _add_starters() -> None:
-    for card_id in STARTER_CARDS:
-        card = provider_catalog.card(card_id)
-        if card is None:
-            continue
-        try:
-            conn = create({"card": card_id}, slot="analysis")
-            # search by meaning too, when no local Ollama took that job (2026-11-18: OVHcloud's
-            # Qwen3-Embedding-8B finds as well as the best local model; 2 queries a minute, a
-            # search over that is matched by its words alone)
-            embedder = (card.get("caps") or {}).get("embedding_model")
-            if embedder and not slots()["embeddings"]:
-                with _lock, closing(get_db_connection()) as db, db:
-                    _put_slot(db, "embeddings", [(conn.id, embedder)])
-                _changed()
-        except Exception as exc:  # a card that changed shape must not stop the start-up
-            logger.warning("Could not add the no-account service %s (%s: %s)", card_id, type(exc).__name__, exc)
 
 
 # ── Keeping the flat settings and the connections in step ──────

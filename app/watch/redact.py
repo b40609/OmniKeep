@@ -53,10 +53,8 @@ _STEM_COMPOUNDS = (
     "mnemonic", "seedphrase", "seed_phrase", "wallet", "keystore",
     "password", "passwd",
 )
-# Exchange names only count when paired with api/key/secret/token
-# (bybit_api.txt flags; bybit-readonly-contract.md is just documentation).
-_EXCHANGE_PAIR = re.compile(
-    r"(?i)(?:okx|binance|bybit|kucoin|kraken|coinbase)[_\- ]*(?:api|key|secret|token)")
+# Match service-prefixed key files without a list of individual providers.
+_SERVICE_PAIR = re.compile(r"(?i)[a-z0-9]+[_\- ]*(?:api|key|secret|token)")
 # Whole-stem tokens — "secret.txt" flags, "secret_architecture.md" does not.
 _STEM_EXACT = {"api", "token", "key", "keys", "secret", "seed",
                "password", "passwd", "pwd", "credentials"}
@@ -119,7 +117,7 @@ def is_risky_filename(name: str) -> bool:
     lowered = stem.lower()
     if any(c in lowered for c in _STEM_COMPOUNDS):
         return True
-    if _EXCHANGE_PAIR.search(lowered):
+    if _SERVICE_PAIR.search(lowered):
         return True
     return lowered in _STEM_EXACT
 

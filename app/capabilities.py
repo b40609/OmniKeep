@@ -1,7 +1,6 @@
 """What this install can do right now, feature by feature, and how each one gets better (設定 › AI).
 
-A new install works without an account (the no-signup services, app/ai_connections.py STARTER_CARDS),
-and the owner upgrades when the difference matters to them (decided 2026-11-18). So every feature
+Every feature
 says plainly how good it is now, measured where there is a measurement, and the one step that makes
 it better. Nothing here calls a model or the network: it reads the connections and what is installed.
 """

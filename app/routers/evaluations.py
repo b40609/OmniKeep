@@ -3,14 +3,22 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.database import get_item_by_id
 from app.eval.runner import decide_evaluation, enqueue_evaluation_for_item, run_evaluation
 from app.eval.store import get_evaluation, get_evaluation_counts, list_evaluations
 
-router = APIRouter(prefix="/api", tags=["Evaluations"])
+from app.config import settings
+
+
+async def require_evaluations():
+    if not settings.EXPERIMENT_EVAL:
+        raise HTTPException(status_code=404, detail="實驗功能尚未開啟")
+
+
+router = APIRouter(prefix="/api", tags=["Evaluations"], dependencies=[Depends(require_evaluations)])
 
 
 class TriggerEvaluateRequest(BaseModel):

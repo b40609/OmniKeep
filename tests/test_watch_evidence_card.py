@@ -165,7 +165,8 @@ def test_telegram_proposal_card_evidence_rendering():
 
 
 @pytest.mark.asyncio
-async def test_watch_proposals_api_and_decision():
+async def test_watch_proposals_api_and_decision(monkeypatch):
+    monkeypatch.setattr(settings, "EXPERIMENT_WATCH", True)
     from app.main import app
 
     # Create target + proposal

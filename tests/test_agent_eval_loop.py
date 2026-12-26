@@ -185,6 +185,7 @@ async def test_pipeline_injects_user_note_merges_single_repo_social_post_and_kee
 
 @pytest.mark.asyncio
 async def test_omnikit_adapter_subprocess_contract_and_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "EXPERIMENT_EVAL", True)
     # Create fake OmniKit scripts in tmp_path
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir(parents=True)
@@ -310,6 +311,7 @@ print(json.dumps({{"ok": True, "decision": req["decision"]}}))
 
 @pytest.mark.asyncio
 async def test_mcp_bugfix_new_tools_and_telegram_eval(monkeypatch):
+    monkeypatch.setattr(settings, "EXPERIMENT_EVAL", True)
     # 1. writeback_insight writes once on new item
     save_calls = []
     orig_save = mcp_server.save_item

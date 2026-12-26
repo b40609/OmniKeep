@@ -57,6 +57,7 @@ def test_all_private_routes_require_header(path):
 
 
 def test_auth_and_cors_fail_closed(monkeypatch):
+    monkeypatch.setattr(settings, "EXPERIMENT_WATCH", True)
     with TestClient(app) as client:
         health = client.get("/health").json()
         assert {k: health[k] for k in ("status", "service", "version")} == {

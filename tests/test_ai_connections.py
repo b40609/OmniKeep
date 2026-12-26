@@ -426,22 +426,29 @@ def test_migration_keeps_a_custom_address_as_the_embeddings_fallback(monkeypatch
     assert conns["legacy_openai"].id in embed_ids
 
 
-def test_a_fresh_install_can_analyse_with_no_account(monkeypatch):
-    monkeypatch.setattr(ai_connections, "STARTER_CARDS", ("flm", "jarvisclaw", "kilo", "ovh"))
+def test_fresh_install_never_selects_public_ai(monkeypatch):
+    monkeypatch.setattr(ai_connections, "_ollama_expected", lambda url, field: False)
     with TestClient(app) as client:
         body = client.get("/api/ai/connections", headers=HEADERS).json()
-    cards = {c["id"]: c["card"] for c in body["connections"]}
-    assert set(cards.values()) == {"ollama", "flm", "jarvisclaw", "kilo", "ovh"}  # Ollama: what the vector search tried
-    by_slot = {s["id"]: s["entries"] for s in body["slots"]}
-    # the services that need no sign-up analyse, Kilo first; nothing to set up before the first link
-    assert [cards[e["connection_id"]] for e in by_slot["analysis"]] == ["flm", "jarvisclaw", "kilo", "ovh"]
-    assert body["needs_setup"] is False
-    assert ai_connections.migrate_legacy() is False  # and only once: deleting them later sticks
+        assert body["needs_setup"] is True
+        assert not body["connections"]
+        assert not any(s["entries"] for s in body["slots"])
+        assert client.post("/api/ai/connections", headers=HEADERS,
+                           json={"card": "kilo", "slot": "analysis"}).is_success
+    assert ai_connections.migrate_legacy() is False
+    assert [c.card for c in ai_connections.list_connections()] == ["kilo"]
+    assert not ai_connections.slots()["embeddings"]
+
+
+def _choose_free_services():
+    ai_connections.migrate_legacy()
+    for card in ("flm", "jarvisclaw", "kilo", "ovh"):
+        ai_connections.create({"card": card}, slot="analysis")
 
 
 def test_a_fresh_install_shows_what_is_basic_and_how_to_improve_it(monkeypatch):
     from app import capabilities
-    monkeypatch.setattr(ai_connections, "STARTER_CARDS", ("flm", "jarvisclaw", "kilo", "ovh"))
+    _choose_free_services()
     monkeypatch.setattr(capabilities, "_ffmpeg_installed", lambda: True)
     with TestClient(app) as client:
         body = client.get("/api/ai/features", headers=HEADERS).json()
@@ -476,24 +483,10 @@ def test_no_ai_at_all_says_so_on_every_ai_feature():
     assert rows["analysis"]["level"] == "off" and rows["reel_frames"]["level"] == "off"
 
 
-def test_a_fresh_install_without_ollama_searches_by_meaning_through_a_no_signup_service(monkeypatch):
-    monkeypatch.setattr(ai_connections, "STARTER_CARDS", ("flm", "jarvisclaw", "kilo", "ovh"))
-    monkeypatch.setattr(ai_connections, "_ollama_expected", lambda url, field: False)
-    with TestClient(app) as client:
-        body = client.get("/api/ai/connections", headers=HEADERS).json()
-        rows = {f["id"]: f for f in client.get("/api/ai/features", headers=HEADERS).json()["features"]}
-    cards = {c["id"]: c["card"] for c in body["connections"]}
-    embeddings = next(s["entries"] for s in body["slots"] if s["id"] == "embeddings")
-    assert [(cards[e["connection_id"]], e["model"]) for e in embeddings] == [("ovh", "Qwen3-Embedding-8B")]
-    assert rows["search"]["level"] == "basic" and "每分鐘" in rows["search"]["now"]
-    # 2026-11-18 trial: searching often, most queries were matched by their words alone; say so
-    assert "常搜尋的時候多半是在用關鍵字找" in rows["search"]["now"]
-
-
 def test_without_ffmpeg_the_video_features_say_what_is_missing(monkeypatch):
     # KEEP-B-04 (2026-11-26 review): reels showed as good on a machine without ffmpeg
     from app import capabilities
-    monkeypatch.setattr(ai_connections, "STARTER_CARDS", ("flm", "jarvisclaw", "kilo", "ovh"))
+    _choose_free_services()
     monkeypatch.setattr(capabilities, "_ffmpeg_installed", lambda: False)
     with TestClient(app) as client:
         rows = {f["id"]: f for f in client.get("/api/ai/features", headers=HEADERS).json()["features"]}
@@ -518,7 +511,6 @@ def test_service_options_say_nothing_about_training():
 
 
 def _fresh_slots(monkeypatch, pulled):
-    monkeypatch.setattr(ai_connections, "STARTER_CARDS", ("flm", "ovh"))
     monkeypatch.setattr(ai_connections, "ollama_models", lambda url: pulled)
     with TestClient(app) as client:
         body = client.get("/api/ai/connections", headers=HEADERS).json()
@@ -526,17 +518,17 @@ def _fresh_slots(monkeypatch, pulled):
     return {s["id"]: [(cards[e["connection_id"]], e["model"]) for e in s["entries"]] for s in body["slots"]}
 
 
-def test_ollama_without_the_search_model_pulled_leaves_search_to_a_no_signup_service(monkeypatch):
+def test_ollama_without_the_search_model_pulled_keeps_search_keyword_only(monkeypatch):
     from app.config import settings
     slots = _fresh_slots(monkeypatch, {f"{settings.BRAIN_MODEL}:latest"})
-    assert slots["embeddings"] == [("ovh", "Qwen3-Embedding-8B")]
+    assert slots["embeddings"] == []
     assert slots["brain"] == [("ollama", settings.BRAIN_MODEL)]
 
 
 def test_ollama_with_none_of_the_models_pulled_is_not_listed(monkeypatch):
     slots = _fresh_slots(monkeypatch, {"llama3.2:latest"})
     assert all(card != "ollama" for rows in slots.values() for card, _ in rows)
-    assert slots["embeddings"] == [("ovh", "Qwen3-Embedding-8B")]
+    assert slots["embeddings"] == []
 
 
 def test_ollama_with_the_search_model_pulled_searches_locally(monkeypatch):
@@ -587,7 +579,6 @@ async def test_a_no_signup_search_service_at_its_limit_raises_no_alarm(monkeypat
 
 
 def test_settings_from_an_older_version_get_no_starters(monkeypatch):
-    monkeypatch.setattr(ai_connections, "STARTER_CARDS", ("kilo", "ovh"))
     monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://apihub.agnes-ai.com/v1")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", AGNES_KEY)
     with TestClient(app):

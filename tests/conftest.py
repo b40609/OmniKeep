@@ -199,8 +199,11 @@ def pytest_configure(config):
 @pytest.fixture(autouse=True)
 def isolated_runtime(monkeypatch, request):
     from app.config import settings
-    from app import database
+    from app import database, security
     from app.parsers import cookie_manager
+
+    monkeypatch.setattr(security, "login_failures", security.FailureWindow(10))
+    monkeypatch.setattr(security, "pair_failures", security.FailureWindow(5))
 
     root = Path(tempfile.mkdtemp(prefix="case-", dir=_SESSION)).resolve()
     monkeypatch.setattr(settings, "DATABASE_PATH", str(root / "test.db"))
@@ -214,8 +217,6 @@ def isolated_runtime(monkeypatch, request):
     monkeypatch.setattr(settings, "BROWSER_CDP_PROFILE_DIR", str(root / "chrome"))
     monkeypatch.setattr(settings, "BROWSER_CDP_AUTOLAUNCH", False)
     monkeypatch.setattr(settings, "BACKGROUND_SERVICES_ENABLED", False)
-    # a fresh test database stays empty; the test of the no-account starters switches them back on
-    monkeypatch.setattr("app.ai_connections.STARTER_CARDS", ())
     monkeypatch.setattr(cookie_manager, "ensure_cdp_browser", lambda: False)
     monkeypatch.setattr(cookie_manager, "_cached_jar", None)
     monkeypatch.setattr(cookie_manager, "_cached_jar_time", 0)

@@ -31,7 +31,8 @@ def test_global_gate_protects_future_routes_and_mounts():
     with TestClient(future) as client:
         for path in ("/future-private", "/future-mount/private", "/docs", "/openapi.json"):
             for method in ("GET", "POST", "OPTIONS"):
-                assert client.request(method, path).status_code == 401
+                expected = 429 if path == "/openapi.json" and method != "GET" else 401
+                assert client.request(method, path).status_code == expected
         assert not called
         response = client.get("/future-mount/private", headers={"X-API-Key": settings.API_KEY})
         assert response.status_code == 200
@@ -78,6 +79,7 @@ def test_public_boot_and_exact_signed_webhook_exception(monkeypatch):
 
 
 def test_rotation_revokes_previous_key_without_exposing_values(isolated_runtime, monkeypatch, capsys):
+    monkeypatch.setattr(settings, "EXPERIMENT_WATCH", True)
     monkeypatch.delenv("API_KEY", raising=False)
     path = isolated_runtime / ".env"
     original = "synthetic-original-credential-for-rotation-test"

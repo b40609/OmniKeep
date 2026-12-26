@@ -8,7 +8,7 @@ Run by run_gateway.py (started and kept alive by scripts/watchdog.ps1 when llm_g
 exists next to the database). It listens on 127.0.0.1 only.
 
 Order (llm_gateway.json, read again whenever the file changes, so no restart is needed):
-  for each connection in "connections":       c15, then c16
+  for each connection in "connections" (explicit opt-in, in configured order):
       for each model in "models":             gemini-4-hydrogen, then gemini-3.8-flash
   A rate limit (429), a refused key or a spend cap (401/403) or an empty balance moves on to the
   next connection at once, since the other model is billed to the same project; the models left
@@ -58,16 +58,15 @@ TOKEN_PREFIX = "_gateway.token."
 HOST = "127.0.0.1"
 DEFAULT_CONFIG: Dict[str, Any] = {
     "port": 5101,
-    # 2026-11-18: c15's credits expire on 2026-12-03, c16's in 2027: use c15's first.
-    "connections": [15, 16],
+    "connections": [],
+
     "models": ["gemini-4-hydrogen", "gemini-3.8-flash"],
     "thinking_level": "high",
     # claude-mem gives up on a streamed answer after 300 s; stop trying before that.
     "deadline_seconds": 280,
     "sources": {},
 }
-# A source with no entry of its own and no "*" entry: about the median day of claude-mem's use
-# on 2026-11-19..23 (369 answered calls, 4.7M tokens); the busiest day was 663 and 8.9M.
+# Default daily ceilings for sources without an explicit budget.
 DEFAULT_SOURCE_LIMITS: Dict[str, Any] = {"daily_requests": 400, "daily_tokens": 5_000_000, "until": None}
 LIMIT_FIELDS = ("daily_requests", "daily_tokens")
 THINKING_LEVELS = ("high",)  # google-genai's ThinkingLevel has nothing above HIGH
@@ -103,9 +102,9 @@ def load_config(path: Optional[Path] = None) -> Dict[str, Any]:
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig")) or {}
         except (OSError, ValueError) as exc:
-            logger.warning("%s cannot be read (%s); keeping the previous order", path.name, exc)
-            return cached[1] if cached else dict(DEFAULT_CONFIG)
-    config = check_config(raw)
+            logger.warning("%s cannot be read (%s); disabling routing", path.name, exc)
+            return dict(DEFAULT_CONFIG)
+    config = check_config(raw if isinstance(raw, dict) else {})
     _config_cache[str(path)] = (stamp, config)
     return config
 
@@ -549,6 +548,14 @@ def create_app(config_file: Optional[Path] = None):
 
     def current_config() -> Dict[str, Any]:
         return load_config(config_file)
+
+    @app.middleware("http")
+    async def require_connections(request: Request, call_next):
+        # An explicit order in the standalone gateway config enables it,
+        # including configurations from previous releases.
+        if request.url.path != "/health" and not current_config()["connections"]:
+            return JSONResponse(_error_body(404, "Gateway disabled"), status_code=404)
+        return await call_next(request)
 
     @app.get("/health")
     async def health():
