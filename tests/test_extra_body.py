@@ -153,11 +153,11 @@ def _fake_openai(monkeypatch):
 def test_the_form_test_sends_what_was_typed_and_refuses_core_fields(monkeypatch):
     seen = _fake_openai(monkeypatch)
     with TestClient(app) as client:
-        typed = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {"top_k": 5}}).json()
-        cleared = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {}}).json()
+        typed = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {"top_k": 5}, "cloud_consent": True}).json()
+        cleared = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {}, "cloud_consent": True}).json()
         preset = client.post("/api/ai/test", headers=HEADERS,
                              json={"card": "nvidia", "key": NV_KEY, "model": DS}).json()
-        bad = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {"model": "x"}}).json()
+        bad = client.post("/api/ai/test", headers=HEADERS, json={"card": "kilo", "extra_body": {"model": "x"}, "cloud_consent": True}).json()
     assert typed["ok"] and cleared["ok"] and preset["ok"]
     assert seen == [{"top_k": 5}, None, NV_OFF]
     assert not bad["ok"] and "extra_body" in bad["message"]

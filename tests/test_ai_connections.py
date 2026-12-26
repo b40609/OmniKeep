@@ -434,7 +434,7 @@ def test_fresh_install_never_selects_public_ai(monkeypatch):
         assert not body["connections"]
         assert not any(s["entries"] for s in body["slots"])
         assert client.post("/api/ai/connections", headers=HEADERS,
-                           json={"card": "kilo", "slot": "analysis"}).is_success
+                           json={"card": "kilo", "slot": "analysis", "cloud_consent": True}).is_success
     assert ai_connections.migrate_legacy() is False
     assert [c.card for c in ai_connections.list_connections()] == ["kilo"]
     assert not ai_connections.slots()["embeddings"]
@@ -470,7 +470,7 @@ def test_a_fresh_install_shows_what_is_basic_and_how_to_improve_it(monkeypatch):
 
 def test_a_connection_added_to_a_list_with_accounts_goes_last(two_agnes):
     with TestClient(app) as client:
-        client.post("/api/ai/connections", headers=HEADERS, json={"card": "ovh", "slot": "analysis"})
+        client.post("/api/ai/connections", headers=HEADERS, json={"card": "ovh", "slot": "analysis", "cloud_consent": True})
         after = client.get("/api/ai/connections", headers=HEADERS).json()
     cards = {c["id"]: c["card"] for c in after["connections"]}
     analysis = next(s["entries"] for s in after["slots"] if s["id"] == "analysis")

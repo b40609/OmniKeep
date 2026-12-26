@@ -642,6 +642,7 @@ export interface AiConnectionInput {
   min_interval?: number | null
   max_concurrency?: number | null
   enabled?: boolean
+  cloud_consent?: boolean
 }
 
 export interface AiTestResult extends ConnectionCheck {
@@ -711,13 +712,13 @@ export function deleteAiConnection(id: number): Promise<AiOverview> {
 /** Test a saved connection; typed fields in `draft` are tested instead of the saved ones. */
 export function testAiConnection(
   id: number,
-  draft: { base_url?: string; model?: string; key?: string; extra_body?: Record<string, unknown>; purpose?: 'chat' | 'embeddings' } = {},
+  draft: { base_url?: string; model?: string; key?: string; extra_body?: Record<string, unknown>; purpose?: 'chat' | 'embeddings'; cloud_consent?: boolean } = {},
 ): Promise<AiTestResult> {
   return request<AiTestResult>(`/api/ai/connections/${id}/test`, { method: 'POST', body: JSON.stringify(draft) })
 }
 
 /** Test values typed for a new connection, before anything is saved. */
-export function testAiDraft(draft: { card: string; base_url?: string; model?: string; key?: string; extra_body?: Record<string, unknown>; purpose?: 'chat' | 'embeddings' }): Promise<AiTestResult> {
+export function testAiDraft(draft: { card: string; base_url?: string; model?: string; key?: string; extra_body?: Record<string, unknown>; purpose?: 'chat' | 'embeddings'; cloud_consent?: boolean }): Promise<AiTestResult> {
   return request<AiTestResult>('/api/ai/test', { method: 'POST', body: JSON.stringify(draft) })
 }
 
