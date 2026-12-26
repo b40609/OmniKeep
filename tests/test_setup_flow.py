@@ -482,7 +482,7 @@ async def test_stdio_server_answers_a_tool_that_loads_the_pipeline():
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     params = StdioServerParameters(command=sys.executable, args=[os.path.join(root, "mcp_server.py"), "--profile", "setup"],
-                                   env={**os.environ, "OMNIKEEP_TESTING": "1"}, cwd=root)
+                                   env={**os.environ, "OMNIKEEP_TESTING": "1", "MCP_ENABLED": "true"}, cwd=root)
 
     async def run():
         with open(os.devnull, "w") as quiet:

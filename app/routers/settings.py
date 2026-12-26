@@ -75,6 +75,14 @@ async def check_connection(service: str, body: CheckRequest):
     from app import outbound
     from app.config import settings
     key = "llm" if service == "embeddings" else service
+    if key == "gemini":
+        url = outbound.GEMINI
+        previous = url if (settings.gemini_keys and outbound.is_pinned("gemini", url)) else None
+        try:
+            outbound.confirm(url, body.cloud_consent, previous)
+        except ValueError as exc:
+            return {"ok": False, "status": None, "message": str(exc), "detail": ""}
+        return await outbound.run(outbound.Source("設定測試", draft=url), run_check, service, body.values)
     if key not in outbound.LEGACY:
         return await run_check(service, body.values)
     field = outbound.LEGACY[key]

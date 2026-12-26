@@ -15,7 +15,7 @@ const themeOptions = computed(() => THEME_MODES.map((value) => ({ value, label: 
 const ui = useUiStore()
 const openOptions = [{ value: 'full', label: '整頁閱讀' }, { value: 'side', label: '側邊預覽（清單留在旁邊）' }]
 const sideOptions = [{ value: 'right', label: '畫面右邊' }, { value: 'left', label: '畫面左邊' }]
-const PROFILE_KEYS = ['MCP_ALLOW_PRIVATE', 'PROTECT_CLOUD_INPUTS', 'USER_BACKGROUND', 'LOCAL_HARDWARE']
+const PROFILE_KEYS = ['PROTECT_CLOUD_INPUTS', 'USER_BACKGROUND', 'LOCAL_HARDWARE']
 </script>
 
 <template>
@@ -50,9 +50,12 @@ const PROFILE_KEYS = ['MCP_ALLOW_PRIVATE', 'PROTECT_CLOUD_INPUTS', 'USER_BACKGRO
     <FieldRow field-key="ANALYSIS_DEPTH" auto stacked />
   </SettingBlock>
 
+  <SettingBlock id="mcp" title="外部 AI（MCP）">
+    <FieldRow field-key="MCP_ENABLED" auto />
+  </SettingBlock>
+
   <SettingBlock id="profile" title="關於你" description="下方設定決定哪些資料可以交給 AI。">
     <FieldRow field-key="PROTECT_CLOUD_INPUTS" />
-    <FieldRow field-key="MCP_ALLOW_PRIVATE" />
     <FieldRow field-key="USER_BACKGROUND" placeholder="例如：資料工程師，在做個人記帳 App" />
     <FieldRow field-key="LOCAL_HARDWARE" placeholder="例如：8 核心處理器、12GB 顯示卡、32GB 記憶體" />
     <template #foot><SaveBar :keys="PROFILE_KEYS" /></template>

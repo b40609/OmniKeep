@@ -584,13 +584,19 @@ def init_db():
     """)
     from app import outbound
     outbound.snapshot(cursor)
-    # Pin the previous policy exactly once for pre-existing libraries. The
-    # marker also makes a later explicit reset to the safer default durable.
+    is_existing = outbound.existing_library(cursor)
+    # Pin the previous policy exactly once for pre-existing libraries, matching capture_v1.
+    # The markers also make a later explicit reset to the safer default durable.
     cursor.execute("INSERT OR IGNORE INTO ai_meta (key, value, updated_at) "
                    "VALUES ('cloud_privacy_v1', '1', CURRENT_TIMESTAMP)")
-    if cursor.rowcount and not new_categories:
+    if cursor.rowcount and is_existing:
         cursor.execute("INSERT OR IGNORE INTO app_settings (key, value, updated_at) "
                        "VALUES ('PROTECT_CLOUD_INPUTS', 'false', CURRENT_TIMESTAMP)")
+    cursor.execute("INSERT OR IGNORE INTO ai_meta (key, value, updated_at) "
+                   "VALUES ('mcp_access_v1', '1', CURRENT_TIMESTAMP)")
+    if cursor.rowcount and is_existing:
+        cursor.execute("INSERT OR IGNORE INTO app_settings (key, value, updated_at) "
+                       "VALUES ('MCP_ENABLED', 'true', CURRENT_TIMESTAMP)")
     # 29. Requests and tokens OmniKeep sent per connection per local day (app/ai_usage.py),
     #     so the settings page can show what is left of a free tier's allowance.
     cursor.execute("""

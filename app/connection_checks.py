@@ -340,6 +340,7 @@ async def _check_gemini(values: Dict[str, Any]) -> Dict[str, Any]:
     keys = [k for k in str(raw).split(",") if k]
     if not keys:
         return _fail(None, message="還沒有設定 Gemini API 金鑰")
+    await outbound.authorize(outbound.GEMINI, "gemini")
     good, last_failure = 0, None
     for key in keys[:10]:
         resp, failure = await _get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",

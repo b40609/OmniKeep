@@ -11,15 +11,18 @@ import json
 import uuid
 import sqlite3
 import argparse
+from contextlib import closing
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel.helper_types import ReadResourceContents
+from mcp.types import CallToolResult, GetPromptResult, PromptMessage, TextContent
 
 from app import outbound
 from app.config import settings
 from app.database import (
-    get_items as _all_items,
-    get_item_by_id as _by_id,
+    get_items,
+    get_item_by_id,
     get_sub_entities_for_parent,
     save_item,
     save_citation,
@@ -34,21 +37,61 @@ from app.logging_setup import configure_logging
 # that use them: a stdio server is started by every agent session and must come up
 # in about a second (docs/agent_setup_skill_design.md §7).
 
+# Single MCP access gate shared by stdio, SSE (/mcp) and Streamable HTTP (/mcp-http).
+MCP_OPEN_WHEN_DISABLED = frozenset({"omnikeep_open_settings"})
+MCP_DISABLED_MESSAGE = "外部 AI（MCP）目前尚未開啟。請先到 OmniKeep「設定 › 一般 › 外部 AI（MCP）」打開並確認後再試。"
+
+
+def _query_one(conn: sqlite3.Connection, sql: str):
+    try:
+        return conn.execute(sql).fetchone()
+    except sqlite3.Error:
+        return None
+
+
+def mcp_access_allowed() -> bool:
+    """True when external AI (MCP) is enabled for this library; takes effect immediately."""
+    try:
+        with closing(get_db_connection()) as conn:
+            row = _query_one(conn, "SELECT value FROM app_settings WHERE key = 'MCP_ENABLED'")
+            if row is not None:
+                return row[0] == "true"
+            if settings.MCP_ENABLED:
+                return True
+            if _query_one(conn, "SELECT 1 FROM ai_meta WHERE key = 'mcp_access_v1'"):
+                return False
+            return outbound.existing_library(conn)
+    except sqlite3.Error:
+        return bool(settings.MCP_ENABLED)
+
+
+class _GatedFastMCP(FastMCP):
+    """Single entry gate covering every registered tool, resource and prompt."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:  # type: ignore[override]
+        if name not in MCP_OPEN_WHEN_DISABLED and not mcp_access_allowed():
+            return CallToolResult(content=[TextContent(type="text", text=MCP_DISABLED_MESSAGE)], isError=True)
+        return await super().call_tool(name, arguments)
+
+    async def read_resource(self, uri):
+        if not mcp_access_allowed():
+            return [ReadResourceContents(content=MCP_DISABLED_MESSAGE, mime_type="text/plain")]
+        return await super().read_resource(uri)
+
+    async def get_prompt(self, name: str, arguments: dict[str, Any] | None = None):
+        if not mcp_access_allowed():
+            msg = PromptMessage(role="user", content=TextContent(type="text", text=MCP_DISABLED_MESSAGE))
+            return GetPromptResult(description=MCP_DISABLED_MESSAGE, messages=[msg])
+        return await super().get_prompt(name, arguments)
+
+
 # Initialize FastMCP Server
-mcp = FastMCP(
+mcp = _GatedFastMCP(
     "OmniKeep",
     dependencies=["pydantic", "sqlite3"]
 )
 
 # ── 1. Search Tool (Lean & Fast) ────────────────────────────────
-
-def get_items(*args, **kwargs):
-    return [row for row in _all_items(*args, **kwargs) if outbound.visible(row, mcp=True)]
-
-
-def get_item_by_id(item_id):
-    row = _by_id(item_id)
-    return row if outbound.visible(row, mcp=True) else None
 
 
 async def search_brain(
@@ -109,8 +152,6 @@ async def hybrid_search_brain(
 
     filtered = []
     for item in raw_results:
-        if not outbound.visible(item, mcp=True):
-            continue
         if category and item.get("category_name", "").lower() != category.lower():
             continue
         if is_starred is not None and bool(item.get("is_starred")) != is_starred:
@@ -170,7 +211,7 @@ async def get_item_architecture(item_id: str) -> str:
     """
     item = get_item_by_id(item_id)
     if not item:
-        return "錯誤：找不到可讀取的收藏。"
+        return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
 
     tags = ", ".join(item.get("tech_tags", []))
     status = "已封存" if item.get("archived_at") or item.get("is_read") else "待讀 (Inbox)"
@@ -205,8 +246,7 @@ async def get_item_architecture(item_id: str) -> str:
         for cp in counterpoints[:8]:
             output.append(f"- [{cp.get('category', 'limitation')}] {cp.get('point', '')}")
 
-    subs = [s for s in get_sub_entities_for_parent(item_id)
-            if not s.get("target_item_id") or get_item_by_id(s["target_item_id"])]
+    subs = get_sub_entities_for_parent(item_id)
     if subs:
         output.append("\n## 📦 相關子項目")
         for s in subs[:10]:
@@ -226,7 +266,7 @@ async def get_item_raw(item_id: str, max_chars: int = 2500) -> str:
     """
     item = get_item_by_id(item_id)
     if not item:
-        return "錯誤：找不到可讀取的收藏。"
+        return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
 
     raw = item.get("content_raw", "")
     if not raw:
@@ -373,8 +413,6 @@ async def save_to_brain(
     from app.pipeline import run_pipeline
     try:
         item = await run_pipeline(clean_input, manual_category=category, origin="agent")
-        if not outbound.visible(item, mcp=True):
-            return "已收藏，來源尚未確認或屬私密，未提供內容。"
         if item.get("analysis_status") == "pending":
             # No AI is connected: the content is stored, nothing was analysed.
             return (
@@ -515,7 +553,6 @@ async def list_agent_queue(
     from app.eval.store import get_evaluation_counts, list_evaluations
 
     rows = list_evaluations(status=status, limit=min(max(1, limit), 50))
-    rows = [ev for ev in rows if get_item_by_id(ev.get("item_id"))]
     counts = get_evaluation_counts()
     if not rows:
         return (
@@ -565,7 +602,7 @@ async def record_agent_decision(
         return f"錯誤：{exc}"
 
     if not updated:
-        return "錯誤：找不到可讀取的收藏。"
+        return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
 
     sync_note = "已同步回寫評估器" if writeback.get("synced") else f"已儲存於 OmniKeep（評估器回寫：{writeback.get('reason', 'local')}）"
     extra = f" · 觸發情境：{updated.get('trigger_when')}" if updated.get("trigger_when") else ""
@@ -583,7 +620,6 @@ async def search_on_demand_tools(query: str = "", limit: int = 5) -> str:
     from app.eval.store import search_on_demand_items
 
     rows = search_on_demand_items(query=query, limit=min(max(1, limit), 20))
-    rows = [row for row in rows if get_item_by_id(row.get("item_id"))]
     if not rows:
         return f"找不到符合「{query}」的情境備案工具（on_demand）。" if query else "目前尚未收錄任何情境備案工具（on_demand）。"
 
@@ -746,9 +782,7 @@ async def list_proposals(status: str = "pending", limit: int = 10) -> str:
         return f"沒有狀態為 {status} 的提案。"
     out = []
     for p in rows:
-        item = get_item_by_id(p["item_id"])
-        if not item:
-            continue
+        item = get_item_by_id(p["item_id"]) or {}
         out.append(
             f"- [{p['proposal_type']}] {item.get('title_l1', '(無標題)')}\n"
             f"  分數: 影響{p['impact']}/信心{p['confidence']}/成本{p['effort']} · "
@@ -812,24 +846,11 @@ async def scan_watch_target(target_id: str = "") -> str:
 # ── 10b. Read-Only SQL Query Tool ──────────────────────────────
 
 def _read_only_connection() -> sqlite3.Connection:
-    """Expose only an isolated projection. main.items, CTEs and FTS see the same rows."""
-    from contextlib import closing
-
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
+    """A connection that cannot write: the file is opened read-only and query_only is on."""
     db_uri = Path(settings.DATABASE_PATH).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(db_uri, uri=True)) as src:
-        src.row_factory = sqlite3.Row
-        src.execute("BEGIN")
-        rows = src.execute("SELECT * FROM items")
-        cols = ", ".join('"' + c[0].replace('"', '""') + '"' for c in rows.description)
-        conn.execute(f"CREATE TABLE items ({cols})")
-        values = ", ".join("?" for _ in rows.description)
-        conn.executemany(f"INSERT INTO items VALUES ({values})",
-                         (tuple(r) for r in rows if outbound.visible(dict(r), mcp=True, db=src)))
-    conn.execute("CREATE VIRTUAL TABLE items_fts USING fts5(id UNINDEXED, title_l1, summary_l1, "
-                 "tech_tags, deep_analysis, content_raw, tokenize='trigram')")
-    conn.execute("INSERT INTO items_fts SELECT id,title_l1,summary_l1,tech_tags,deep_analysis,content_raw FROM items")
+    conn = sqlite3.connect(db_uri, uri=True, timeout=10.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA query_only = ON")
     return conn
 
@@ -1043,7 +1064,7 @@ async def compile_topic_wiki(
     """按需把指定主題（標籤／分類）的多筆收藏編譯成含 [item_id] 溯源引用的主題維基 Markdown，並執行確定性矛盾 Lint（零付費 API 成本）。"""
     from app.topic_wiki import compile_topic_wiki as _compile_topic_wiki
 
-    res = _compile_topic_wiki(topic, min_items=min_items, max_items=max_items, write_file=write_file, mcp=True)
+    res = _compile_topic_wiki(topic, min_items=min_items, max_items=max_items, write_file=write_file)
     if not res.get("success"):
         return str(res.get("error") or "主題編譯未達門檻")
     out_note = f"\n\n---\n已寫出衍生維基頁：`{res['output_path']}`" if res.get("output_path") else ""
@@ -1058,9 +1079,9 @@ async def lint_topic_knowledge(
     from app.topic_wiki import fetch_topic_items, lint_topic_items, list_compile_topics
 
     if not topic or not topic.strip():
-        topics = list_compile_topics(min_items=min_items, limit=25, mcp=True)
+        topics = list_compile_topics(min_items=min_items, limit=25)
         return json.dumps({"min_items": min_items, "topics": topics}, ensure_ascii=False, indent=2)
-    items = [r for r in fetch_topic_items(topic.strip(), max_items=30) if outbound.visible(r, mcp=True)]
+    items = fetch_topic_items(topic.strip(), max_items=30)
     lint = lint_topic_items(topic.strip(), items)
     return json.dumps(lint, ensure_ascii=False, indent=2)
 
