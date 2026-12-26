@@ -12,6 +12,7 @@ import math
 import uuid
 from typing import Any, Dict, List, Optional
 
+from app import outbound
 from app.database import (
     get_watch_targets,
     get_item_by_id,
@@ -99,7 +100,7 @@ async def maybe_propose_for_item(item: Dict[str, Any]) -> Optional[Dict[str, Any
 
 
 async def _propose(item):
-    if item.get("analysis_status") == "private":
+    if not outbound.visible(item):
         return None
     match = _best_target_match(item)
     if not match:
@@ -140,7 +141,7 @@ async def _propose(item):
                 f"目標專案：{target['name']}{structural_context}\n"
                 f"重疊技術標籤：{overlap_line}"
             )
-            judged = await radar_provider().generate_json(prompt, RELEVANCE_SYSTEM_PROMPT)
+            judged = await outbound.run(item, radar_provider().generate_json, prompt, RELEVANCE_SYSTEM_PROMPT)
             if judged.get("relevant") is False:
                 return None
             if judged.get("proposal_type") in ("synergy", "borrow", "upgrade", "monitor"):

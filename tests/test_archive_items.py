@@ -46,7 +46,7 @@ def case_dir():
 
 def _item(slug, title=None, **extra):
     return save_item({"url": f"https://example.com/{slug}", "title_l1": title or f"項目 {slug}",
-                      "summary_l1": "摘要", "source_type": "web", "tech_tags": [], **extra})
+                      "summary_l1": "摘要", "source_type": "web", "tech_tags": [], **extra}, capture="public")
 
 
 def _get(item_id):
@@ -208,7 +208,7 @@ def test_saving_an_archived_item_again_keeps_it_archived():
     item_id = _item("reanalysed")
     set_items_archived([item_id], True)
     save_item({"url": "https://example.com/reanalysed", "title_l1": "重新分析", "summary_l1": "新摘要",
-               "source_type": "web", "tech_tags": []})
+               "source_type": "web", "tech_tags": []}, capture="public")
     assert _row(item_id)["archived_at"] is not None
 
 
@@ -216,13 +216,13 @@ def test_saving_an_archived_item_again_keeps_it_archived():
 
 def test_radar_backfill_digest_and_decks_leave_archived_items_out():
     stub = save_item({"url": "https://example.com/stub", "title_l1": "待分析", "summary_l1": "",
-                      "source_type": "rss", "tech_tags": [], "origin": "radar", "analysis_status": "pending"})
+                      "source_type": "rss", "tech_tags": [], "origin": "radar", "analysis_status": "pending"}, capture="public")
     live_stub = save_item({"url": "https://example.com/stub2", "title_l1": "待分析 2", "summary_l1": "",
-                           "source_type": "rss", "tech_tags": [], "origin": "radar", "analysis_status": "pending"})
+                           "source_type": "rss", "tech_tags": [], "origin": "radar", "analysis_status": "pending"}, capture="public")
     done = save_item({"url": "https://example.com/done", "title_l1": "已分析", "summary_l1": "摘要",
-                      "source_type": "rss", "tech_tags": [], "origin": "radar"})
+                      "source_type": "rss", "tech_tags": [], "origin": "radar"}, capture="public")
     live = save_item({"url": "https://example.com/live", "title_l1": "雷達新卡", "summary_l1": "摘要",
-                      "source_type": "rss", "tech_tags": [], "origin": "radar"})
+                      "source_type": "rss", "tech_tags": [], "origin": "radar"}, capture="public")
     set_items_archived([stub, done], True)
 
     assert [r["id"] for r in get_pending_analysis_items(10)] == [live_stub]
@@ -552,8 +552,8 @@ def test_an_archived_item_is_not_fetched_or_analysed_again():
     assert [i["id"] for i in refetch.candidates(now)] == ["2119000000000000101"]
 
     waiting = save_item({"url": "https://example.com/waiting", "title_l1": "等分析", "summary_l1": "",
-                         "source_type": "web", "tech_tags": [], "analysis_status": "pending"})
+                         "source_type": "web", "tech_tags": [], "analysis_status": "pending"}, capture="public")
     put_away = save_item({"url": "https://example.com/put-away", "title_l1": "等分析 2", "summary_l1": "",
-                          "source_type": "web", "tech_tags": [], "analysis_status": "pending"})
+                          "source_type": "web", "tech_tags": [], "analysis_status": "pending"}, capture="public")
     set_items_archived([put_away], True, sync_read=False)
     assert [i["id"] for i in refetch.waiting_for_analysis()] == [waiting]

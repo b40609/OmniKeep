@@ -113,9 +113,10 @@ SPECS: Tuple[Spec, ...] = (
     Spec("BRAIN_NUM_CTX", "brain", "本機模型上下文長度（token）", "int", minimum=2048, maximum=131072,
          help="傳給 Ollama 的 num_ctx。太小會截掉引用的文獻；越大越吃顯示卡記憶體。"),
 
-    Spec("PROTECT_CLOUD_INPUTS", "profile", "保護個人資料與登入內容", "bool",
-         help="雲端分析不附上背景和硬體。使用登入資訊取得的內容只收藏在本機，不送去分析或建立雲端向量。"
-              "關閉會沿用舊版行為，可能將上述資料交給你設定的 AI。"),
+    Spec("MCP_ALLOW_PRIVATE", "profile", "允許 MCP 助理讀取私密收藏", "bool",
+         help="預設關閉。開啟後，連上的助理可讀取私密收藏的標題、備註與全文，包含唯讀 SQL 查詢。"),
+    Spec("PROTECT_CLOUD_INPUTS", "profile", "雲端分析隱藏背景和硬體", "bool",
+         help="關閉後，背景和硬體可能會交給你設定的 AI。無論此設定如何，新增的登入內容與來源不明的收藏都不會自動送給 AI。"),
     Spec("USER_BACKGROUND", "profile", "使用者背景", "text",
          help="給 AI 分析參考的身分、專長與手上的專案，例如「資料工程師，在做個人記帳 App」。"
               "工程與工具類內容的「我可以怎麼用」會貼合這個背景；留空就只寫一般用法。"),
@@ -381,7 +382,7 @@ def restore_baseline() -> None:
 
 
 def save(values: Optional[Dict[str, Any]] = None, reset: Iterable[str] = (), action: str = "set",
-         system: bool = False) -> List[str]:
+         system: bool = False, *, cloud_consent: bool = False) -> List[str]:
     """Validate, store and apply. `reset` drops the app's value so .env/default applies again.
 
     `system` lets OmniKeep itself write the generated settings (the push key pair),
@@ -417,11 +418,30 @@ def save(values: Optional[Dict[str, Any]] = None, reset: Iterable[str] = (), act
         if new_url != settings.OPENAI_BASE_URL.rstrip("/") and settings.OPENAI_API_KEY and not key_decided:
             # The saved key must not silently travel to a host it was never issued for.
             errors["OPENAI_API_KEY"] = "更換 API 位址時，請一併重新輸入 API 金鑰"
+    from app import outbound
+    destinations = {}
+    for name, field in outbound.LEGACY.items():
+        new_credential = name == "llm" and typed.get("OPENAI_API_KEY") and not settings.OPENAI_API_KEY
+        if field in typed or field in reset or new_credential:
+            old = getattr(settings, field)
+            url = typed.get(field, baseline_value(SPEC_BY_KEY[field]) if field in reset else old)
+            if url:
+                try:
+                    outbound.confirm(url, cloud_consent or system, None if new_credential else old)
+                    destinations[name] = url
+                except ValueError as exc:
+                    errors[field] = str(exc)
+    if typed.get("GEMINI_API_KEYS"):
+        if not settings.gemini_keys and not (cloud_consent or system):
+            errors["GEMINI_API_KEYS"] = outbound.CONSENT
+        destinations["gemini"] = outbound.GEMINI
     if errors:
         raise SettingsError(errors)
 
     now = _now()
     with _lock, closing(get_db_connection()) as conn, conn:
+        for name, url in destinations.items():
+            outbound.pin(conn, name, url)
         for key, value in typed.items():
             spec = SPEC_BY_KEY[key]
             stored = _serialize(spec, value)

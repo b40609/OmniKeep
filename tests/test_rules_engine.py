@@ -211,7 +211,7 @@ def test_pipeline_executes_rules():
     })
 
     with patch("app.pipeline.get_primary_provider", return_value=mock_provider), \
-         patch("app.pipeline.parse_web_page", return_value={"title": "Tokio Docs", "content": "Tokio docs text", "author": "", "meta": {}}):
+         patch("app.pipeline.parse_web_page", return_value={"title": "Tokio Docs", "http_status": 200, "content_raw": "Tokio docs text", "author": "", "meta": {}}):
         import asyncio
         item = asyncio.run(run_pipeline("https://docs.rs/tokio/latest/tokio/"))
         assert item is not None

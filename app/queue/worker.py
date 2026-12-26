@@ -419,6 +419,8 @@ class TaskWorker:
         try:
             # 3. Execute intelligence pipeline, for a bounded time
             pipeline_kw: Dict[str, Any] = {}
+            if source == "api_browser":
+                pipeline_kw["browser_supplied"] = True
             if user_note:
                 pipeline_kw["user_note"] = user_note
             if intent != "read":

@@ -16,12 +16,13 @@ def _reply(prompt=120, completion=30):
 
 
 def _call(provider, create):
-    provider.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    return asyncio.run(provider._chat(model=provider.model, messages=[]))
+    from app import outbound
+    provider.client = SimpleNamespace(base_url=provider.base_url, chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    return asyncio.run(outbound.run(outbound.Source("測試"), provider._chat, model=provider.model, messages=[]))
 
 
 def test_successful_calls_add_requests_and_tokens():
-    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
+    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"}, cloud_consent=True)
     provider = build_provider(conn)
 
     async def create(**_):
@@ -36,7 +37,7 @@ def test_successful_calls_add_requests_and_tokens():
 
 
 def test_quota_progress_follows_the_card():
-    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
+    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"}, cloud_consent=True)
     ai_usage.record_success(conn.status_key, {"usage": {"prompt_tokens": 40_000_000, "completion_tokens": 10_000_000}})
     quota = ai_usage.summary(conn.id, {"tokens": 100_000_000, "period": "once"})["quota"]
     assert quota == {"unit": "tokens", "period": "once", "limit": 100_000_000, "used": 50_000_000, "percent": 50.0}
@@ -45,7 +46,7 @@ def test_quota_progress_follows_the_card():
 
 
 def test_failures_and_missing_usage_are_counted_without_tokens():
-    conn = ai_connections.create({"card": "kilo"})
+    conn = ai_connections.create({"card": "kilo"}, cloud_consent=True)
     ai_usage.record_failure(conn.status_key)
     ai_usage.record_success(conn.status_key, SimpleNamespace(usage=None))
     today = ai_usage.summary(conn.id)["today"]
@@ -57,7 +58,7 @@ def test_the_older_flat_settings_are_not_recorded():
 
 
 def test_the_connection_list_reports_usage_and_quota():
-    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"})
+    conn = ai_connections.create({"card": "requesty", "key": "fake-test-key-placeholder"}, cloud_consent=True)
     ai_usage.record_success(conn.status_key, _reply())
     with TestClient(app) as client:
         listed = client.get("/api/ai/connections", headers=HEADERS).json()["connections"]
@@ -83,9 +84,10 @@ def test_gemini_usage_counts_thinking_as_output():
 
 
 def test_gemini_calls_are_recorded_on_their_connection():
+    from app import outbound
     from app.providers.gemini import _generate_content
 
-    conn = ai_connections.create({"card": "gemini", "key": "AIza-test-key-1234567890"})
+    conn = ai_connections.create({"card": "gemini", "key": "AIza" + "a" * 20}, cloud_consent=True)
 
     class Models:
         def __init__(self, fail):
@@ -97,11 +99,12 @@ def test_gemini_calls_are_recorded_on_their_connection():
             return _gemini_reply()
 
     def client(fail=False):
-        return SimpleNamespace(aio=SimpleNamespace(models=Models(fail)))
+        return SimpleNamespace(aio=SimpleNamespace(models=Models(fail)),
+                               _api_client=SimpleNamespace(_http_options=SimpleNamespace(base_url=outbound.GEMINI)))
 
-    asyncio.run(_generate_content(client(), conn.status_key, "Gemini", model="m", contents=["x"]))
+    asyncio.run(outbound.run(outbound.Source("測試"), _generate_content, client(), conn.status_key, "Gemini", model="m", contents=["x"]))
     try:
-        asyncio.run(_generate_content(client(fail=True), conn.status_key, "Gemini", model="m", contents=["x"]))
+        asyncio.run(outbound.run(outbound.Source("測試"), _generate_content, client(fail=True), conn.status_key, "Gemini", model="m", contents=["x"]))
     except RuntimeError:
         pass
     today = ai_usage.summary(conn.id)["today"]

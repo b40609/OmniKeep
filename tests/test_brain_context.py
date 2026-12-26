@@ -32,6 +32,8 @@ class _Client:
 
 @pytest.fixture
 def stub_search(monkeypatch):
+    from app.database import save_item
+    save_item({"id": "a", "url": "https://example.org/a"}, capture="public")
     seen = {}
 
     async def fake_search(query, limit=10, vector_weight=0.5, usable_only=False):

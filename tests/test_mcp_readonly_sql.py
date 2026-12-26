@@ -19,7 +19,7 @@ def _snapshot():
 
 
 def test_read_sql_query_returns_rows():
-    save_item({"url": "https://example.test/ro-read", "title_l1": "唯讀查詢測試"})
+    save_item({"url": "https://example.test/ro-read", "title_l1": "唯讀查詢測試"}, capture="public")
     out = asyncio.run(read_sql_query("SELECT title_l1 FROM items"))
     assert "唯讀查詢測試" in out
 

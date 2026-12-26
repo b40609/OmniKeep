@@ -272,7 +272,7 @@ async def test_a_connected_ai_that_fails_still_saves_nothing(web_page):
 
 
 async def test_a_real_connection_in_the_analysis_slot_is_used(web_page):
-    ai_connections.create({"card": "groq", "key": "gsk_test_key_for_the_slot_0001"}, slot="analysis")
+    ai_connections.create({"card": "groq", "key": "gsk_" + "x" * 26}, slot="analysis", cloud_consent=True)
     assert providers.ai_connected() is True
     with patch("app.providers.chain.ChainProvider.generate_json", new=AsyncMock(return_value=dict(GOOD))), \
          patch("app.research.tool_resolver.resolve_mentioned_tools", new=AsyncMock(return_value=[])), \

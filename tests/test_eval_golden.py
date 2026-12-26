@@ -89,8 +89,9 @@ def test_a_paid_vertex_connection_is_refused_unless_asked_for(monkeypatch):
 async def test_a_judge_run_scores_every_video_and_records_the_run(monkeypatch, tmp_path):
     golden = tool.load_golden("youtube7")
     monkeypatch.setattr(tool, "runs_dir", lambda name: tmp_path / name)
+    from app.database import save_item
     snap = {"name": "youtube7", "videos": [
-        {"key": v["key"], "content_raw": "x", "card": {"title_l1": "標題", "summary_l1": "摘要", "deep_analysis": "內文"}}
+        {"key": v["key"], "item_id": save_item({"url": v["url"]}, capture="public"), "content_raw": "x", "card": {"title_l1": "標題", "summary_l1": "摘要", "deep_analysis": "內文"}}
         for v in golden["videos"]]}
     (tmp_path / "youtube7").mkdir()
     (tmp_path / "youtube7" / "snapshot.json").write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")

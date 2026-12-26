@@ -312,7 +312,7 @@ async def test_new_proposal_links_to_the_proposals_tab(vapid, monkeypatch):
     browser = Browser()
     _subscribe(browser)
     seen = _mock_push_service(monkeypatch)
-    card = save_item({"url": "fixture://proposal/push", "title_l1": "🔗 提案：app/network.py ⟷ httpx 2.0"})
+    card = save_item({"url": "fixture://proposal/push", "title_l1": "🔗 提案：app/network.py ⟷ httpx 2.0"}, capture="public")
     proposal = save_proposal({"item_id": card, "impact": 8, "confidence": 9, "effort": 2.5})
 
     assert await push.notify_new_proposal(proposal) == {"sent": 1, "removed": 0, "failed": 0}
@@ -353,12 +353,12 @@ async def test_risk_scan_pushes_a_new_proposal_once_without_filenames(vapid, mon
 
 def _fingerprinted_target(isolated_runtime, consent):
     fingerprint = save_item({"url": "watch://fixture", "origin": "watch", "title_l1": "fp",
-                             "tech_tags": ["Python", "SQLite"]})
+                             "tech_tags": ["Python", "SQLite"]}, capture="public")
     target = add_watch_target("DemoOS", str(isolated_runtime), "folder", "custom",
                               read_scope={"filenames": True}, outbound_consent=consent)
     update_watch_target(target["id"], {"fingerprint_item_id": fingerprint})
     return get_item_by_id(save_item({"url": "https://example.com/news", "title_l1": "SQLite 3.50 發布",
-                                     "tech_tags": ["Python", "SQLite", "新聞"]}))
+                                     "tech_tags": ["Python", "SQLite", "新聞"]}, capture="public"))
 
 
 async def test_relevance_proposal_is_pushed_once(vapid, monkeypatch, isolated_runtime):

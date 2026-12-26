@@ -25,7 +25,7 @@ def _saved_fingerprint():
 
 @pytest.fixture
 def saved():
-    app_settings.save({"OPENAI_API_KEY": OPENAI, "GITHUB_TOKEN": GITHUB, "PRIMARY_MODEL": "kept-model"})
+    app_settings.save({"OPENAI_API_KEY": OPENAI, "GITHUB_TOKEN": GITHUB, "PRIMARY_MODEL": "kept-model"}, cloud_consent=True)
     vapid.ensure()
     return secret_box.key_file_path()
 

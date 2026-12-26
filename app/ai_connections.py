@@ -462,6 +462,8 @@ def _insert(db, values: Dict[str, Any], origin: str = "") -> int:
     )
     if key:
         _store_fingerprint(db)
+    from app import outbound
+    outbound.pin(db, f"c{cur.lastrowid}", outbound.destination(values["kind"], values["base_url"], values["caps"]))
     return int(cur.lastrowid)
 
 
@@ -477,12 +479,29 @@ def _write(db, connection_id: int, values: Dict[str, Any]) -> None:
         if values["key"]:
             _store_fingerprint(db)
     params.append(connection_id)
+    from app import outbound
+    outbound.pin(db, f"c{connection_id}", outbound.destination(values["kind"], values["base_url"], values["caps"]))
     db.execute(f"UPDATE ai_connections SET {', '.join(sets)} WHERE id = ?", params)
 
 
-def create(data: Dict[str, Any], slot: Optional[str] = None) -> Connection:
+def confirm_destination(kind, base_url, caps, card, existing, consent):
+    from app import outbound
+    try:
+        url = outbound.destination(kind, base_url, caps)
+        previous = None
+        if existing and card == existing.card:
+            previous = outbound.destination(existing.kind, existing.base_url, existing.caps)
+            if not outbound.local(previous) and not outbound.is_pinned(existing.status_key, previous):
+                previous = None
+        outbound.confirm(url, consent, previous)
+    except ValueError as exc:
+        raise AIConfigError({"cloud_consent": str(exc)}) from exc
+
+
+def create(data: Dict[str, Any], slot: Optional[str] = None, *, cloud_consent: bool = False) -> Connection:
     """Save a new connection; `slot` also appends it to that slot's list."""
     values = _validate(data, None)
+    confirm_destination(values["kind"], values["base_url"], values["caps"], values["card"], None, cloud_consent)
     if slot is not None and slot not in SLOTS:
         raise AIConfigError({"slot": "沒有這個用途"})
     with _lock, closing(get_db_connection()) as db, db:
@@ -503,11 +522,12 @@ def create(data: Dict[str, Any], slot: Optional[str] = None) -> Connection:
     return get_connection(connection_id)
 
 
-def update(connection_id: int, data: Dict[str, Any]) -> Connection:
+def update(connection_id: int, data: Dict[str, Any], *, cloud_consent: bool = False) -> Connection:
     existing = get_connection(connection_id)
     if existing is None:
         raise KeyError(connection_id)
     values = _validate(data, existing)
+    confirm_destination(values["kind"], values["base_url"], values["caps"], values["card"], existing, cloud_consent)
     with _lock, closing(get_db_connection()) as db, db:
         _write(db, connection_id, values)
         if values["model"] != existing.model:
@@ -544,6 +564,7 @@ def delete(connection_id: int) -> bool:
         db.execute("DELETE FROM ai_meta WHERE key = ?", (f"{_MODEL_SWITCH_PREFIX}{int(connection_id)}",))
         gone = db.execute("DELETE FROM ai_connections WHERE id = ?", (int(connection_id),)).rowcount
         if gone:
+            db.execute("DELETE FROM ai_meta WHERE key=?", (f"outbound:c{connection_id}",))
             _audit(db, f"ai_connection:{connection_id}", "delete")
         _renumber(db)
     from app import ai_status
@@ -879,6 +900,8 @@ def migrate_legacy() -> bool:
     """
     from app.vector import remote_embedding_model
     with _lock, closing(get_db_connection()) as db, db:
+        from app import outbound
+        outbound.migrate(db)
         if db.execute("SELECT 1 FROM ai_meta WHERE key = ?", (META_MIGRATED,)).fetchone():
             return False
         if db.execute("SELECT COUNT(*) FROM ai_connections").fetchone()[0]:
@@ -1016,6 +1039,8 @@ def sync_from_settings(keys: Iterable[str]) -> None:
             connection_id = _by_origin(db, "legacy_ollama")
             url = (settings.OLLAMA_BASE_URL or "").strip().rstrip("/")
             if connection_id and url:
+                from app import outbound
+                outbound.pin(db, f"c{connection_id}", url)
                 db.execute("UPDATE ai_connections SET base_url = ?, enabled = 1, updated_at = ? WHERE id = ?",
                            (url, _now(), connection_id))
             elif connection_id:

@@ -7,6 +7,7 @@ export interface AiEditor {
   cardId: string
   label: string
   baseUrl: string
+  savedUrl?: string
   key: string
   clearKey: boolean
   model: string
@@ -20,7 +21,7 @@ export interface AiEditor {
   /** Gemini / Vertex thinking level; '' keeps the model's default */
   thinkingLevel: '' | 'low' | 'medium' | 'high'
   slot: AiSlotId | ''
-  /** explicit per-card opt-in for new no_signup third-party services */
+  /** Consent applies to the current endpoint only */
   cloudConsent: boolean
   errors: Record<string, string>
   models: string[]

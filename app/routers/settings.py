@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from app import ai_status, app_settings, services, vapid
 from app.connection_checks import CHECKS, run_check
@@ -17,11 +17,13 @@ router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
 class SettingsUpdate(BaseModel):
     values: Dict[str, Any] = Field(default_factory=dict)
+    cloud_consent: StrictBool = False
     reset: List[str] = Field(default_factory=list)
 
 
 class CheckRequest(BaseModel):
     values: Dict[str, Any] = Field(default_factory=dict)
+    cloud_consent: StrictBool = False
 
 
 async def _after_change(changed: List[str]) -> None:
@@ -39,7 +41,7 @@ async def read_settings():
 @router.put("")
 async def update_settings(body: SettingsUpdate):
     try:
-        changed = app_settings.save(body.values, body.reset)
+        changed = app_settings.save(body.values, body.reset, cloud_consent=body.cloud_consent)
     except app_settings.SettingsError as exc:
         first = next(iter(exc.errors.values()), "設定有誤")
         return JSONResponse(status_code=400, content={"detail": first, "errors": exc.errors})
@@ -70,7 +72,20 @@ async def regenerate_push_keys():
 async def check_connection(service: str, body: CheckRequest):
     if service not in CHECKS:
         raise HTTPException(404, "Unknown service")
-    return await run_check(service, body.values)
+    from app import outbound
+    from app.config import settings
+    key = "llm" if service == "embeddings" else service
+    if key not in outbound.LEGACY:
+        return await run_check(service, body.values)
+    field = outbound.LEGACY[key]
+    old = getattr(settings, field)
+    try:
+        url = outbound.endpoint(body.values.get(field, old))
+        first_key = key == "llm" and body.values.get("OPENAI_API_KEY") and not settings.OPENAI_API_KEY
+        outbound.confirm(url, body.cloud_consent, None if first_key else old)
+    except ValueError as exc:
+        return {"ok": False, "status": None, "message": str(exc), "detail": ""}
+    return await outbound.run(outbound.Source("設定測試", draft=url), run_check, service, body.values)
 
 
 def _needs_setup() -> bool:

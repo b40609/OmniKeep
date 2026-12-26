@@ -15,10 +15,11 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 from mcp.server.fastmcp import FastMCP
 
+from app import outbound
 from app.config import settings
 from app.database import (
-    get_items,
-    get_item_by_id,
+    get_items as _all_items,
+    get_item_by_id as _by_id,
     get_sub_entities_for_parent,
     save_item,
     save_citation,
@@ -40,6 +41,15 @@ mcp = FastMCP(
 )
 
 # ── 1. Search Tool (Lean & Fast) ────────────────────────────────
+
+def get_items(*args, **kwargs):
+    return [row for row in _all_items(*args, **kwargs) if outbound.visible(row, mcp=True)]
+
+
+def get_item_by_id(item_id):
+    row = _by_id(item_id)
+    return row if outbound.visible(row, mcp=True) else None
+
 
 async def search_brain(
     query: str,
@@ -99,6 +109,8 @@ async def hybrid_search_brain(
 
     filtered = []
     for item in raw_results:
+        if not outbound.visible(item, mcp=True):
+            continue
         if category and item.get("category_name", "").lower() != category.lower():
             continue
         if is_starred is not None and bool(item.get("is_starred")) != is_starred:
@@ -158,7 +170,7 @@ async def get_item_architecture(item_id: str) -> str:
     """
     item = get_item_by_id(item_id)
     if not item:
-        return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
+        return "錯誤：找不到可讀取的收藏。"
 
     tags = ", ".join(item.get("tech_tags", []))
     status = "已封存" if item.get("archived_at") or item.get("is_read") else "待讀 (Inbox)"
@@ -182,9 +194,9 @@ async def get_item_architecture(item_id: str) -> str:
 
     output.extend([
         "\n## ⚡ L1 白話核心痛點與價值",
-        item.get("summary_l1", ""),
+        item.get("summary_l1") or "",
         "\n## 📊 L2 深度技術架構與規格解構",
-        item.get("deep_analysis", "無深入分析內容。"),
+        item.get("deep_analysis") or "無深入分析內容。",
     ])
 
     counterpoints = item.get("community_counterpoints") or []
@@ -193,7 +205,8 @@ async def get_item_architecture(item_id: str) -> str:
         for cp in counterpoints[:8]:
             output.append(f"- [{cp.get('category', 'limitation')}] {cp.get('point', '')}")
 
-    subs = get_sub_entities_for_parent(item_id)
+    subs = [s for s in get_sub_entities_for_parent(item_id)
+            if not s.get("target_item_id") or get_item_by_id(s["target_item_id"])]
     if subs:
         output.append("\n## 📦 相關子項目")
         for s in subs[:10]:
@@ -213,7 +226,7 @@ async def get_item_raw(item_id: str, max_chars: int = 2500) -> str:
     """
     item = get_item_by_id(item_id)
     if not item:
-        return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
+        return "錯誤：找不到可讀取的收藏。"
 
     raw = item.get("content_raw", "")
     if not raw:
@@ -360,6 +373,8 @@ async def save_to_brain(
     from app.pipeline import run_pipeline
     try:
         item = await run_pipeline(clean_input, manual_category=category, origin="agent")
+        if not outbound.visible(item, mcp=True):
+            return "已收藏，來源尚未確認或屬私密，未提供內容。"
         if item.get("analysis_status") == "pending":
             # No AI is connected: the content is stored, nothing was analysed.
             return (
@@ -500,6 +515,7 @@ async def list_agent_queue(
     from app.eval.store import get_evaluation_counts, list_evaluations
 
     rows = list_evaluations(status=status, limit=min(max(1, limit), 50))
+    rows = [ev for ev in rows if get_item_by_id(ev.get("item_id"))]
     counts = get_evaluation_counts()
     if not rows:
         return (
@@ -549,7 +565,7 @@ async def record_agent_decision(
         return f"錯誤：{exc}"
 
     if not updated:
-        return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
+        return "錯誤：找不到可讀取的收藏。"
 
     sync_note = "已同步回寫 OmniKit" if writeback.get("synced") else f"已儲存於 OmniKeep（OmniKit 回寫：{writeback.get('reason', 'local')}）"
     extra = f" · 觸發情境：{updated.get('trigger_when')}" if updated.get("trigger_when") else ""
@@ -567,6 +583,7 @@ async def search_on_demand_tools(query: str = "", limit: int = 5) -> str:
     from app.eval.store import search_on_demand_items
 
     rows = search_on_demand_items(query=query, limit=min(max(1, limit), 20))
+    rows = [row for row in rows if get_item_by_id(row.get("item_id"))]
     if not rows:
         return f"找不到符合「{query}」的情境備案工具（on_demand）。" if query else "目前尚未收錄任何情境備案工具（on_demand）。"
 
@@ -675,7 +692,7 @@ async def ask_brain_synthesis(topic: str, top_k: int = 5) -> str:
     Cross-reference multiple items in your brain related to a topic and generate
     a synthesized architectural comparison using AGNES 3.0's massive context window.
     """
-    items = get_items(query=topic, limit=min(top_k, 10))
+    items = [i for i in get_items(query=topic, limit=min(top_k, 10)) if outbound.visible(i)]
     if not items:
         return f"OmniKeep 裡沒有和「{topic}」有關的收藏，沒辦法寫跨篇綜述。"
 
@@ -708,7 +725,7 @@ async def ask_brain_synthesis(topic: str, top_k: int = 5) -> str:
     )
 
     try:
-        report = await primary.generate_text(prompt, system_prompt=system_prompt)
+        report = await outbound.run(items, primary.generate_text, prompt, system_prompt=system_prompt)
         return f"## OmniKeep 跨篇綜述：{topic}\n\n{report}"
     except Exception as e:
         return f"跨篇合成失敗：{str(e)}"
@@ -730,7 +747,9 @@ async def list_proposals(status: str = "pending", limit: int = 10) -> str:
         return f"沒有狀態為 {status} 的提案。"
     out = []
     for p in rows:
-        item = get_item_by_id(p["item_id"]) or {}
+        item = get_item_by_id(p["item_id"])
+        if not item:
+            continue
         out.append(
             f"- [{p['proposal_type']}] {item.get('title_l1', '(無標題)')}\n"
             f"  分數: 影響{p['impact']}/信心{p['confidence']}/成本{p['effort']} · "
@@ -794,11 +813,24 @@ async def scan_watch_target(target_id: str = "") -> str:
 # ── 10b. Read-Only SQL Query Tool ──────────────────────────────
 
 def _read_only_connection() -> sqlite3.Connection:
-    """A connection that cannot write: the file is opened read-only and query_only is on."""
-    db_uri = Path(settings.DATABASE_PATH).resolve().as_uri() + "?mode=ro"
-    conn = sqlite3.connect(db_uri, uri=True, timeout=10.0, check_same_thread=False)
+    """Expose only an isolated projection. main.items, CTEs and FTS see the same rows."""
+    from contextlib import closing
+
+    conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 5000")
+    db_uri = Path(settings.DATABASE_PATH).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(db_uri, uri=True)) as src:
+        src.row_factory = sqlite3.Row
+        src.execute("BEGIN")
+        rows = src.execute("SELECT * FROM items")
+        cols = ", ".join('"' + c[0].replace('"', '""') + '"' for c in rows.description)
+        conn.execute(f"CREATE TABLE items ({cols})")
+        values = ", ".join("?" for _ in rows.description)
+        conn.executemany(f"INSERT INTO items VALUES ({values})",
+                         (tuple(r) for r in rows if outbound.visible(dict(r), mcp=True, db=src)))
+    conn.execute("CREATE VIRTUAL TABLE items_fts USING fts5(id UNINDEXED, title_l1, summary_l1, "
+                 "tech_tags, deep_analysis, content_raw, tokenize='trigram')")
+    conn.execute("INSERT INTO items_fts SELECT id,title_l1,summary_l1,tech_tags,deep_analysis,content_raw FROM items")
     conn.execute("PRAGMA query_only = ON")
     return conn
 
@@ -1012,7 +1044,7 @@ async def compile_topic_wiki(
     """按需把指定主題（標籤／分類）的多筆收藏編譯成含 [item_id] 溯源引用的主題維基 Markdown，並執行確定性矛盾 Lint（零付費 API 成本）。"""
     from app.topic_wiki import compile_topic_wiki as _compile_topic_wiki
 
-    res = _compile_topic_wiki(topic, min_items=min_items, max_items=max_items, write_file=write_file)
+    res = _compile_topic_wiki(topic, min_items=min_items, max_items=max_items, write_file=write_file, mcp=True)
     if not res.get("success"):
         return str(res.get("error") or "主題編譯未達門檻")
     out_note = f"\n\n---\n已寫出衍生維基頁：`{res['output_path']}`" if res.get("output_path") else ""
@@ -1027,9 +1059,9 @@ async def lint_topic_knowledge(
     from app.topic_wiki import fetch_topic_items, lint_topic_items, list_compile_topics
 
     if not topic or not topic.strip():
-        topics = list_compile_topics(min_items=min_items, limit=25)
+        topics = list_compile_topics(min_items=min_items, limit=25, mcp=True)
         return json.dumps({"min_items": min_items, "topics": topics}, ensure_ascii=False, indent=2)
-    items = fetch_topic_items(topic.strip(), max_items=30)
+    items = [r for r in fetch_topic_items(topic.strip(), max_items=30) if outbound.visible(r, mcp=True)]
     lint = lint_topic_items(topic.strip(), items)
     return json.dumps(lint, ensure_ascii=False, indent=2)
 

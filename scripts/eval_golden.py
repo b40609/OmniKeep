@@ -153,10 +153,11 @@ def describe(conn) -> Dict[str, Any]:
 
 
 async def ask_judge(provider, video: Dict[str, Any], card: str, tries: int = 2) -> Dict[str, Any]:
+    from app import outbound
     last: Optional[BaseException] = None
     for _ in range(tries):
         try:
-            return parse_verdict(video, await provider.generate_json(judge_prompt(video, card), JUDGE_SYSTEM))
+            return parse_verdict(video, await outbound.run({"id": video["item_id"]}, provider.generate_json, judge_prompt(video, card), JUDGE_SYSTEM))
         except Exception as exc:  # noqa: BLE001 - one judge call failing is recorded, the run goes on
             last = exc
     return {**parse_verdict(video, {}), "error": f"{type(last).__name__}: {last}"[:200]}
@@ -180,6 +181,7 @@ def original_title(url: str) -> str:
 
 
 def snapshot(name: str, force: bool) -> Path:
+    from app import outbound
     from app.database import get_db_connection
     path = runs_dir(name) / "snapshot.json"
     if path.exists() and not force:
@@ -192,6 +194,8 @@ def snapshot(name: str, force: bool) -> Path:
             item = find_item(db, video["url"])
             if item is None:
                 raise SystemExit(f"{video['key']}：收藏庫裡找不到 {video['url']}")
+            if not outbound.visible(item, db=db):
+                raise SystemExit("私密或來源不明的收藏不可建立評估快照")
             content_raw = item.get("content_raw") or ""
             videos.append({
                 "key": video["key"], "item_id": item["id"], "url": item["url"], "author": item.get("author") or "",
@@ -223,6 +227,7 @@ async def generate_cards(snap: Dict[str, Any], provider) -> Dict[str, Dict[str, 
     from app.database import get_all_categories
     from app.pipeline import analysis_system_prompt, youtube_transcript_prompt
     from app.schemas.intelligence import generate_structured_intelligence
+    from app import outbound
     from app.zh_text import fix_fields
     apply_overrides()  # the owner's background and analysis depth, as the running service has them
     system_prompt = analysis_system_prompt()
@@ -231,7 +236,7 @@ async def generate_cards(snap: Dict[str, Any], provider) -> Dict[str, Dict[str, 
     for v in snap["videos"]:
         prompt = youtube_transcript_prompt(v["title"], v["author"], v["url"], categories, v["content_raw"], v["screen"])
         try:
-            result = await generate_structured_intelligence(provider, prompt, system_prompt)
+            result = await outbound.run({"id": v["item_id"]}, generate_structured_intelligence, provider, prompt, system_prompt)
             result = fix_fields(dict(result or {}), CARD_FIELDS)
             cards[v["key"]] = {k: result.get(k) or "" for k in CARD_FIELDS}
         except Exception as exc:  # noqa: BLE001 - a failed analysis scores zero, the run goes on
@@ -287,7 +292,9 @@ async def run(args) -> Path:
     record["cards"] = cards
     for n in range(max(1, args.repeat)):
         print(f"評分第 {n + 1} 次（連線 {judge_conn.id}，{judge_conn.label}）")
-        verdicts = await judge_cards(golden, cards, judge)
+        origins = {v["key"]: v.get("item_id") for v in snap["videos"]}
+        sourced = {**golden, "videos": [{**v, "item_id": origins.get(v["key"])} for v in golden["videos"]]}
+        verdicts = await judge_cards(sourced, cards, judge)
         record["repeats"].append({"verdicts": verdicts,
                                   "score": score(golden, verdicts, compare_human=args.command == "judge")})
     path = save_run(args.name, record)

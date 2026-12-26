@@ -18,8 +18,8 @@ def test_audit_requires_the_api_key():
 
 
 def test_audit_lists_changes_newest_first_with_labels_and_no_values():
-    app_settings.save({"OPENAI_API_KEY": KEY, "PRIMARY_MODEL": "audit-model"})
-    app_settings.save({"OPENAI_API_KEY": ""})
+    app_settings.save({"OPENAI_API_KEY": KEY, "PRIMARY_MODEL": "audit-model"}, cloud_consent=True)
+    app_settings.save({"OPENAI_API_KEY": ""}, cloud_consent=True)
     app_settings.save(reset=["PRIMARY_MODEL"])
     with TestClient(app) as client:
         res = client.get("/api/settings/audit", headers=HEADERS)
@@ -61,6 +61,7 @@ class FakeOpenAI:
     seen = []
 
     def __init__(self, *, base_url, api_key, timeout, max_retries, **_client_options):
+        self.base_url = base_url
         FakeOpenAI.seen.append((base_url, api_key))
         self.models = SimpleNamespace(list=self._list)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
@@ -97,7 +98,7 @@ def test_testing_a_keyless_local_server_never_sends_the_saved_key(fake_openai, m
     with TestClient(app) as client:
         blocked = client.post("/api/settings/check/llm", headers=HEADERS, json={"values": local}).json()
         keyless = client.post("/api/settings/check/llm", headers=HEADERS,
-                              json={"values": {**local, "OPENAI_API_KEY": ""}}).json()
+                              json={"cloud_consent": True, "values": {**local, "OPENAI_API_KEY": ""}}).json()
     assert blocked["ok"] is False and fake_openai.seen == [("http://127.0.0.1:11434/v1", "dummy-key")]
     assert keyless["ok"] is True
 
@@ -120,7 +121,7 @@ def test_saving_what_the_wizard_sends_ends_the_setup_prompt():
 
 def test_saving_a_gemini_choice_from_the_wizard_ends_the_setup_prompt():
     with TestClient(app) as client:
-        res = client.put("/api/settings", headers=HEADERS, json={"values": {
+        res = client.put("/api/settings", headers=HEADERS, json={"cloud_consent": True, "values": {
             "PRIMARY_LLM_PROVIDER": "gemini", "GEMINI_API_KEYS": "AIzaWIZARDWIZARDWIZARD1234",
             "GEMINI_MODEL": "gemini-2.5-flash"}, "reset": []})
         assert res.status_code == 200, res.text

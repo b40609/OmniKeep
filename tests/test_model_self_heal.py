@@ -57,8 +57,8 @@ class FakeProvider:
 
 async def test_chain_switches_retired_model_clears_cooldown_and_next_call_uses_new_model(monkeypatch):
     groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": "llama-3.3-70b-versatile", "label": "Groq"},
-                                 slot="analysis")
-    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis")
+                                 slot="analysis", cloud_consent=True)
+    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis", cloud_consent=True)
     seen = []
 
     def build(conn, model=None):
@@ -91,8 +91,8 @@ async def test_model_still_in_card_list_is_not_switched_and_cools_down(monkeypat
     groq_card = provider_catalog.card("groq")
     listed_non_default = next(m for m in groq_card["models"] if m != groq_card["model"])
     groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": listed_non_default, "label": "Groq"},
-                                 slot="analysis")
-    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis")
+                                 slot="analysis", cloud_consent=True)
+    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis", cloud_consent=True)
 
     def build(conn, model=None):
         outcomes = [_not_found(f"model {model} not found")] if conn.label == "Groq" else []
@@ -112,8 +112,8 @@ async def test_model_still_in_card_list_is_not_switched_and_cools_down(monkeypat
     {"card": "ollama", "base_url": "http://127.0.0.1:11434", "model": "llama3.2:latest"},
 ])
 async def test_cards_without_fixed_model_list_are_never_switched(monkeypatch, payload):
-    conn = ai_connections.create(payload, slot="analysis")
-    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis")
+    conn = ai_connections.create(payload, slot="analysis", cloud_consent=True)
+    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis", cloud_consent=True)
 
     def build(c, model=None):
         outcomes = [_not_found("model not found")] if c.id == conn.id else []
@@ -131,8 +131,8 @@ async def test_when_card_default_is_still_the_dead_model_nothing_changes(monkeyp
     monkeypatch.setitem(card, "model", "dead-default")
     monkeypatch.setitem(card, "models", ["other-live-model"])
     groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": "dead-default", "label": "Groq"},
-                                 slot="analysis")
-    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis")
+                                 slot="analysis", cloud_consent=True)
+    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis", cloud_consent=True)
 
     def build(c, model=None):
         outcomes = [_not_found("model dead-default not found")] if c.id == groq.id else []
@@ -151,7 +151,7 @@ def test_matching_slot_entries_are_updated_together_and_others_are_left_alone():
     other_live = next(m for m in groq_card["models"] if m != expected)
     dead = "llama-3.3-70b-versatile"
 
-    groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": dead})
+    groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": dead}, cloud_consent=True)
     ai_connections.set_slots({
         "analysis": [{"connection_id": groq.id, "model": ""}],          # inherits connection model
         "brain": [{"connection_id": groq.id, "model": dead}],           # explicit dead model -> must update
@@ -172,7 +172,7 @@ def test_slot_only_dead_override_is_updated_even_when_connection_already_uses_ne
     expected = groq_card["model"]
     dead = "llama-3.1-8b-instant"
 
-    groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": expected})
+    groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": expected}, cloud_consent=True)
     ai_connections.set_slots({"brain": [{"connection_id": groq.id, "model": dead}]})
 
     switched = ai_connections.replace_retired_model(groq.id, dead)
@@ -190,7 +190,7 @@ def test_extra_body_presets_follow_the_model_switch_and_manual_values_survive(mo
     monkeypatch.setitem(nv, "model", "minimaxai/minimax-m3.1-flash")
     monkeypatch.setitem(nv, "models", ["minimaxai/minimax-m3.1-flash"])
     monkeypatch.setitem(nv, "model_extra_body", {"deepseek-ai/deepseek-v4.1-flash": old_preset})
-    c1 = ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": "deepseek-ai/deepseek-v4.1-flash"})
+    c1 = ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": "deepseek-ai/deepseek-v4.1-flash"}, cloud_consent=True)
     assert c1.caps.get("extra_body") == old_preset
     assert ai_connections.replace_retired_model(c1.id, "deepseek-ai/deepseek-v4.1-flash") is not None
     c1_after = ai_connections.get_connection(c1.id)
@@ -201,7 +201,7 @@ def test_extra_body_presets_follow_the_model_switch_and_manual_values_survive(mo
     monkeypatch.setitem(nv, "model", "new-reasoning-model")
     monkeypatch.setitem(nv, "models", ["new-reasoning-model"])
     monkeypatch.setitem(nv, "model_extra_body", {"new-reasoning-model": new_preset})
-    c2 = ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": "old-plain-model"})
+    c2 = ai_connections.create({"card": "nvidia", "key": NV_KEY, "model": "old-plain-model"}, cloud_consent=True)
     assert not c2.caps.get("extra_body")
     assert ai_connections.replace_retired_model(c2.id, "old-plain-model") is not None
     c2_after = ai_connections.get_connection(c2.id)
@@ -213,7 +213,7 @@ def test_extra_body_presets_follow_the_model_switch_and_manual_values_survive(mo
     monkeypatch.setitem(zai, "model", "glm-4.7-flash")
     monkeypatch.setitem(zai, "models", ["glm-4.7-flash"])
     monkeypatch.setitem(zai, "model_extra_body", {"glm-4.0-old": {"custom_flag": True}})
-    c3 = ai_connections.create({"card": "zai", "key": GROQ_KEY, "model": "glm-4.0-old"})
+    c3 = ai_connections.create({"card": "zai", "key": GROQ_KEY, "model": "glm-4.0-old"}, cloud_consent=True)
     assert c3.caps["extra_body"] == {"custom_flag": True}
     assert ai_connections.replace_retired_model(c3.id, "glm-4.0-old") is not None
     assert ai_connections.get_connection(c3.id).caps["extra_body"] == card_default
@@ -222,7 +222,7 @@ def test_extra_body_presets_follow_the_model_switch_and_manual_values_survive(mo
     c4 = ai_connections.create({
         "card": "nvidia", "key": NV_KEY, "model": "old-plain-model",
         "caps": {"extra_body": {"top_k": 5}},
-    })
+    }, cloud_consent=True)
     assert ai_connections.replace_retired_model(c4.id, "old-plain-model") is not None
     assert ai_connections.get_connection(c4.id).caps["extra_body"] == {"top_k": 5}
 
@@ -236,8 +236,8 @@ async def test_throttled_to_at_most_once_per_hour_per_connection(monkeypatch):
     monkeypatch.setitem(card, "model", "model-v2")
     monkeypatch.setitem(card, "models", ["model-v2"])
     groq = ai_connections.create({"card": "groq", "key": GROQ_KEY, "model": "model-v1", "label": "Groq"},
-                                 slot="analysis")
-    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis")
+                                 slot="analysis", cloud_consent=True)
+    ai_connections.create({"card": "flm", "label": "flm"}, slot="analysis", cloud_consent=True)
 
     def build(c, model=None):
         outcomes = [_not_found(f"{model} gone")] if c.id == groq.id else []
@@ -274,7 +274,7 @@ def test_switch_notice_appears_in_connections_api_and_clears_on_manual_model_edi
     new_model = provider_catalog.card("groq")["model"]
 
     with TestClient(app) as client:
-        created = client.post("/api/ai/connections", headers=HEADERS, json={
+        created = client.post("/api/ai/connections", headers=HEADERS, json={"cloud_consent": True,
             "card": "groq", "key": GROQ_KEY, "model": dead, "slot": "analysis",
         }).json()["connection"]
         assert created["model_switch"] is None

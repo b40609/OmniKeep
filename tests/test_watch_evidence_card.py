@@ -31,7 +31,7 @@ def _mk_item(tags=None, title=None, summary=None, origin="radar") -> str:
         "summary_l1": summary or "測試情報摘要",
         "tech_tags": tags or ["FastAPI", "AsyncIO"],
         "origin": origin,
-    })
+    }, capture="public")
 
 
 @pytest.mark.asyncio

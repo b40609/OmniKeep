@@ -28,7 +28,7 @@ REMOTE = "text-embedding-3-small"
 
 def _item(title, **extra):
     return save_item({"url": f"https://example.com/{title}", "title_l1": title, "summary_l1": f"{title} 摘要",
-                      "tech_tags": ["SQLite", title], **extra})
+                      "tech_tags": ["SQLite", title], **extra}, capture="public")
 
 
 def _local(item_id):
@@ -102,6 +102,12 @@ def _embeddings_api(monkeypatch, status=200):
     """An OpenAI-compatible endpoint: a deterministic 'remote' vector per input."""
     seen = []
 
+    from app import outbound
+    from app.database import get_db_connection
+    from contextlib import closing
+    with closing(get_db_connection()) as db, db:
+        outbound.pin(db, "llm", settings.OPENAI_BASE_URL)
+
     def handler(request):
         text = request.read().decode()
         seen.append(text)
@@ -162,7 +168,7 @@ def test_all_needs_reembed():
 
 def test_rebuild_uses_the_key_saved_in_the_app(index, capsys):
     from app import app_settings
-    app_settings.save({"OPENAI_API_KEY": "sk-saved-in-the-app-0000000000"})
+    app_settings.save({"OPENAI_API_KEY": "sk-saved-in-the-app-0000000000"}, cloud_consent=True)
     app_settings.restore_baseline()  # a separate process starts from .env only
     assert settings.OPENAI_API_KEY == ""
 
@@ -179,7 +185,7 @@ def test_pipeline_indexes_the_item_as_stored_after_rules(monkeypatch):
                        action_type="add_tag", action_value="規則標籤")
     provider = AsyncMock()
     provider.generate_json = AsyncMock(return_value={"title_l1": "文件", "summary_l1": "摘要", "tech_tags": ["Docs"]})
-    page = {"title": "Docs", "content_raw": "內容", "cover_image": "", "author": "", "raw_html": ""}
+    page = {"title": "Docs", "http_status": 200, "content_raw": "內容", "cover_image": "", "author": "", "raw_html": ""}
     try:
         from app import pipeline
         with patch.object(pipeline, "get_primary_provider", return_value=provider), \

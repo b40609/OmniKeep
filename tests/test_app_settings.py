@@ -40,8 +40,8 @@ def _row(key):
         return conn.execute("SELECT value, is_secret FROM app_settings WHERE key = ?", (key,)).fetchone()
 
 
-def _put(client, values=None, reset=None):
-    return client.put("/api/settings", headers=HEADERS, json={"values": values or {}, "reset": reset or []})
+def _put(client, values=None, reset=None, *, consent=False):
+    return client.put("/api/settings", headers=HEADERS, json={"values": values or {}, "reset": reset or [], "cloud_consent": consent})
 
 
 def test_settings_api_requires_the_api_key():
@@ -53,7 +53,7 @@ def test_settings_api_requires_the_api_key():
 
 def test_saved_key_is_encrypted_applied_at_once_and_never_returned():
     with TestClient(app) as client:
-        res = _put(client, {"OPENAI_API_KEY": NEW_KEY})
+        res = _put(client, {"OPENAI_API_KEY": NEW_KEY}, consent=True)
         assert res.status_code == 200, res.text
         assert NEW_KEY not in res.text
         field = _field(res.json(), "OPENAI_API_KEY")
@@ -102,7 +102,7 @@ def test_untouched_setting_reports_the_default():
 def test_values_survive_a_restart(monkeypatch):
     from app import database
     with TestClient(app) as client:
-        _put(client, {"PRIMARY_MODEL": "kept-model", "OPENAI_API_KEY": NEW_KEY})
+        _put(client, {"PRIMARY_MODEL": "kept-model", "OPENAI_API_KEY": NEW_KEY}, consent=True)
     app_settings.restore_baseline()  # what a fresh process starts from
     assert settings.PRIMARY_MODEL != "kept-model"
     database.init_db()
@@ -118,7 +118,7 @@ def test_changing_the_address_requires_the_key_again(monkeypatch):
         assert settings.OPENAI_BASE_URL == "https://api.openai.com/v1"  # nothing was saved
 
         assert _put(client, {"OPENAI_BASE_URL": "https://api.openai.com/v1/"}).status_code == 200  # same place
-        res = _put(client, {"OPENAI_BASE_URL": "https://elsewhere.example/v1/", "OPENAI_API_KEY": NEW_KEY})
+        res = _put(client, {"OPENAI_BASE_URL": "https://elsewhere.example/v1/", "OPENAI_API_KEY": NEW_KEY}, consent=True)
         assert res.status_code == 200, res.text
     assert settings.OPENAI_BASE_URL == "https://elsewhere.example/v1"
 
@@ -161,7 +161,7 @@ def test_clearing_a_key_overrides_env_and_audit_keeps_no_values(monkeypatch):
 
 def test_hints_never_reveal_short_keys_and_count_gemini_keys():
     with TestClient(app) as client:
-        body = _put(client, {"GITHUB_TOKEN": "short", "GEMINI_API_KEYS": "AIzaFIRSTFIRSTFIRST1111, AIzaSECONDSECOND2222"}).json()
+        body = _put(client, {"GITHUB_TOKEN": "short", "GEMINI_API_KEYS": "AIzaFIRSTFIRSTFIRST1111, AIzaSECONDSECOND2222"}, consent=True).json()
     assert _field(body, "GITHUB_TOKEN")["hint"] == ""
     assert _field(body, "GEMINI_API_KEYS")["hint"] == "2 把（…1111、…2222）"
     assert settings.gemini_keys == ["AIzaFIRSTFIRSTFIRST1111", "AIzaSECONDSECOND2222"]
@@ -170,7 +170,7 @@ def test_hints_never_reveal_short_keys_and_count_gemini_keys():
 def test_lost_master_key_falls_back_to_env_and_says_so(monkeypatch):
     monkeypatch.setattr(settings, "OPENAI_API_KEY", OLD_KEY)  # what .env provides
     with TestClient(app) as client:
-        _put(client, {"OPENAI_API_KEY": NEW_KEY})
+        _put(client, {"OPENAI_API_KEY": NEW_KEY}, consent=True)
         assert settings.OPENAI_API_KEY == NEW_KEY
 
         # The key file is replaced (restored from elsewhere, or deleted and regenerated).
@@ -185,7 +185,7 @@ def test_lost_master_key_falls_back_to_env_and_says_so(monkeypatch):
         assert client.get("/api/settings/status", headers=HEADERS).json()["undecryptable"] == [
             "OPENAI_API_KEY", "ai_connection:1"]
 
-        body = _put(client, {"OPENAI_API_KEY": NEW_KEY}).json()  # entering it again fixes it
+        body = _put(client, {"OPENAI_API_KEY": NEW_KEY}, consent=True).json()  # entering it again fixes it
         assert body["secret_key"] == {**body["secret_key"], "undecryptable": [], "changed": False}
         assert settings.OPENAI_API_KEY == NEW_KEY
         assert client.get("/api/settings/status", headers=HEADERS).json()["undecryptable"] == []
@@ -195,7 +195,7 @@ def test_saving_llm_settings_rebuilds_the_provider():
     from app.providers import get_primary_provider
     before = get_primary_provider()
     with TestClient(app) as client:
-        _put(client, {"OPENAI_API_KEY": NEW_KEY, "PRIMARY_MODEL": "model-b"})
+        _put(client, {"OPENAI_API_KEY": NEW_KEY, "PRIMARY_MODEL": "model-b"}, consent=True)
     after = get_primary_provider()
     assert after is not before
     assert (after.api_key, after.model) == (NEW_KEY, "model-b")
@@ -268,7 +268,7 @@ def test_ai_failures_surface_redacted_and_clear_after_saving():
         assert "sk-leak" not in str(status)
         assert status["needs_setup"] is True  # no key for the default OpenAI address
 
-        _put(client, {"OPENAI_API_KEY": NEW_KEY})
+        _put(client, {"OPENAI_API_KEY": NEW_KEY}, consent=True)
         status = client.get("/api/settings/status", headers=HEADERS).json()
     assert status["services"] == {} and status["needs_setup"] is False
 
@@ -287,7 +287,7 @@ class FakeOpenAI:
     instances = []
     requests = []
 
-    def __init__(self, *, base_url, api_key, timeout, max_retries):
+    def __init__(self, *, base_url, api_key, timeout, max_retries, http_client):
         self.base_url, self.api_key = base_url, api_key
         self.models = SimpleNamespace(list=self._list)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
@@ -296,7 +296,7 @@ class FakeOpenAI:
     def _refuse_bad_key(self, path: str):
         # As a real service does: a wrong key is refused on every endpoint, not on the model
         # list alone. (A 401 on the list alone is a keyless service; tests/test_fresh_install_gaps.py.)
-        if self.api_key == "sk-bad-key-1234567890":
+        if self.api_key == "sk-bad-key-" + "1" * 10:
             response = httpx.Response(401, request=httpx.Request("GET", f"{self.base_url}{path}"))
             raise openai.AuthenticationError(f"Incorrect API key provided: {self.api_key}",
                                              response=response, body=None)
@@ -326,9 +326,9 @@ def fake_openai(monkeypatch):
 def test_llm_check_tests_the_typed_key_and_hides_it(fake_openai):
     with TestClient(app) as client:
         bad = client.post("/api/settings/check/llm", headers=HEADERS,
-                          json={"values": {"OPENAI_API_KEY": "sk-bad-key-1234567890"}}).json()
+                          json={"cloud_consent": True, "values": {"OPENAI_API_KEY": "sk-bad-key-" + "1" * 10}}).json()
         good = client.post("/api/settings/check/llm", headers=HEADERS,
-                           json={"values": {"OPENAI_API_KEY": NEW_KEY}}).json()
+                           json={"cloud_consent": True, "values": {"OPENAI_API_KEY": NEW_KEY}}).json()
     assert bad["ok"] is False and bad["status"] == 401 and "停用" in bad["message"]
     assert "sk-bad-key" not in str(bad)
     assert good["ok"] is True and "gpt-4o-mini" in good["message"]
@@ -343,7 +343,7 @@ def test_llm_check_never_sends_the_saved_key_to_a_new_address(fake_openai, monke
     monkeypatch.setattr(settings, "OPENAI_API_KEY", OLD_KEY)
     with TestClient(app) as client:
         res = client.post("/api/settings/check/llm", headers=HEADERS,
-                          json={"values": {"OPENAI_BASE_URL": "https://elsewhere.example/v1"}}).json()
+                          json={"cloud_consent": True, "values": {"OPENAI_BASE_URL": "https://elsewhere.example/v1"}}).json()
     assert res["ok"] is False and "金鑰" in res["message"]
     assert fake_openai.instances == []
 

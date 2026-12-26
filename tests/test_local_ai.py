@@ -769,11 +769,11 @@ def test_b9_c3_per_key_tombstones_slot_reorder_and_legacy_migration():
     c1 = ai_connections.create({
         "card": "custom", "kind": "openai", "label": "Local 8090",
         "base_url": "http://127.0.0.1:8090/v1", "model": "Qwen4-35B",
-    }, slot="analysis")
+    }, slot="analysis", cloud_consent=True)
     c2 = ai_connections.create({
         "card": "custom", "kind": "openai", "label": "Local 8080",
         "base_url": "http://127.0.0.1:8080/v1", "model": "Other-7B",
-    }, slot="analysis")
+    }, slot="analysis", cloud_consent=True)
     register_managed_connection(
         c1.id, base_url=c1.base_url, engine_kind="llamacpp", label=c1.label, model=c1.model
     )
@@ -931,6 +931,10 @@ async def test_b3_b4_brain_ollama_cloud_blocked_and_3_public_citations_required(
          "url": f"https://example.com/doc{i}", "public_verified": True}
         for i in range(3)
     ]
+
+    from app.database import save_item
+    for public in three_public:
+        save_item(public, capture="public")
 
     async def fake_search_2(q, limit=10, vector_weight=0.5, usable_only=False):
         return three_public[:2]
@@ -1402,11 +1406,11 @@ def test_sync_discovered_endpoints_prunes_orphans_binds_8090_and_respects_tombst
     c_cloud = ai_connections.create({
         "card": "custom", "label": "Cloud Free", "base_url": "https://api.example.com/v1",
         "model": "gemma-4-31b-it", "enabled": True,
-    })
+    }, cloud_consent=True)
     c_ollama = ai_connections.create({
         "card": "ollama", "label": "本機 Ollama", "base_url": "http://127.0.0.1:11434",
         "model": "qwen3:8b", "enabled": True,
-    })
+    }, cloud_consent=True)
     with closing(database.get_db_connection()) as db:
         db.execute("PRAGMA foreign_keys = OFF")
         with db:

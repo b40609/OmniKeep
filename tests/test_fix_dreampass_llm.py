@@ -55,15 +55,15 @@ def chain(monkeypatch):
         return box["provider"]
 
     monkeypatch.setattr(providers, "build_provider", build)
-    ai_connections.create({"card": "ollama"}, slot="analysis")  # the radar slot follows analysis
+    ai_connections.create({"card": "ollama"}, slot="analysis", cloud_consent=True)  # the radar slot follows analysis
     return box
 
 
 def _signals():
     liked = save_item({"url": "https://example.com/sourdough", "title_l1": "酸種麵包入門", "summary_l1": "養酵母",
-                       "category_name": "Inbox", "tech_tags": ["烘焙", "酸種"]})
+                       "category_name": "Inbox", "tech_tags": ["烘焙", "酸種"]}, capture="public")
     disliked = save_item({"url": "https://example.com/gossip", "title_l1": "名人八卦", "summary_l1": "八卦",
-                          "category_name": "Inbox", "tech_tags": ["八卦"]})
+                          "category_name": "Inbox", "tech_tags": ["八卦"]}, capture="public")
     log_behavior_event("swipe_star", item_id=str(liked))
     log_behavior_event("dampen", item_id=str(disliked))
 

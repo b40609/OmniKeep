@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import ai_status, database as db, error_translate, pipeline, setup_flow
+from app import outbound
 from app.config import settings
 from app.main import app
 from app.parsers.transcript import Transcript
@@ -167,17 +168,14 @@ async def test_a_plain_error_in_the_ai_stage_is_still_told_from_a_failed_fetch(w
     assert not error_translate.is_ai_failure(httpx.ConnectError("the page's own failure"))
 
 
-async def test_legacy_the_browser_description_stands_in_and_says_so(web_page, monkeypatch):
+async def test_new_browser_description_stays_local_on_upgrade(web_page, monkeypatch):
     monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     provider = _provider({}, {}, {})
     with patch("app.pipeline.get_primary_provider", return_value=provider):
         item = await pipeline.run_pipeline(URL, page_title="瀏覽器標題", page_description="瀏覽器看到的描述")
-    assert item["summary_l1"] == "瀏覽器看到的描述"
-    assert "AI 沒有產生可用的分析" in item["deep_analysis"]
-    # A provider failure is never papered over that way.
-    with patch("app.pipeline.get_primary_provider", return_value=_provider(_rate_limit())):
-        with pytest.raises(openai.RateLimitError):
-            await pipeline.run_pipeline("https://example.com/other", page_description="描述")
+    assert item["summary_l1"].endswith("瀏覽器看到的描述")
+    assert item["analysis_status"] == "private"
+    provider.generate_json.assert_not_awaited()
 
 
 # ── YouTube: an empty video-model answer falls back to the transcript ─
@@ -567,7 +565,7 @@ def _limited(message, retry_after=None):
 
 def _chat_provider(*outcomes):
     provider = OpenAICompatibleProvider(api_key="test-only", model="stub", rate_limiter=_NoPacing())
-    provider.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+    provider.client = SimpleNamespace(base_url=provider.base_url, chat=SimpleNamespace(completions=SimpleNamespace(
         create=AsyncMock(side_effect=list(outcomes)))))
     return provider
 
@@ -582,7 +580,7 @@ async def test_a_429_not_worth_waiting_out_goes_to_the_next_connection_at_once(f
     monkeypatch.setattr("app.providers.openai_compatible.asyncio.sleep", sleep)
     provider = _chat_provider(failure, _completion("{}"))
     with pytest.raises(openai.RateLimitError):
-        await provider._chat(model="stub", messages=[])
+        await outbound.run(outbound.Source("測試", draft=provider.base_url), provider._chat, model="stub", messages=[])
     assert provider.client.chat.completions.create.await_count == 1
     sleep.assert_not_awaited()
 
@@ -592,6 +590,6 @@ async def test_a_short_429_is_still_waited_out_and_retried(monkeypatch):
     monkeypatch.setattr("app.providers.openai_compatible.asyncio.sleep", sleep)
     provider = _chat_provider(_limited("You've hit the rate limit for free models. Retry later.", retry_after=4),
                               _completion("{}"))
-    await provider._chat(model="stub", messages=[])
+    await outbound.run(outbound.Source("測試", draft=provider.base_url), provider._chat, model="stub", messages=[])
     assert provider.client.chat.completions.create.await_count == 2
     sleep.assert_awaited_once_with(4.0)

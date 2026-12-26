@@ -115,7 +115,8 @@ async def parse_facebook_page(url: str) -> Dict[str, Any]:
         try:
             async with public_http_client(headers=FB_HEADERS, timeout=20.0, follow_redirects=True) as client:
                 resp = await client.get(url)
-                html_text = resp.text
+                if resp.status_code == 200:
+                    html_text = resp.text
         except Exception as e:
             logger.warning(f"[Facebook Parser] Crawler fallback request error: {e}")
             html_text = ""
@@ -165,6 +166,7 @@ async def parse_facebook_page(url: str) -> Dict[str, Any]:
 
     return {
         "used_cookies_or_auth": bool(jar),
+        "http_status": 200 if html_text else None,
         "url": url,
         "title": final_title,
         "content_raw": content_body,
@@ -261,6 +263,7 @@ async def parse_instagram_page(url: str) -> Dict[str, Any]:
 
     return {
         "used_cookies_or_auth": bool(jar),
+        "http_status": 200 if html_text else None,
         "url": url,
         "title": final_title,
         "content_raw": content_body,

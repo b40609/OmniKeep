@@ -35,7 +35,7 @@ def _status_error(cls, status, message):
 
 def _agnes(client, key=AGNES_KEY, slot="analysis", label="Agnes"):
     res = client.post("/api/ai/connections", headers=HEADERS,
-                      json={"card": "agnes", "key": key, "slot": slot, "label": label})
+                      json={"cloud_consent": True, "card": "agnes", "key": key, "slot": slot, "label": label})
     assert res.status_code == 201, res.text
     return res.json()["connection"]
 
@@ -121,7 +121,7 @@ def test_slots_check_what_each_task_can_use():
     with TestClient(app) as client:
         agnes = _agnes(client)
         gemini = client.post("/api/ai/connections", headers=HEADERS,
-                             json={"card": "gemini", "key": GEMINI_KEY}).json()["connection"]
+                             json={"cloud_consent": True, "card": "gemini", "key": GEMINI_KEY}).json()["connection"]
         bad_video = client.put("/api/ai/slots", headers=HEADERS, json={"slots": {"video": [agnes["id"]]}})
         assert bad_video.status_code == 400 and "Gemini" in bad_video.json()["detail"]
         bad_vec = client.put("/api/ai/slots", headers=HEADERS, json={"slots": {"embeddings": [gemini["id"]]}})
@@ -283,7 +283,7 @@ class FakeOpenAI:
     fail = None
     seen = []
 
-    def __init__(self, *, base_url, api_key, timeout, max_retries):
+    def __init__(self, *, base_url, api_key, timeout, max_retries, http_client):
         self.base_url, self.api_key = base_url, api_key
         self.models = SimpleNamespace(list=self._list)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
@@ -337,7 +337,7 @@ def test_a_disabled_key_is_explained_in_chinese(fake_openai):
 def test_a_reply_that_is_not_json_fails_the_test(fake_openai):
     fake_openai.reply = "好的，連線成功！"
     with TestClient(app) as client:
-        res = client.post("/api/ai/test", headers=HEADERS, json={"card": "agnes", "key": AGNES_KEY}).json()
+        res = client.post("/api/ai/test", headers=HEADERS, json={"cloud_consent": True, "card": "agnes", "key": AGNES_KEY}).json()
     assert res["ok"] is False and "JSON" in res["message"]
 
 
@@ -364,8 +364,8 @@ def test_a_model_without_json_mode_is_retried_plainly_and_remembered(fake_openai
 
 def test_unsaved_test_needs_a_key_and_the_real_address(fake_openai):
     with TestClient(app) as client:
-        missing = client.post("/api/ai/test", headers=HEADERS, json={"card": "agnes"}).json()
-        placeholder = client.post("/api/ai/test", headers=HEADERS, json={"card": "cloudflare", "key": "t"}).json()
+        missing = client.post("/api/ai/test", headers=HEADERS, json={"cloud_consent": True, "card": "agnes"}).json()
+        placeholder = client.post("/api/ai/test", headers=HEADERS, json={"cloud_consent": True, "card": "cloudflare", "key": "t"}).json()
     assert missing["ok"] is False and "金鑰" in missing["message"]
     assert placeholder["ok"] is False and "帳號 ID" in placeholder["message"]
     assert fake_openai.seen == []
@@ -443,7 +443,7 @@ def test_fresh_install_never_selects_public_ai(monkeypatch):
 def _choose_free_services():
     ai_connections.migrate_legacy()
     for card in ("flm", "jarvisclaw", "kilo", "ovh"):
-        ai_connections.create({"card": card}, slot="analysis")
+        ai_connections.create({"card": card}, slot="analysis", cloud_consent=True)
 
 
 def test_a_fresh_install_shows_what_is_basic_and_how_to_improve_it(monkeypatch):
@@ -459,7 +459,7 @@ def test_a_fresh_install_shows_what_is_basic_and_how_to_improve_it(monkeypatch):
         assert "分析" in body["summary"]
         # the Gemini key the owner sets up goes ahead of the no-signup services
         client.post("/api/ai/connections", headers=HEADERS,
-                    json={"card": "gemini", "key": "AIza" + "x" * 35, "slot": "analysis"})
+                    json={"cloud_consent": True, "card": "gemini", "key": "AIza" + "x" * 35, "slot": "analysis"})
         after = client.get("/api/ai/connections", headers=HEADERS).json()
         cards = {c["id"]: c["card"] for c in after["connections"]}
         analysis = next(s["entries"] for s in after["slots"] if s["id"] == "analysis")
@@ -554,7 +554,8 @@ async def test_a_keyless_embedding_service_gets_its_query_format_and_no_key(monk
             return Resp()
 
     monkeypatch.setattr("app.network.public_http_client", lambda timeout: Client())
-    vec = await vector._remote_embedding("寫程式的工具", 1024, "https://x.example/v1/embeddings", "dummy-key",
+    from app import outbound
+    vec = await outbound.run(outbound.Source("測試", draft="https://x.example/v1"), vector._remote_embedding, "寫程式的工具", 1024, "https://x.example/v1/embeddings", "dummy-key",
                                          "Qwen3-Embedding-8B", is_query=True)
     assert "Authorization" not in sent["headers"]
     assert sent["body"]["input"].startswith("Instruct:") and sent["body"]["input"].endswith("寫程式的工具")
@@ -573,7 +574,8 @@ async def test_a_no_signup_search_service_at_its_limit_raises_no_alarm(monkeypat
         async def post(self, url, headers, json): return Resp()
 
     monkeypatch.setattr("app.network.public_http_client", lambda timeout: Client())
-    assert await vector._remote_embedding("x", 1024, "https://x.example/v1/embeddings", "dummy-key",
+    from app import outbound
+    assert await outbound.run(outbound.Source("測試", draft="https://x.example/v1"), vector._remote_embedding, "x", 1024, "https://x.example/v1/embeddings", "dummy-key",
                                           "Qwen3-Embedding-8B", status_key="c77") is None
     assert "c77" not in ai_status.snapshot()
 
@@ -591,7 +593,7 @@ def test_flat_settings_saved_by_older_clients_reach_the_migrated_connection(monk
     monkeypatch.setattr(settings, "OPENAI_API_KEY", AGNES_KEY)
     monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://apihub.agnes-ai.com/v1")
     with TestClient(app) as client:
-        res = client.put("/api/settings", headers=HEADERS, json={"values": {
+        res = client.put("/api/settings", headers=HEADERS, json={"cloud_consent": True, "values": {
             "OPENAI_API_KEY": AGNES_KEY_2, "PRIMARY_MODEL": "agnes-3.5-flash"}, "reset": []})
         assert res.status_code == 200, res.text
     conn = next(c for c in ai_connections.list_connections() if c.origin == "legacy_openai")

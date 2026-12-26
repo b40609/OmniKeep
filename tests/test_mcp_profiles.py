@@ -93,7 +93,7 @@ async def test_get_item_detail_includes_raw_even_when_analysis_mentions_error_wo
         "summary_l1": "說明常見錯誤：如何正確重試",
         "deep_analysis": "## 常見錯誤：逾時與限流處理",
         "content_raw": "RAW_BODY_SENTINEL_12345",
-    })
+    }, capture="public")
     out = await mcp_server.get_item_detail(item_id, include_raw=True)
     assert "RAW_BODY_SENTINEL_12345" in out
 
@@ -146,7 +146,7 @@ def test_freellmapi_card_contract_and_retirement_guard():
         "card": "freellmapi",
         "key": "freellmapi-test-unified-key-1234",
         "model": "custom/upstream-model",
-    })
+    }, cloud_consent=True)
     assert ai_connections.replace_retired_model(conn.id, "custom/upstream-model") is None
 
 
@@ -221,7 +221,7 @@ def test_setup_cli_utf8_bom_file_and_stdin_and_error_exit_code(monkeypatch, tmp_
     capsys.readouterr()
 
     # 4. attach-diagram 子指令可把本機 HTML 存進收藏（免讀 API_KEY）
-    item_id = database.save_item({"url": "https://github.com/acme/demo", "title_l1": "Demo"})
+    item_id = database.save_item({"url": "https://github.com/acme/demo", "title_l1": "Demo"}, capture="public")
     html_file = tmp_path / "arch.html"
     html_file.write_text("<!doctype html><html><body><h1>Arch</h1></body></html>", encoding="utf-8")
     rc = cli.main(["attach-diagram", item_id, "--path", str(html_file)])

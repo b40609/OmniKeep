@@ -76,7 +76,7 @@ def test_existing_saved_no_signup_connection_edits_and_tests_without_reconsent(m
     monkeypatch.setattr(ai_router, "check_connection", check)
 
     # Simulate an existing user (e.g. legacy upgrade) who already has a saved no_signup connection
-    saved = ai_connections.create({"card": "flm", "label": "Existing FLM"}, slot="analysis")
+    saved = ai_connections.create({"card": "flm", "label": "Existing FLM"}, slot="analysis", cloud_consent=True)
 
     with TestClient(app) as client:
         # Testing the existing connection works without cloud_consent
@@ -170,7 +170,7 @@ async def test_reel_with_browser_hints_blocks_cloud_vision_and_stt_when_protecte
     analyze_mock.assert_not_awaited()
 
 
-async def test_reel_with_browser_hints_preserves_legacy_behavior_when_protection_disabled(monkeypatch):
+async def test_new_reel_with_browser_hints_is_private_even_on_upgrade(monkeypatch):
     monkeypatch.setattr(settings, "PROTECT_CLOUD_INPUTS", False)
     monkeypatch.setenv("OMNIKEEP_LOCAL_AI", "off")
 
@@ -204,9 +204,9 @@ async def test_reel_with_browser_hints_preserves_legacy_behavior_when_protection
         page_description="Legacy desc",
     )
 
-    assert item["analysis_status"] == "done"
-    assert seen_cloud_ok == [None]
-    analyze_mock.assert_awaited_once()
+    assert item["analysis_status"] == "private"
+    assert seen_cloud_ok == [False]
+    analyze_mock.assert_not_awaited()
 
 
 async def test_analyse_saved_item_skips_private_item_even_when_content_empty(monkeypatch):
@@ -245,7 +245,7 @@ async def test_generate_radar_digest_excludes_private_items(monkeypatch):
         "summary_l1": "Public open-source release summary",
         "analysis_status": "done",
         "tech_tags": ["opensource"],
-    })
+    }, capture="public")
 
     fake_llm = AsyncMock()
     fake_llm.generate_text = AsyncMock(return_value="## 戰報\nPublic content only")

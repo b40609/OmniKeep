@@ -6,6 +6,7 @@ from typing import Optional, Dict, Any
 from urllib.parse import urlsplit
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, DefaultAsyncHttpxClient, RateLimitError, Timeout
 from app import ai_status, ai_usage
+from app import outbound
 from app.providers.base import BaseLLMProvider, EmptyResponseError, require_text
 from app.providers.rate_limiter import limiter
 from app.config import settings
@@ -29,8 +30,8 @@ def client_auth(api_key: str, **http_kwargs: Any) -> Dict[str, Any]:
     when it builds a request, so the header is dropped just before sending."""
     if not api_key or api_key == PLACEHOLDER_KEY:
         hooks = {"request": [_drop_placeholder_auth]}
-        return {"api_key": PLACEHOLDER_KEY, "http_client": DefaultAsyncHttpxClient(event_hooks=hooks, **http_kwargs)}
-    return {"api_key": api_key}
+        return {"api_key": PLACEHOLDER_KEY, "http_client": DefaultAsyncHttpxClient(event_hooks=hooks, follow_redirects=False, **http_kwargs)}
+    return {"api_key": api_key, "http_client": DefaultAsyncHttpxClient(follow_redirects=False, **http_kwargs)}
 
 
 class ProviderUnavailableError(RuntimeError):
@@ -264,6 +265,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         for attempt, preset_wait in enumerate(waits):
             while True:
                 async with self.limiter.slot():
+                    await outbound.authorize_chat(self.client, self.status_key, self.base_url)
                     try:
                         response = await self.client.chat.completions.create(**kwargs)
                         self.limiter.on_success()

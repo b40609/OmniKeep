@@ -11,6 +11,7 @@ from typing import Any, Callable, Dict, List, Optional
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
 from app import app_settings
+from app import outbound
 from app.ai_status import redact
 from app.config import settings
 from app.embedding_profiles import model_dim
@@ -119,6 +120,7 @@ async def check_chat(base_url: str, key: str, model: str, secrets: Optional[List
     extra: Dict[str, Any] = {"models": [], "json_mode": None, "latency_ms": None}
     try:
         try:
+            await outbound.authorize_chat(client, "llm", base_url)
             page = await client.models.list()
             listed = [str(m.id).removeprefix("models/") for m in page.data]
             extra["models"] = listed[:300]
@@ -139,12 +141,14 @@ async def check_chat(base_url: str, key: str, model: str, secrets: Optional[List
         try:
             if not json_mode:
                 raise _NoJsonMode()
+            await outbound.authorize_chat(client, "llm", base_url)
             response = await client.chat.completions.create(
                 model=model, messages=messages, temperature=0, response_format={"type": "json_object"}, **more)
         except (_NoJsonMode, APIStatusError) as exc:
             if isinstance(exc, APIStatusError) and exc.status_code != 400:
                 raise
             used_json_mode = False  # response_format refused: plain request, then parse
+            await outbound.authorize_chat(client, "llm", base_url)
             response = await client.chat.completions.create(model=model, messages=messages, temperature=0, **more)
         extra["latency_ms"] = int((time.monotonic() - started) * 1000)
         extra["json_mode"] = used_json_mode
@@ -270,7 +274,7 @@ async def _check_connection_embeddings(conn, model: str) -> Dict[str, Any]:
         secrets = [conn.key] if conn.key else []
         try:
             async with public_http_client(timeout=TIMEOUT) as client:
-                resp = await client.post(f"{base_url}/embeddings",
+                resp = await outbound.post(client, "llm", f"{base_url}/embeddings",
                                          headers={"Authorization": f"Bearer {conn.key or 'dummy-key'}"},
                                          json={"input": "測試", "model": model, "dimensions": dim})
         except UnsafeURL:
@@ -304,7 +308,7 @@ async def _check_embeddings(values: Dict[str, Any]) -> Dict[str, Any]:
     dim = model_dim(model)
     try:
         async with public_http_client(timeout=TIMEOUT) as client:
-            resp = await client.post(
+            resp = await outbound.post(client, "llm",
                 f"{base_url.rstrip('/')}/embeddings",
                 headers={"Authorization": f"Bearer {key}"},
                 json={"input": "ping", "model": model, "dimensions": dim},
@@ -395,6 +399,8 @@ async def _ollama(method: str, url: str, **kwargs):
     """The operator's own local runner: plain httpx, like app.vector and app.brain."""
     import httpx
     async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as client:
+        if method == "POST":
+            return await outbound.post(client, "ollama", url, **kwargs)
         return await client.request(method, url, **kwargs)
 
 

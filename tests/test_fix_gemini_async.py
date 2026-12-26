@@ -58,6 +58,8 @@ def _install_fake_genai(monkeypatch, *, with_aio: bool, delay: float, calls: Lis
     class _Client:
         def __init__(self, api_key: str, **options):
             self.api_key = api_key
+            self._api_client = _types.SimpleNamespace(_http_options=_types.SimpleNamespace(
+                base_url=options["http_options"].kw["base_url"]))
             self.models = _SyncModels()
             if with_aio:
                 self.aio = _Aio()
@@ -113,7 +115,8 @@ def test_gemini_calls_do_not_block_event_loop(monkeypatch, with_aio):
         out["yt"] = await prov.analyze_youtube("https://youtu.be/abc", "describe")
         return out
 
-    out = asyncio.run(run())
+    from app import outbound
+    out = asyncio.run(outbound.run(outbound.Source("測試", draft=outbound.GEMINI), run))
 
     # With a 0.3s call and a 10ms ticker, a blocked loop yields ~1 tick; a
     # cooperative one yields on the order of 20+. Use a conservative bound.
@@ -145,7 +148,8 @@ def test_gemini_concurrent_calls_overlap(monkeypatch):
         await asyncio.gather(*(prov.generate_text(f"p{i}") for i in range(3)))
         return time.perf_counter() - t0
 
-    elapsed = asyncio.run(run())
+    from app import outbound
+    elapsed = asyncio.run(outbound.run(outbound.Source("測試", draft=outbound.GEMINI), run))
     assert elapsed < delay * 2.5, f"calls serialized on the loop: {elapsed:.2f}s"
     assert len(calls) == 3
 

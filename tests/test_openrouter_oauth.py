@@ -133,7 +133,7 @@ def test_edit_mode_updates_existing_openrouter_key_and_rejects_other_cards(monke
     )
 
     with TestClient(app) as client:
-        groq = client.post("/api/ai/connections", headers=HEADERS, json={
+        groq = client.post("/api/ai/connections", headers=HEADERS, json={"cloud_consent": True,
             "card": "groq", "key": "gsk-test-abcdefghijklmnop1111",
         }).json()["connection"]
         bad = client.post("/api/ai/oauth/openrouter/start", headers=HEADERS, json={
@@ -141,7 +141,7 @@ def test_edit_mode_updates_existing_openrouter_key_and_rejects_other_cards(monke
         })
         assert bad.status_code == 400
 
-        existing = client.post("/api/ai/connections", headers=HEADERS, json={
+        existing = client.post("/api/ai/connections", headers=HEADERS, json={"cloud_consent": True,
             "card": "openrouter", "key": OR_KEY, "label": "舊 OpenRouter",
         }).json()["connection"]
         assert existing["key_hint"] == "…9876"

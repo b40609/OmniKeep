@@ -121,17 +121,17 @@ def _patch_httpx_client(monkeypatch, transport, seen_kwargs=None):
 
 def test_auto_connect_wires_keyless_mirrors_only_free_keys_logs_out_and_never_leaks(monkeypatch, capsys):
     # Pre-seed free cards (groq, gemini comma-multi-key, cloudflare with account_id) + paid cards (vertex, openai, deepseek)
-    groq_conn = ai_connections.create({"card": "groq", "key": GROQ_SECRET}, slot="analysis")
+    groq_conn = ai_connections.create({"card": "groq", "key": GROQ_SECRET}, slot="analysis", cloud_consent=True)
     ai_connections.set_slots({"analysis": [{"connection_id": groq_conn.id, "model": "llama-3.3-70b-versatile"}]})
-    ai_connections.create({"card": "gemini", "key": f"{GEMINI_SECRET_1}, {GEMINI_SECRET_2}"})
+    ai_connections.create({"card": "gemini", "key": f"{GEMINI_SECRET_1}, {GEMINI_SECRET_2}"}, cloud_consent=True)
     ai_connections.create({
         "card": "cloudflare",
         "base_url": f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/ai/v1",
         "key": CF_TOKEN,
-    })
-    ai_connections.create({"card": "vertex", "key": VERTEX_SECRET})
-    ai_connections.create({"card": "openai", "key": OPENAI_SECRET})
-    ai_connections.create({"card": "deepseek", "key": DEEPSEEK_SECRET})
+    }, cloud_consent=True)
+    ai_connections.create({"card": "vertex", "key": VERTEX_SECRET}, cloud_consent=True)
+    ai_connections.create({"card": "openai", "key": OPENAI_SECRET}, cloud_consent=True)
+    ai_connections.create({"card": "deepseek", "key": DEEPSEEK_SECRET}, cloud_consent=True)
 
     transport, state = _make_fake_transport(desktop_mode=True)
     client_kwargs = []
@@ -185,7 +185,7 @@ def test_auto_connect_wires_keyless_mirrors_only_free_keys_logs_out_and_never_le
 
 
 def test_dry_run_is_strictly_zero_write_on_both_freellmapi_and_omnikeep(monkeypatch, capsys):
-    ai_connections.create({"card": "groq", "key": GROQ_SECRET})
+    ai_connections.create({"card": "groq", "key": GROQ_SECRET}, cloud_consent=True)
     before_conns = [(c.id, c.card, c.base_url, c.model) for c in ai_connections.list_connections()]
     before_slots = ai_connections.slots()
 
@@ -223,15 +223,15 @@ def test_rerun_preserves_custom_model_slot_override_slot_order_and_remote_freell
         "base_url": "http://192.168.1.50:3001/v1",
         "key": "freellmapi-remote-key-keep-me-1234",
         "model": "auto:fast",
-    })
-    groq_conn = ai_connections.create({"card": "groq", "key": GROQ_SECRET})
+    }, cloud_consent=True)
+    groq_conn = ai_connections.create({"card": "groq", "key": GROQ_SECRET}, cloud_consent=True)
     local_flm = ai_connections.create({
         "card": "freellmapi",
         "label": "My Local Gateway",
         "base_url": "http://127.0.0.1:31415/v1",
         "key": "freellmapi-old-local-key-0000",
         "model": "auto:smart",
-    })
+    }, cloud_consent=True)
     ai_connections.set_slots({
         "analysis": [
             {"connection_id": groq_conn.id, "model": "llama-3.3-70b-versatile"},
@@ -281,7 +281,7 @@ def test_remote_only_freellmapi_does_not_get_overwritten_when_connecting_local(m
         "base_url": "http://192.168.1.50:3001/v1",
         "key": "freellmapi-remote-key-keep-me-1234",
         "model": "auto:fast",
-    })
+    }, cloud_consent=True)
     transport, _ = _make_fake_transport(desktop_mode=True)
     _patch_httpx_client(monkeypatch, transport)
 
@@ -300,18 +300,18 @@ def test_cloudflare_bad_url_disabled_and_custom_relay_are_handled_safely(monkeyp
         "card": "cloudflare",
         "base_url": "https://api.cloudflare.com/client/v4/other/v1",
         "key": CF_TOKEN,
-    })
+    }, cloud_consent=True)
     # 2. Disabled groq -> skipped
-    ai_connections.create({"card": "groq", "key": GROQ_SECRET, "enabled": False})
+    ai_connections.create({"card": "groq", "key": GROQ_SECRET, "enabled": False}, cloud_consent=True)
     # 3. OpenRouter pointed at custom third-party relay -> skipped
     ai_connections.create({
         "card": "openrouter",
         "base_url": "https://relay.example.com/v1",
         "key": "sk-or-relay-secret-3333",
-    })
+    }, cloud_consent=True)
     # 4. Two enabled groq connections -> BOTH mirrored (dry-run & live consistent)
-    ai_connections.create({"card": "groq", "label": "Groq A", "key": GROQ_SECRET})
-    ai_connections.create({"card": "groq", "label": "Groq B", "key": GROQ_SECRET_2})
+    ai_connections.create({"card": "groq", "label": "Groq A", "key": GROQ_SECRET}, cloud_consent=True)
+    ai_connections.create({"card": "groq", "label": "Groq B", "key": GROQ_SECRET_2}, cloud_consent=True)
 
     transport, state = _make_fake_transport(desktop_mode=True)
     _patch_httpx_client(monkeypatch, transport)
@@ -331,7 +331,7 @@ def test_cloudflare_bad_url_disabled_and_custom_relay_are_handled_safely(monkeyp
 
 
 def test_providers_non_200_aborts_mirroring_and_already_configured_skips(monkeypatch):
-    ai_connections.create({"card": "groq", "key": GROQ_SECRET})
+    ai_connections.create({"card": "groq", "key": GROQ_SECRET}, cloud_consent=True)
 
     # Non-200 /api/keys/providers must abort mirroring instead of pushing duplicates
     transport_err, state_err = _make_fake_transport(desktop_mode=True, providers_status=500)
@@ -354,7 +354,7 @@ def test_providers_non_200_aborts_mirroring_and_already_configured_skips(monkeyp
 
 
 def test_invalid_slot_and_video_slot_fail_before_any_network_or_db_write(monkeypatch):
-    ai_connections.create({"card": "groq", "key": GROQ_SECRET})
+    ai_connections.create({"card": "groq", "key": GROQ_SECRET}, cloud_consent=True)
     transport, state = _make_fake_transport(desktop_mode=True)
     _patch_httpx_client(monkeypatch, transport)
 
@@ -371,7 +371,7 @@ def test_invalid_slot_and_video_slot_fail_before_any_network_or_db_write(monkeyp
 
 
 def test_append_empty_slot_no_keyless_short_key_mask_and_keyless_error(monkeypatch):
-    groq_conn = ai_connections.create({"card": "groq", "key": GROQ_SECRET}, slot="analysis")
+    groq_conn = ai_connections.create({"card": "groq", "key": GROQ_SECRET}, slot="analysis", cloud_consent=True)
     transport, state = _make_fake_transport(desktop_mode=True, unified_key="ab12", keyless_status=503)
     _patch_httpx_client(monkeypatch, transport)
 
