@@ -232,18 +232,18 @@ class OmniKitAdapter(EvaluatorAdapter):
         except asyncio.TimeoutError:
             proc.kill()
             await proc.communicate()
-            raise RuntimeError(f"OmniKit 評估逾時（超過 {int(timeout)} 秒）")
+            raise RuntimeError(f"工具評估逾時（超過 {int(timeout)} 秒）")
 
         stdout_s = stdout_b.decode("utf-8", errors="replace").strip()
         stderr_s = stderr_b.decode("utf-8", errors="replace").strip()
         if proc.returncode != 0:
-            raise RuntimeError(f"OmniKit CLI 結束碼 {proc.returncode}: {(stderr_s or stdout_s)[:300]}")
+            raise RuntimeError(f"評估器 CLI 結束碼 {proc.returncode}: {(stderr_s or stdout_s)[:300]}")
         try:
             parsed = json.loads(stdout_s)
         except Exception as exc:
-            raise RuntimeError(f"OmniKit CLI 未回傳合法 JSON: {exc}") from exc
+            raise RuntimeError(f"評估器 CLI 未回傳合法 JSON: {exc}") from exc
         if not isinstance(parsed, dict):
-            raise RuntimeError("OmniKit CLI 回傳格式不是 JSON 物件")
+            raise RuntimeError("評估器 CLI 回傳格式不是 JSON 物件")
         return parsed
 
     async def evaluate(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -251,7 +251,7 @@ class OmniKitAdapter(EvaluatorAdapter):
         safe_req = {**request, "max_layer": 1}
         result = await self._run_cli(self.eval_script, safe_req, self.timeout)
         if result.get("status") == "error":
-            raise RuntimeError(result.get("error") or "OmniKit 回報評估失敗")
+            raise RuntimeError(result.get("error") or "評估器回報失敗")
 
         l0 = result.get("layer0") or {}
         badge = str(result.get("security_badge") or "").strip()
@@ -403,7 +403,7 @@ class LocalLiteAdapter(EvaluatorAdapter):
                         "native_coverage": {
                             "covered": "none",
                             "by": [],
-                            "note": "目前以 OmniKeep 輕量模式評估（本機未連接 OmniKit 名冊）。",
+                            "note": "目前以 OmniKeep 輕量模式評估（本機未連接工具名冊）。",
                         },
                         "recommendation": rec,
                         "needs_user": True,
@@ -432,12 +432,12 @@ class LocalLiteAdapter(EvaluatorAdapter):
             "slots": ["general_agent_tool"],
             "scenarios": [user_note] if user_note else [],
             "summary": summary or f"已收錄候選工具 {tool_name}，待桌機檢視確認是否導入。",
-            "differences": "目前以輕量模式評估（未連接 OmniKit 個人工具名冊，略過現任工具自動比對）。",
+            "differences": "目前以輕量模式評估（未連接個人工具名冊，略過現任工具自動比對）。",
             "claims": claims,
             "native_coverage": {
                 "covered": "none",
                 "by": [],
-                "note": "未偵測到本機 OmniKit 名冊。",
+                "note": "未偵測到本機工具名冊。",
             },
             "recommendation": "deep_eval",
             "needs_user": True,
@@ -454,7 +454,7 @@ class LocalLiteAdapter(EvaluatorAdapter):
 
 
 def get_evaluator_adapter() -> EvaluatorAdapter:
-    """Select OmniKitAdapter when local OmniKit CLI scripts exist, else LocalLiteAdapter."""
+    """Select OmniKitAdapter when local evaluator CLI scripts exist, else LocalLiteAdapter."""
     repo = resolve_omnikit_repo()
     if repo:
         eval_script = _find_cli_script(repo, "eval_single.py")

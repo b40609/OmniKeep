@@ -116,7 +116,10 @@ def check_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         if key in raw:
             config[key] = raw[key]
     try:
-        config["connections"] = [int(c) for c in config["connections"]]
+        ids = config["connections"]
+        if not isinstance(ids, list) or not all(str(c).isdecimal() and int(c) > 0 for c in ids):
+            raise ValueError("invalid connection order")
+        config["connections"] = [int(c) for c in ids]
     except (TypeError, ValueError):
         logger.warning("llm_gateway.json: connections must be connection ids; using %s", DEFAULT_CONFIG["connections"])
         config["connections"] = list(DEFAULT_CONFIG["connections"])
@@ -124,7 +127,7 @@ def check_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     config["models"] = models or list(DEFAULT_CONFIG["models"])
     level = str(config.get("thinking_level") or "").lower()
     if level not in THINKING_LEVELS:
-        logger.warning("llm_gateway.json: thinking_level %r is below the owner's minimum; using high", level)
+        logger.warning("llm_gateway.json: unsupported thinking_level %r; using high", level)
         level = "high"
     config["thinking_level"] = level
     try:

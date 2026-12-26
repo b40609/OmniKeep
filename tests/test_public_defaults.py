@@ -54,6 +54,7 @@ def test_failure_windows(monkeypatch):
     for n in range(10):
         assert client.get("/api/items", headers={"X-Forwarded-For": str(n)}).status_code == 401
     assert client.get("/api/items").status_code == 429
+    assert client.get("/api/items", headers={"X-API-Key": settings.API_KEY}).status_code == 429
     for _ in range(5):
         assert client.post("/api/session/pair", json={"code": "bad"}).status_code == 400
     assert client.post("/api/session/pair", json={"code": "bad"}).status_code == 429
@@ -75,6 +76,8 @@ def test_experimental_routes_closed_but_backup_independent(tmp_path):
     gateway = TestClient(llm_gateway.create_app(config))
     assert not llm_gateway.load_config(config)["connections"]
     assert gateway.get("/v1/models").status_code == 404
+    for invalid in ("12", {"1": True}, [True], [0], [-1]):
+        assert not llm_gateway.check_config({"connections": invalid})["connections"]
     config.write_text('{"connections":[1]}', encoding="utf-8")
     assert gateway.get("/v1/models").status_code == 401
     assert gateway.post("/v1/chat/completions").status_code == 401
@@ -152,3 +155,26 @@ async def test_authenticated_post_never_reaches_analysis_or_reindex(monkeypatch)
     assert not refetch.candidates(datetime.now(timezone.utc))
     await reindex.reembed([row["id"]])
     send.assert_not_awaited()
+
+
+async def test_synthesis_and_taste_prompts_exclude_private_items(monkeypatch):
+    from app import mcp_server, providers
+    from app.database import get_recent_taste_signals, log_behavior_event, save_item
+
+    for status in ("private", "done"):
+        item_id = save_item({"url": "https://example.org/" + status, "analysis_status": status,
+                             "title_l1": "Orchid " + status, "source_type": "web"},
+                            capture="public" if status == "done" else "private")
+        for event in ("boost", "dampen"):
+            log_behavior_event(event, item_id=item_id)
+    signals = get_recent_taste_signals()
+    for group in ("positive_items", "negative_items"):
+        assert [item["title_l1"] for item in signals[group]] == ["Orchid done"]
+
+    provider = AsyncMock()
+    monkeypatch.setattr(providers, "get_provider", lambda slot: provider)
+    await mcp_server.ask_brain_synthesis("Orchid")
+    prompt = provider.generate_text.await_args.args[0]
+    assert "Orchid done" in prompt and "Orchid private" not in prompt
+    await mcp_server.ask_brain_synthesis("private")
+    provider.generate_text.assert_awaited_once()

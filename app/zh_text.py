@@ -55,7 +55,7 @@ _LATEX_CMD_MAP: List[tuple[re.Pattern[str], str]] = [
 ]
 # Inline `$...$` that genuinely holds a LaTeX command (`\cmd`):
 # - Must not start with a currency amount like `$5 ...`
-# - Must not span Windows drive paths (`C:\Users\...`)
+# - Must not span Windows drive paths.
 # - Bounded length (<= 80 chars) and must contain a recognized LaTeX command token (`\rightarrow`, `\rho`, etc.)
 _INLINE_LATEX_RE = re.compile(
     r"\$(?![\d.,]+(?:\s|/|，|。|,|$))([^$\n]{0,80}?\\(?:leftrightarrow|Rightarrow|Leftarrow|rightarrow|leftarrow|to|times|cdot|div|leq|le|geq|ge|neq|ne|approx|pm|infty|Delta|delta|rho|varepsilon|epsilon|alpha|beta|gamma|lambda|mu|sigma|pi|%)[^$\n]{0,80}?)\$"

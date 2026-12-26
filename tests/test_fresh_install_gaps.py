@@ -62,7 +62,7 @@ def test_install_ps1_builds_every_winget_command_in_one_place():
     # No second, hand-written argument list or command line that could miss the source.
     assert script.count("'install', '--id'") == 1
     assert "winget install --id" not in script
-    assert script.count("Invoke-Native 'winget' (Get-WingetArgs ") == 2
+    assert script.count("Invoke-Native 'winget' (Get-WingetArgs ") == 3
 
 
 # Windows PowerShell 5.1 and PowerShell 7, whichever is here: people run install.ps1 in either,

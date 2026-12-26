@@ -10,7 +10,7 @@ OmniKeep 安裝腳本（Windows）。
 可以重複執行：已完成的步驟會略過，不會覆寫既有的 .env 或資料庫。
 
 一行安裝（PowerShell；Windows PowerShell 5.1 與 PowerShell 7 都可以）：
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/b40609/OmniKeep/main/scripts/install.ps1).TrimStart([char]0xFEFF)))
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.ps1).TrimStart([char]0xFEFF)))
 
 這個檔案開頭有 UTF-8 BOM（Windows PowerShell 5.1 用 -File 執行時靠它讀中文）。
 一行安裝要先用 TrimStart 去掉它，否則 [scriptblock]::Create 會解析失敗。
@@ -41,7 +41,7 @@ watchdog 排程已存在、但指向別的資料夾時，改成指向這次的�
 param(
     [string]$InstallDir,
     [string]$Repo = 'https://github.com/b40609/OmniKeep.git',
-    [string]$Branch = 'main',
+    [string]$Branch = 'v1.6.1',
     [switch]$DryRun,
     [switch]$InstallPrereqs,
     [switch]$NoStart,
@@ -181,6 +181,21 @@ if ($prereq.Missing.Count -gt 0) {
 if ($prereq.Python) { Write-Note "Python $($prereq.Python.Version)：$($prereq.Python.Exe)" }
 if (Get-Command node -ErrorAction SilentlyContinue) { Write-Note "Node.js $((& node --version) 2>$null)" }
 
+$DenoId = 'DenoLand.Deno'
+if (Get-Command deno -ErrorAction SilentlyContinue) {
+    Write-Note "Deno：$((Get-Command deno).Source)"
+} elseif ($InstallPrereqs -and -not $DryRun -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    try {
+        Invoke-Native 'winget' (Get-WingetArgs $DenoId)
+        Update-SessionPath
+    } catch {
+        Write-Warn 'Deno 安裝失敗，部分 YouTube 影片可能讀不到。'
+    }
+} else {
+    Write-Warn '找不到 Deno，部分 YouTube 影片可能讀不到。一般網頁仍可收藏。'
+    Write-Note ('winget ' + ((Get-WingetArgs $DenoId) -join ' '))
+}
+
 # ffmpeg is not needed for links, only for videos: short videos, speech without subtitles and
 # text on long videos' frames need it (app/parsers/reel.py, transcript.py, screen.py).
 $FfmpegId = 'Gyan.FFmpeg'
@@ -214,7 +229,7 @@ $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
 Write-Step "取得程式碼：$InstallDir"
 if (Test-OmniKeepRepo $InstallDir) {
-    Write-Note '已經有 OmniKeep，略過 clone（不會自動更新；要更新請自己 git pull）。'
+    Write-Note '已經有 OmniKeep，略過 clone。請依 README 更新。'
 } elseif ((Test-Path $InstallDir) -and @(Get-ChildItem -Force $InstallDir).Count -gt 0) {
     throw "$InstallDir 已存在而且不是空的，也不是 OmniKeep。請換一個 -InstallDir。"
 } else {

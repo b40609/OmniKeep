@@ -10,6 +10,8 @@ BACKUP_DIR). Nothing is deleted: what gets replaced is moved into
 BACKUP_DIR/omnikeep-prerestore-<stamp>/.
 """
 import argparse
+from contextlib import closing
+import sqlite3
 from pathlib import Path
 import sys
 import zipfile
@@ -32,6 +34,23 @@ def _describe(path: Path) -> str:
     size = f"{path.stat().st_size / 1024:,.0f} KiB" if path.is_file() else "folder"
     made = f", made {info['created_at'][:19]} by {info['app_version']}" if info["created_at"] else ""
     return f"{path.name}  ({size}, format {info['format']}, {len(info['snapshots'])} snapshots{made})"
+
+
+def warn_if_key_mismatch() -> None:
+    from app import secret_box
+    from app.app_settings import META_FINGERPRINT
+
+    with closing(sqlite3.connect(Path(settings.DATABASE_PATH).as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'app_settings'").fetchone():
+            return
+        row = db.execute("SELECT value FROM app_settings WHERE key = ?", (META_FINGERPRINT,)).fetchone()
+    if row:
+        try:
+            matches = secret_box.fingerprint(create=False) == row[0]
+        except (OSError, secret_box.SecretUnavailable):
+            matches = False
+        if not matches:
+            print("WARNING: original master key missing or mismatched. Check it before starting OmniKeep.")
 
 
 def main() -> int:
@@ -78,6 +97,10 @@ def main() -> int:
           f"({result['snapshots_written']} written, the rest already identical).")
     if result["set_aside"]:
         print(f"The replaced files are in {result['set_aside']}; restore that folder to undo.")
+    print("Cross-machine restore: securely transfer the original omnikeep.secret.key separately "
+          "or provide the same master key via the environment. The ZIP excludes it. "
+          "Without it, saved connections cannot be decrypted.")
+    warn_if_key_mismatch()
     print("Start OmniKeep again when ready.")
     return 0
 

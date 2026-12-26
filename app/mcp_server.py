@@ -606,7 +606,7 @@ async def record_agent_decision(
     if not updated:
         return f"錯誤：找不到 ID 為「{item_id}」的收藏。"
 
-    sync_note = "已同步回寫 OmniKit" if writeback.get("synced") else f"已儲存於 OmniKeep（OmniKit 回寫：{writeback.get('reason', 'local')}）"
+    sync_note = "已同步回寫評估器" if writeback.get("synced") else f"已儲存於 OmniKeep（評估器回寫：{writeback.get('reason', 'local')}）"
     extra = f" · 觸發情境：{updated.get('trigger_when')}" if updated.get("trigger_when") else ""
     return (
         f"✅ 已記錄 [{item_id}] 評估決策為 `{updated.get('agent_status')}`（{updated.get('id')}）{extra}。\n"
@@ -726,11 +726,10 @@ async def dismiss_with_evidence(
 # ── 9. Ask Brain Synthesis Tool (Cross-Article Report) ───────────
 
 async def ask_brain_synthesis(topic: str, top_k: int = 5) -> str:
-    """
-    Cross-reference multiple items in your brain related to a topic and generate
-    a synthesized architectural comparison using AGNES 3.0's massive context window.
-    """
-    items = [i for i in get_items(query=topic, limit=min(top_k, 10)) if outbound.visible(i)]
+    """MCP read access alone does not grant AI access to private records."""
+    import asyncio
+    matches = await asyncio.to_thread(get_items, query=topic, limit=min(top_k, 10))
+    items = [item for item in matches if outbound.visible(item)]
     if not items:
         return f"OmniKeep 裡沒有和「{topic}」有關的收藏，沒辦法寫跨篇綜述。"
 
@@ -916,7 +915,7 @@ async def omnikeep_scan() -> str:
     """Setup step 1. Scan this machine and OmniKeep without reading personal content:
     CPU/RAM/GPU, OmniKeep version and whether its service runs, item and radar-source
     counts, AI settings in effect (keys only as configured + last four), local Ollama,
-    the last setup answers, OmniKit profile locations, and how many Chrome/Edge bookmarks
+    the last setup answers, optional evaluator profile locations, and how many Chrome/Edge bookmarks
     and GitHub stars exist (counts only). Ask only about what the scan cannot tell."""
     from app import setup_flow
     return await _setup_call(setup_flow.scan)

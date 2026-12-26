@@ -256,7 +256,7 @@ function tabCount(id: string): number {
               <span class="font-mono">{{ active.target_repo || '一般評估項目' }}</span>
               <div class="flex items-center gap-2">
                 <span class="rounded border border-hairline px-2 py-0.5 font-mono">
-                  {{ active.adapter === 'omnikit' ? 'OmniKit L0/L1' : '本機輕量評估' }}
+                  {{ active.adapter === 'omnikit' ? '外部評估器 L0/L1' : '本機輕量評估' }}
                 </span>
                 <span class="rounded border border-hairline px-2 py-0.5">
                   {{ AGENT_STATUS_LABELS[active.agent_status || 'needs_decision'] || active.agent_status }}

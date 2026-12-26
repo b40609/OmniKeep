@@ -7,14 +7,14 @@
 # 可以重複執行：已完成的步驟會略過，不會覆寫既有的 .env 或資料庫。
 #
 # 一行安裝：
-#   curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.sh | bash
 # 先看會做什麼：
 #   bash scripts/install.sh --dry-run
 #
 # 選項：
 #   --dir PATH        安裝位置。預設：從 repo 內執行時用這個 repo；否則 ~/OmniKeep
 #   --repo URL        git 來源（預設 https://github.com/b40609/OmniKeep.git）
-#   --branch NAME     分支（預設 main）
+#   --branch NAME     版本（預設 v1.6.1）
 #   --dry-run         只列出會做的事，不改任何東西
 #   --no-start        不啟動服務
 #   --no-service      不設定自動啟動（systemd／launchd）
@@ -24,7 +24,7 @@
 set -euo pipefail
 
 REPO="https://github.com/b40609/OmniKeep.git"
-BRANCH="main"
+BRANCH="v1.6.1"
 INSTALL_DIR=""
 DRY_RUN=0
 NO_START=0
@@ -110,6 +110,11 @@ if [ ${#MISSING[@]} -gt 0 ]; then
 fi
 [ -n "$BASE_PYTHON" ] && note "Python：$("$BASE_PYTHON" --version 2>&1)（$BASE_PYTHON）"
 command -v node >/dev/null 2>&1 && note "Node.js $(node --version)"
+if command -v deno >/dev/null 2>&1; then
+  note "Deno：$(command -v deno)"
+else
+  warn "找不到 Deno，部分 YouTube 影片可能讀不到。一般網頁仍可收藏。"
+fi
 # ffmpeg is not needed for links, only for videos: short videos, speech without subtitles and
 # text on long videos' frames need it (app/parsers/reel.py, transcript.py, screen.py).
 if command -v ffmpeg >/dev/null 2>&1; then
@@ -133,7 +138,7 @@ case "$INSTALL_DIR" in /*|[A-Za-z]:[\/]*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" 
 
 step "取得程式碼：$INSTALL_DIR"
 if is_omnikeep_repo "$INSTALL_DIR"; then
-  note "已經有 OmniKeep，略過 clone（不會自動更新；要更新請自己 git pull）。"
+  note "已經有 OmniKeep，略過 clone。請依 README 更新。"
 elif [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
   echo "$INSTALL_DIR 已存在而且不是空的，也不是 OmniKeep。請換一個 --dir。" >&2
   exit 1

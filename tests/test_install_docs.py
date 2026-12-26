@@ -17,7 +17,7 @@ README = ROOT / "README.md"
 INSTALL_PS1 = ROOT / "scripts" / "install.ps1"
 SKILL = ROOT / "skills" / "omnikeep-setup" / "SKILL.md"
 MCP_DOC = ROOT / "docs" / "mcp_integration.md"
-RAW_URL = "https://raw.githubusercontent.com/b40609/OmniKeep/main/scripts/install.ps1"
+RAW_URL = "https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.ps1"
 
 
 # ── Windows one-line install ────────────────────────────────────

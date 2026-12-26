@@ -39,7 +39,7 @@
   | fastembed `BAAI/bge-small-zh-v1.5` | 0.573 | 90 MB，最快 |
   | 本機雜湊（`local-hash-v1`，沒有任何向量服務時） | 0.047 | 等於只比對關鍵字 |
 
-  所以全新安裝、這台電腦又沒有 Ollama 時，語意搜尋預設用 OVHcloud 的 `Qwen3-Embedding-8B`（`app/ai_connections.py` 的 `_add_starters`）。超過每分鐘 2 次時，那一次查詢只比對關鍵字；沒拿到向量的收藏，背景回填下一輪會補上。設定 › AI ›「目前能用的功能」會寫明這個限制，裝 Ollama 就沒有。
+  所以全新安裝、這台電腦又沒有 Ollama 時，預設不自動連線任何第三方服務，僅使用本機關鍵字與雜湊索引（`local-hash-v1`）。若要啟用語意搜尋，可在初次精靈或「設定 › AI」閱讀第三方說明並勾選同意後，再手動加入 OVHcloud 的 `Qwen3-Embedding-8B`（或改裝本機 Ollama、自有金鑰服務）；OVHcloud 超過每分鐘 2 次時，該次查詢改以關鍵字比對，沒拿到向量的收藏會在背景回填下一輪補上。設定 › AI ›「目前能用的功能」會寫明這個限制，裝 Ollama 就沒有。
 
 ## 什麼時候需要處理
 

@@ -232,8 +232,9 @@ def _github_cli() -> Dict[str, Any]:
 
 
 def _omnikit_profiles() -> Dict[str, Any]:
-    """Where the user's OmniKit profiles are (design §8); the agent reads them itself."""
-    candidates = [os.environ.get("OMNIKIT_HOME"), Path.home() / "Desktop" / "OmniKit", Path.home() / "OmniKit"]
+    """Where the user's evaluator profiles are (design §8); the agent reads them itself."""
+    from app.eval.adapter import resolve_omnikit_repo
+    candidates = [os.environ.get("OMNIKIT_HOME"), resolve_omnikit_repo()]
     for root in (Path(c) for c in candidates if c):
         profiles_dir = root / "data" / "profiles"
         if profiles_dir.is_dir():
