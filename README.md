@@ -40,35 +40,31 @@
 
 ### 1. 安裝
 
-對 Claude Code、Codex 或 Antigravity 說：
+不需要 agent。以下指令固定使用 v1.6.1，待該標籤發佈後才可從遠端安裝。審查草稿時請在已取出的程式碼目錄執行本機安裝腳本。
 
-> 幫我安裝 OmniKeep：https://github.com/b40609/OmniKeep
-
-agent 會照 [`skills/omnikeep-setup`](skills/omnikeep-setup/SKILL.md) 安裝，再帶你接上 AI、接上 Telegram、丟第一個連結。金鑰與機器人權杖一律在 OmniKeep 的設定頁自己貼，不經過聊天。
-
-也可以自己執行安裝腳本：
+本次只在 Windows 全新資料夾驗證。macOS 和 Linux 的腳本保留供試用，未經實機驗證。
 
 ```powershell
 # Windows（Windows PowerShell 5.1 或 PowerShell 7）
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/b40609/OmniKeep/main/scripts/install.ps1).TrimStart([char]0xFEFF)))
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.ps1).TrimStart([char]0xFEFF)))
 ```
 
 ```bash
 # macOS、Linux
-curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.sh | bash
 ```
 
-需要 git、Python 3.12+、Node.js 20.19+ 或 22.12+。短影音與影片的畫面、聲音另外要 ffmpeg（沒有也能收網頁連結；安裝腳本會檢查，Windows 加 `-InstallPrereqs` 時用 winget 一起裝）。腳本做了什麼、怎麼移除，見[安裝細節](#安裝腳本做了什麼)。
+影片來源另需 Deno 處理部分 YouTube 驗證。Windows 使用 `-InstallPrereqs` 會嘗試補裝。需要 git、Python 3.12+、Node.js 20.19+ 或 22.12+。短影音與影片的畫面、聲音另外要 ffmpeg（沒有也能收網頁連結；安裝腳本會檢查，Windows 加 `-InstallPrereqs` 時用 winget 一起裝）。腳本做了什麼、怎麼移除，見[安裝細節](#安裝腳本做了什麼)。
 
 ### 2. 打開
 
 在這台電腦用瀏覽器打開 `http://127.0.0.1:5000`，會直接進主畫面，不用登入。
 
-第一次打開會出現「歡迎使用 OmniKeep」，共三步：AI 已接好 → 接上 Telegram → 丟第一個連結。安裝後會自動接上不用註冊的免費 AI 服務，第一步列出目前能用的功能與各自的程度，想更好再到「設定 › AI」升級；Telegram 可以略過，之後再到「設定」補。
+第一次打開若沒有設定 AI，可以選「先不接 AI」，再略過 Telegram，直接新增連結、用關鍵字搜尋。新安裝不會自動接上免註冊的第三方 AI，也不會自動把查詢交給這些服務做向量搜尋。擷取連結仍需連線到來源網站。
 
-一個 AI 都沒接上時（例如安裝時沒有網路），改成首次設定的四步：選 AI 服務 → 連線與測試 → 接上 Telegram → 完成。服務清單預設只列不用註冊或不用金鑰的幾個，其餘按「顯示全部」。
+若選免註冊服務，請先閱讀供應商說明並勾選同意，再測試、儲存。啟用後，新收藏與先前等待分析的內容都可能傳給該服務，包括網址、文字與影像。供應商可能保留資料或用於訓練。移除連線無法收回已送出的資料。
 
-**還沒接上 AI 也能收藏。** 這時貼進來的連結會存下標題、網址、封面與擷取到的正文，卡片標示「尚未分析」。之後到「設定 › AI」接上 AI 連線，會在背景自動補分析；也可以打開那則收藏按「現在分析」。
+新資料庫預設開啟「設定 › 一般 › 保護個人資料與登入內容」。雲端分析不會附上背景與硬體。使用登入資訊擷取，或由瀏覽器提供標題、描述的內容會存為本機收藏，略過自動分析與向量重建。舊資料庫保留原有連線、順序及外送行為，可自行開啟保護。
 
 ### 3. 接上 Telegram
 
@@ -80,32 +76,24 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/main/scripts/instal
 
 ### 4. 丟第一個連結
 
-- 在 Telegram 把連結傳給機器人，處理完它會回一張有摘要的卡片。
+- 已接上 Telegram 時也可以把連結傳給機器人。摘要需要 AI 連線。
 - 或在 OmniKeep 按頂部的「新增」（快捷鍵 `N`），把連結貼上。
 
 之後要找，用頂部的搜尋框：搜尋、提問、篩選都在這一個框。
 
 ### 更新到新版
 
-對 agent 說：
+Windows 的 Git 安裝可在停止該份服務、確定 watchdog 不會重啟它後，從安裝目錄執行下列指令。腳本不會停止其他程序、調整排程或啟動正式連接埠。
 
-> 幫我更新 OmniKeep，照 https://github.com/b40609/OmniKeep 的 README「更新到新版」一節
+```powershell
+.\scripts\update.ps1
+```
 
-（2026-11-12 之後安裝的，說「更新 OmniKeep」就夠了；更早的 Skill 還沒有這一段，所以要附上這個網址。）
+預設選 origin 最新的正式版本標籤，也能用 `-Version v1.6.1` 指定。只接受目前版本的後繼提交。工作區有未保存的改動、資料庫仍由工作程序使用，或找不到版本時會停止。
 
-agent 會照 [`skills/omnikeep-setup`](skills/omnikeep-setup/SKILL.md) 的「更新」一節做。想自己來，在 OmniKeep 資料夾依序：
+腳本先建立並檢查本機備份，再切換版本、安裝依賴、建置前端，用獨立程序驗證 /health 與提交編號。失敗時嘗試回到原提交並重建，若已開始執行資料庫遷移也會從備份回復資料庫。相依套件仍須能下載，請保留畫面列出的備份和原提交。確認結果後再啟動服務。
 
-1. `git status --short` 確認沒有自己改過的檔案。
-2. 先備份資料庫：`.venv` 的 Python 執行 `-c "from app.backup import snapshot_archive; print(snapshot_archive('preupdate'))"`（Windows 是 `.venv\Scripts\python.exe`，macOS、Linux 是 `.venv/bin/python`）。
-3. `git pull --ff-only`。
-4. 重跑安裝腳本：Windows `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1`，macOS、Linux `bash scripts/install.sh`。會更新依賴、重建前端、更新 Skill，不會動 `.env` 與資料。
-5. 重啟服務（服務已在跑時，安裝腳本不會重啟它）：
-   - Windows：結束這個資料夾的 `run.py` 行程，再 `Start-ScheduledTask -TaskName 'OmniKeep Watchdog'`。
-   - Linux：`systemctl --user restart omnikeep`。
-   - macOS：`launchctl kickstart -k gui/$(id -u)/com.omnikeep.server`。
-6. 打開 `http://127.0.0.1:5000/health` 看到 `healthy` 就完成。資料庫結構的變更會在啟動時自動套用。已經開著的 OmniKeep 分頁要重新整理。
-
----
+搬機需另以安全方式轉移資料庫旁的主金鑰檔，或提供同一把環境金鑰。ZIP 不含主金鑰。啟用消化爐者也請保留去重帳本，升級會在本機另存副本。詳細步驟見 [備份與還原](docs/backup_restore.md)。
 
 ## 它能做什麼
 
@@ -137,7 +125,7 @@ agent 會照 [`skills/omnikeep-setup`](skills/omnikeep-setup/SKILL.md) 的「更
 - **自動備份**：每天自動備份一次，支援本機多份輪替、雲端同步（rclone：Google Drive／Dropbox／S3）以及私有 Git 儲存庫自動提交。資料庫與 HTML 快照一起備份，用 `scripts/restore_backup.py` 還原，見 [備份與還原](docs/backup_restore.md)。
 
 ### 6. 實驗功能：探索與專案監看
-這些功能還在、可以開，但介面與行為還會改。新安裝預設關閉，在 設定 › 實驗功能 開啟。
+這些功能還在、可以開，但介面與行為還會改。新安裝預設關閉，在 設定 › 實驗功能 開啟。關閉專案監看或待決評估時，相關 API 也會拒絕請求。備份不受影響。獨立 LLM Gateway 必須先指定可用連線，預設沒有連線。
 - **探索**：定時檢查你加的探索來源（RSS、YouTube 頻道、GitHub 專案、Google News 關鍵字、網頁變動），每輪只挑分數最高的幾篇做 AI 分析，再整理成精選。開啟實驗功能後，在「探索設定」的「排程與通知」分頁啟用並設定間隔。
 - **通知**：預設不通知；可以改成每日精選，或只在分數到門檻時通知。
 - **逐則篩選**：一則一則決定要不要留。喜歡、不喜歡會調整標籤的權重（14 天半衰期），影響之後的排序。
@@ -256,7 +244,7 @@ claude plugin install omnikeep@omnikeep
 安裝腳本可以重複執行，已完成的步驟會略過：
 
 1. 檢查 git、Python 3.12+、Node.js 20.19+ 或 22.12+（Windows 加 `-InstallPrereqs` 會用 winget 補裝）。
-2. clone 到 `~/OmniKeep`（從 repo 內執行時就用這個 repo），建立 `.venv` 並安裝依賴。
+2. 取得固定版本到 `~/OmniKeep`（從 repo 內執行時就用這個 repo），建立 `.venv` 並安裝依賴。
 3. 沒有 `.env` 時用 `scripts/bootstrap_env.py` 產生，存取金鑰隨機產生、不會顯示。只在這台電腦上用的話，不需要知道這把金鑰。
 4. 建置前端（`npm ci`、`npm run build`），啟動服務並設定自動重啟：Windows 是排程工作「OmniKeep Watchdog」（每分鐘檢查、登入時啟動），Linux 是 systemd 使用者服務，macOS 是 launchd。健康檢查用的埠讀 `.env` 的 `PORT`，沒有設定就是 5000。
 5. 用 `scripts/register_agents.py` 把 stdio MCP 與 `omnikeep-setup` Skill 註冊到這台電腦的 Claude Code（`claude mcp add -s user`）、Codex（`codex mcp add`）、Antigravity（`~/.gemini/config/mcp_config.json`）。agent 的設定檔裡不放任何金鑰；已經有別的 `omnikeep` 設定時不覆蓋，要加 `--force`。這台電腦一個 agent 都沒有時略過這一步，安裝照樣完成，網頁可以直接用；之後裝了 agent 再執行一次 `scripts/register_agents.py` 就好。
