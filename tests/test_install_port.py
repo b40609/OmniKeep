@@ -1,6 +1,7 @@
 """Only use a listener owned by this test, never the default service."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -81,10 +82,13 @@ def test_busy_port_stops_before_setup(listener, isolated_runtime, shell):
     assert subprocess.run([sys.executable, str(helper), "health", port, "a" * 40]).returncode == 0
 
 
-def test_port_precedence():
-    assert choose_port("", None) == configured_port([]) == 5000
+def test_port_precedence(isolated_runtime, monkeypatch):
+    monkeypatch.delenv("PORT", raising=False)
+    fixture = isolated_runtime / "port.ini"
+    assert choose_port("", configured_port(fixture)) == 5000
     assert choose_port("51827", None) == 51827
-    saved = configured_port(['PORT = "51992" # local'])
+    fixture.write_text('PORT = "51992" # local', encoding="utf-8")
+    saved = configured_port(fixture)
     assert choose_port("", saved) == choose_port("51992", saved) == 51992
     with pytest.raises(ValueError, match="unchanged"):
         choose_port("51827", saved)
@@ -121,3 +125,54 @@ def test_completion_requires_verified_start_and_respects_registration_choice():
     assert "exit 1" in sh.split("90 秒內", 1)[1].split("安裝完成。", 1)[0]
     assert ps.index("if ($NoRegister) { return }") < ps.index("下一步：開一個新的 agent")
     assert sh.index('if [ "$NO_REGISTER" -eq 1 ]; then exit 0; fi') < sh.index("下一步：開一個新的 agent")
+
+
+@pytest.mark.parametrize(("source", "inherited", "expected"), [
+    ("", None, 5000),
+    ("", "51994", 51994),
+    ("PORT=51992\nPORT=51993", None, 51993),
+    ("export PORT=51993", None, 51993),
+    ("PORT=51993", "51994", 51994),
+])
+def test_watchdog_matches_settings(source, inherited, expected, isolated_runtime, monkeypatch):
+    from app.config import Settings
+
+    fixture = isolated_runtime / "ports.ini"
+    fixture.write_text(source, encoding="utf-8")
+    monkeypatch.delenv("PORT", raising=False)
+    if inherited:
+        monkeypatch.setenv("PORT", inherited)
+    monkeypatch.setitem(Settings.model_config, "env_file", fixture)
+    assert Settings().PORT == expected
+    assert configured_port(fixture) == expected
+    script = (ROOT / "scripts/watchdog.ps1").read_text(encoding="utf-8")
+    assert "$env:PORT =" not in script
+    if sys.platform == "win32":
+        function = script[script.index("function Get-ServicePort"):script.index("function Get-ServiceHost")]
+        url = next(line for line in script.splitlines() if line.startswith("$healthUrl ="))
+        command = (function + '\n$pythonExe = $env:TEST_PYTHON\n$portTool = $env:TEST_TOOL\n'
+                   '$port = Get-ServicePort $env:TEST_CONFIG\n' + url + '\nWrite-Output $healthUrl')
+        env = dict(os.environ, TEST_PYTHON=sys.executable, TEST_CONFIG=str(fixture),
+                   TEST_TOOL=str(ROOT / "scripts/install_port.py"))
+        result = subprocess.check_output(["powershell", "-NoProfile", "-Command", command],
+                                         env=env, text=True, timeout=20)
+        assert result.strip() == f"http://127.0.0.1:{expected}/health"
+
+
+def test_invalid_saved_port_stops_without_fallback(isolated_runtime, monkeypatch):
+    monkeypatch.delenv("PORT", raising=False)
+    fixture = isolated_runtime / "ports.ini"
+    fixture.write_text("PORT=invalid", encoding="utf-8")
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/install_port.py"), "resolve",
+                             str(fixture)], capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and not result.stdout
+    assert "Cannot determine PORT" in result.stderr
+    assert fixture.read_text(encoding="utf-8") == "PORT=invalid"
+
+
+def test_shell_uses_resolved_port_and_quotes_service_paths():
+    script = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+    assert 'ExecStart="$VENV_PYTHON" -B "$INSTALL_DIR/run.py"' in script
+    assert 'health "$SERVICE_PORT" "$EXPECTED_COMMIT"' in script
+    assert '127.0.0.1:$SERVICE_PORT/health' in script
+    assert 'UnsetEnvironment=PORT' not in script

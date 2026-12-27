@@ -148,29 +148,33 @@ else
 fi
 
 PORT_TOOL="$INSTALL_DIR/scripts/install_port.py"
-PORT="${REQUESTED_PORT:-5000}"
+SERVICE_PORT="${REQUESTED_PORT:-5000}"
 if [ "$DRY_RUN" -eq 0 ]; then
   if [ ! -f "$PORT_TOOL" ]; then warn "缺少埠檢查工具，請依 README 更新舊版。"; exit 1; fi
   status=0
-  PORT="$("$BASE_PYTHON" "$PORT_TOOL" check "$REQUESTED_PORT")" || status=$?
-  if [ "$status" -eq 2 ] && [ -n "$PORT" ]; then
+  resolver="$BASE_PYTHON"
+  if [ -f "$INSTALL_DIR/.env" ] && [ -x "$INSTALL_DIR/.venv/bin/python" ]; then
+    resolver="$INSTALL_DIR/.venv/bin/python"
+  fi
+  SERVICE_PORT="$("$resolver" "$PORT_TOOL" check "$REQUESTED_PORT")" || status=$?
+  if [ "$status" -eq 2 ] && [ -n "$SERVICE_PORT" ]; then
     if [ -f "$INSTALL_DIR/.env" ]; then
-      warn "埠 $PORT 已占用或不可用。保留既有設定，先確認原服務：curl -fsS http://127.0.0.1:$PORT/health"
+      warn "埠 $SERVICE_PORT 已占用或不可用。保留既有設定，先確認原服務：curl -fsS http://127.0.0.1:$SERVICE_PORT/health"
     else
       other=51827
-      if [ "$PORT" = 51827 ]; then other=51828; fi
+      if [ "$SERVICE_PORT" = 51827 ]; then other=51828; fi
       retry=""
       if [ "$NO_REGISTER" -eq 1 ]; then retry="$retry --no-register"; fi
       if [ "$NO_SERVICE" -eq 1 ]; then retry="$retry --no-service"; fi
       if [ "$NO_START" -eq 1 ]; then retry="$retry --no-start"; fi
-      printf '埠 %s 已占用或不可用，未停止任何服務。請改用空閒埠：\nbash %q --port %s%s\n' "$PORT" "$INSTALL_DIR/scripts/install.sh" "$other" "$retry"
+      printf '埠 %s 已占用或不可用，未停止任何服務。請改用空閒埠：\nbash %q --port %s%s\n' "$SERVICE_PORT" "$INSTALL_DIR/scripts/install.sh" "$other" "$retry"
     fi
     exit 1
   fi
   if [ "$status" -ne 0 ]; then exit 1; fi
   if [ "$NO_START" -eq 0 ]; then EXPECTED_COMMIT="$(git -C "$INSTALL_DIR" rev-parse HEAD)"; fi
 fi
-HEALTH_URL="http://127.0.0.1:$PORT/health"
+HEALTH_URL="http://127.0.0.1:$SERVICE_PORT/health"
 
 VENV_PYTHON="$INSTALL_DIR/.venv/bin/python"
 
@@ -202,7 +206,7 @@ if [ -f "$INSTALL_DIR/.env" ]; then
   ENV_EXISTED=1
   note ".env 已存在，不覆寫。"
 else
-  act "python scripts/bootstrap_env.py" "$VENV_PYTHON" "$INSTALL_DIR/scripts/bootstrap_env.py" --project-dir "$INSTALL_DIR" --port "$PORT"
+  act "python scripts/bootstrap_env.py" "$VENV_PYTHON" "$INSTALL_DIR/scripts/bootstrap_env.py" --project-dir "$INSTALL_DIR" --port "$SERVICE_PORT"
 fi
 
 # ── 5. 前端 ──────────────────────────────────────────────────────
@@ -232,7 +236,7 @@ elif [ "$(uname -s)" = "Darwin" ]; then
 <dict>
   <key>Label</key><string>com.omnikeep.server</string>
   <key>ProgramArguments</key>
-  <array><string>/usr/bin/env</string><string>-u</string><string>PORT</string><string>$VENV_PYTHON</string><string>-B</string><string>$INSTALL_DIR/run.py</string></array>
+  <array><string>$VENV_PYTHON</string><string>-B</string><string>$INSTALL_DIR/run.py</string></array>
   <key>WorkingDirectory</key><string>$INSTALL_DIR</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -259,9 +263,8 @@ Description=OmniKeep
 After=network-online.target
 
 [Service]
-UnsetEnvironment=PORT
 WorkingDirectory=$INSTALL_DIR
-ExecStart=$VENV_PYTHON -B $INSTALL_DIR/run.py
+ExecStart="$VENV_PYTHON" -B "$INSTALL_DIR/run.py"
 Restart=always
 RestartSec=10
 
@@ -284,12 +287,12 @@ fi
 # ── 7. 啟動 ──────────────────────────────────────────────────────
 
 healthy() {
-  "$VENV_PYTHON" "$PORT_TOOL" health "$PORT" "$EXPECTED_COMMIT"
+  "$VENV_PYTHON" "$PORT_TOOL" health "$SERVICE_PORT" "$EXPECTED_COMMIT"
 }
 
 start_nohup() {
   mkdir -p "$LOG_DIR"
-  (cd "$INSTALL_DIR" && PORT="$PORT" nohup "$VENV_PYTHON" -B run.py >>"$LOG_DIR/service.stdout.log" 2>>"$LOG_DIR/service.stderr.log" &)
+  (cd "$INSTALL_DIR" && PORT="$SERVICE_PORT" nohup "$VENV_PYTHON" -B run.py >>"$LOG_DIR/service.stdout.log" 2>>"$LOG_DIR/service.stderr.log" &)
 }
 
 SERVICE_UP=0
@@ -310,7 +313,7 @@ else
     done
     if [ "$ok" -eq 1 ]; then
       SERVICE_UP=1
-      note "OmniKeep 已啟動：http://127.0.0.1:$PORT"
+      note "OmniKeep 已啟動：http://127.0.0.1:$SERVICE_PORT"
     else
       warn "90 秒內沒等到 $HEALTH_URL 回應。看 $LOG_DIR 的 service.stderr.log。請核對 service、status 和 commit。"
       exit 1
@@ -360,10 +363,10 @@ else
     echo "檔案已備妥，已略過啟動及健康檢查。"
   fi
   if [ "$SERVICE_UP" -eq 1 ] && [ "$ENV_EXISTED" -eq 0 ]; then
-    echo "在這台電腦用瀏覽器打開 http://127.0.0.1:$PORT 就能直接使用，不用登入。"
+    echo "在這台電腦用瀏覽器打開 http://127.0.0.1:$SERVICE_PORT 就能直接使用，不用登入。"
   elif [ "$SERVICE_UP" -eq 1 ]; then
     # An older .env may still say LOCAL_AUTO_LOGIN=false, which keeps the login page.
-    echo "在這台電腦用瀏覽器打開 http://127.0.0.1:$PORT 就能使用，預設不用登入。"
+    echo "在這台電腦用瀏覽器打開 http://127.0.0.1:$SERVICE_PORT 就能使用，預設不用登入。"
     echo "看到登入頁的話（例如 .env 裡寫了 LOCAL_AUTO_LOGIN=false），輸入 .env 的 API_KEY。"
   fi
   if [ "$NO_REGISTER" -eq 1 ]; then exit 0; fi

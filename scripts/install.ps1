@@ -11,6 +11,8 @@ OmniKeep 安裝腳本（Windows）。
 
 一行安裝（PowerShell；Windows PowerShell 5.1 與 PowerShell 7 都可以）：
   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.ps1).TrimStart([char]0xFEFF)))
+指定連接埠：
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.ps1).TrimStart([char]0xFEFF))) -Port 51827
 
 這個檔案開頭有 UTF-8 BOM（Windows PowerShell 5.1 用 -File 執行時靠它讀中文）。
 一行安裝要先用 TrimStart 去掉它，否則 [scriptblock]::Create 會解析失敗。
@@ -246,7 +248,9 @@ function Get-ServicePort {
     $options = @($portTool, 'check')
     if ($Port) { $options += "$Port" }
     if (-not (Test-Path $portTool -PathType Leaf)) { throw "這份安裝缺少埠檢查工具，請依 README 更新舊版。" }
-    $chosen = & $prereq.Python.Exe @options
+    $resolver = Join-Path $InstallDir '.venv\Scripts\python.exe'
+    if (-not $envExisted -or -not (Test-Path $resolver -PathType Leaf)) { $resolver = $prereq.Python.Exe }
+    $chosen = & $resolver @options
     if ($LASTEXITCODE -eq 2 -and $chosen) {
         if ($envExisted) { throw "埠 $chosen 已占用或不可用。保留既有設定，先確認原服務，請勿重複安裝。檢查：Get-NetTCPConnection -LocalPort $chosen" }
         $other = if ($chosen -eq 51827) { 51828 } else { 51827 }

@@ -90,15 +90,29 @@ npm.cmd --prefix frontend run build
 curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.sh | bash
 ```
 
-**一行安裝指定連接埠**：預設 5000。若已有人使用，安裝會停止，請直接複製畫面給的重試指令，不要關掉其他服務。若事先知道要用 51827，Windows 在上方指令最後加上 ` -Port 51827`，Mac、Linux 把最後的 `| bash` 換成 `| bash -s -- --port 51827`。Mac、Linux 先用 `git --version`、`python3 --version`、`node --version`、`npm --version` 確認工具，Linux 另需 venv。
+**不用先查 5000 有沒有人用。** 第一次用一行安裝時，如果預設的 5000 已被占用，安裝程式會自動停下來，照貼畫面給的換埠指令就好，不用關掉其他服務。Mac、Linux 請先用 `git --version`、`python3 --version`、`node --version`、`npm --version` 確認工具，Linux 另需 venv。
 
-第一次安裝會記住選定的埠。已有設定時會沿用原埠，指定不同的埠會停止，不覆寫設定。已有服務在跑，請先確認原安裝，不要重裝。請勿用一行安裝升級。若啟動驗證失敗，請檢查畫面提示的日誌，不要把能開啟的其他網頁當成安裝成功。
+想直接改用 51827，也可以選以下一行，與上面的預設安裝擇一即可。
+
+Windows（PowerShell）
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.ps1).TrimStart([char]0xFEFF))) -Port 51827
+```
+
+Mac、Linux（終端機）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.sh | bash -s -- --port 51827
+```
+
+**什麼時候可以重跑？** 第一次下載或安裝中斷，先排除錯誤，確認這份服務沒有在跑，再重跑同一版安裝腳本。若已有設定，安裝程式會保留原埠，不會用換埠參數覆寫。已有服務在跑就先確認原安裝。若要升級已有的版本，先備份，再依下方「更新到新版」使用更新腳本或手動更新。重跑安裝不會切換版本。
 
 影片來源另需 Deno 處理部分 YouTube 驗證。Windows 使用 `-InstallPrereqs` 會嘗試補裝。工具版本同上。短影音與影片的畫面、聲音另外要 ffmpeg（沒有也能收網頁連結；安裝腳本會檢查，Windows 加 `-InstallPrereqs` 時用 winget 一起裝）。腳本做了什麼、怎麼移除，見[安裝細節](#安裝腳本做了什麼)。
 
 ### 2. 打開
 
-一行安裝請使用驗證成功後顯示的網址。手動安裝預設是 `http://127.0.0.1:5000`，換埠後請改用指定的埠。在網址後加 `/health`，確認 service 是 OmniKeep、status 是 healthy，且 commit 與在安裝目錄執行 `git rev-parse HEAD` 相同。對不上先停。新裝在本機預設不用登入。
+一行安裝請使用驗證成功後顯示的網址。手動安裝預設是 `http://127.0.0.1:5000`，換埠後請改用指定的埠。在網址後加 `/health`，確認 service 是 OmniKeep、status 是 healthy，再核對 commit。手動啟動時，請保留原視窗，另開 PowerShell 或終端機，切到安裝資料夾（有 `run.py` 的那一層），執行 `git rev-parse HEAD`，確認整串編號和 commit 一樣。對不上先停。新裝在本機預設不用登入。
 
 第一次打開若沒有設定 AI，可以選「先不接 AI」，再略過 Telegram，直接新增連結、用關鍵字搜尋。新安裝不會自動接上免註冊的第三方 AI，也不會自動把查詢交給這些服務做向量搜尋。擷取連結仍需連線到來源網站。
 
@@ -244,7 +258,7 @@ AI 連線在「設定 › AI」管理，分成兩層：
 
 ## 登入與其他裝置
 
-- **這台電腦**：在執行 OmniKeep 的電腦上用瀏覽器打開 `http://127.0.0.1:5000`，直接進主畫面，不用輸入存取金鑰。
+- **這台電腦**：在執行 OmniKeep 的電腦上用瀏覽器打開安裝完成時顯示的網址，直接進主畫面，不用輸入存取金鑰。
 - **其他裝置**（手機、別台電腦，經 Tailscale 或任何反向代理連進來）：要輸入存取金鑰，或一次性配對碼。配對碼在已經登入的 OmniKeep 的「設定 › 收錄管道 ›「手機登入」」產生（QR code 或 8 碼，5 分鐘內有效、只能用一次）。連線方式見 [Tailscale 部署](docs/tailscale_pwa_deploy.md)。
 - **關掉免登入**：「設定 › 進階 ›「這台電腦免登入」」預設是開的。關掉之後，這台電腦也要輸入存取金鑰或配對碼。
 - **舊安裝**：`.env` 裡已經寫了 `LOCAL_AUTO_LOGIN=false` 的，行為不變，這台電腦一樣要登入。
@@ -294,7 +308,7 @@ claude plugin install omnikeep@omnikeep
 1. 檢查 git、Python 3.12+、Node.js 22.x ≥ 22.22.2、24.x ≥ 24.15.0 或 26 以上（Windows 加 `-InstallPrereqs` 會用 winget 補裝）。
 2. 取得固定版本到 `~/OmniKeep`（從 repo 內執行時就用這個 repo），建立 `.venv` 並安裝依賴。
 3. 沒有 `.env` 時用 `scripts/bootstrap_env.py` 產生，存取金鑰隨機產生、不會顯示。只在這台電腦上用的話，不需要知道這把金鑰。
-4. 建置前端（`npm ci`、`npm run build`），啟動服務並設定自動重啟：Windows 是排程工作「OmniKeep Watchdog」（每分鐘檢查、登入時啟動），Linux 是 systemd 使用者服務，macOS 是 launchd。健康檢查用的埠讀 `.env` 的 `PORT`，沒有設定就是 5000。
+4. 建置前端（`npm ci`、`npm run build`），啟動服務並設定自動重啟：Windows 是排程工作「OmniKeep Watchdog」（每分鐘檢查、登入時啟動），Linux 是 systemd 使用者服務，macOS 是 launchd。健康檢查和程式使用同一個埠。啟動環境的 `PORT` 優先，其次是設定檔的 `PORT`（可用 `export`，重複時取最後一筆），兩者都沒有才用 5000。
 5. 用 `scripts/register_agents.py` 把 stdio MCP 與 `omnikeep-setup` Skill 註冊到這台電腦的 Claude Code（`claude mcp add -s user`）、Codex（`codex mcp add`）、Antigravity（`~/.gemini/config/mcp_config.json`）。agent 的設定檔裡不放任何金鑰；已經有別的 `omnikeep` 設定時不覆蓋，要加 `--force`。這台電腦一個 agent 都沒有時略過這一步，安裝照樣完成，網頁可以直接用；之後裝了 agent 再執行一次 `scripts/register_agents.py` 就好。
 
 想先看會做什麼：Windows 加 `-DryRun`，macOS、Linux 加 `--dry-run`；`python scripts/register_agents.py --dry-run` 只看註冊的部分。
@@ -410,7 +424,7 @@ cd ..
 ```bash
 python run.py
 ```
-- **網頁介面**：在這台電腦用瀏覽器打開 `http://127.0.0.1:5000`，直接進主畫面，不用輸入存取金鑰。服務預設只綁定 `HOST=127.0.0.1`；要給其他裝置用，見[安全注意事項](#安全注意事項)。
+- **網頁介面**：在這台電腦用瀏覽器打開安裝完成時顯示的網址，直接進主畫面，不用輸入存取金鑰。服務預設只綁定 `HOST=127.0.0.1`；要給其他裝置用，見[安全注意事項](#安全注意事項)。
 - **從其他裝置登入**：輸入存取金鑰或配對碼，見[登入與其他裝置](#登入與其他裝置)。登入頁的「記住金鑰」會把金鑰存在那個瀏覽器，請只在自己的裝置勾選。
 - **REST API 文件**：`http://localhost:5000/docs`（需帶入 `Authorization: Bearer <API_KEY>`）。
 

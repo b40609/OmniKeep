@@ -2,20 +2,27 @@
 import http.client
 import json
 from pathlib import Path
-import re
+import os
 import socket
 import sys
 
 
-def configured_port(lines: list[str]) -> int:
-    port = 5000
-    for line in lines:
-        if re.match(r"^\s*(?:export\s+)?PORT\s*=", line):
-            match = re.fullmatch(r"""\s*PORT\s*=\s*["']?(\d{1,5})["']?\s*(?:#.*)?""", line)
-            if not match:
-                raise ValueError("Invalid PORT setting")
-            port = int(match[1])
-    return port
+def configured_port(path: Path) -> int | None:
+    # Same source order and dotenv parser as app.config.Settings. Only validate PORT.
+    # A fresh clone has neither a settings file nor installed dependencies yet.
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return int(os.environ["PORT"]) if "PORT" in os.environ else None
+    if not path.is_file():
+        raise ValueError("Invalid settings path")
+    from pydantic_settings import BaseSettings, SettingsConfigDict
+
+    class PortSettings(BaseSettings):
+        PORT: int = 5000
+        model_config = SettingsConfigDict(env_file=path, env_file_encoding="utf-8", extra="ignore")
+
+    return PortSettings().PORT
 
 
 def choose_port(request: str, existing: int | None) -> int:
@@ -47,8 +54,11 @@ def main() -> int:
     action, *args = sys.argv[1:]
     if action == "health":
         return int(not healthy(int(args[0]), args[1]))
+    if action == "resolve":
+        print(choose_port("", configured_port(Path(args[0]))))
+        return 0
     env = Path(__file__).resolve().parents[1] / ".env"
-    existing = configured_port(env.read_text(encoding="utf-8-sig").splitlines()) if env.exists() else None
+    existing = configured_port(env)
     port = choose_port(args[0] if args else "", existing)
     if action == "check":
         with socket.socket() as probe:
@@ -66,5 +76,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError) as exc:
-        raise SystemExit(str(exc)) from None
+    except (OSError, ValueError, ImportError):
+        raise SystemExit("Cannot determine PORT. Check the environment, saved port and dependencies. "
+                         "Settings unchanged.") from None
