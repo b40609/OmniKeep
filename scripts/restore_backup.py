@@ -33,7 +33,8 @@ def _describe(path: Path) -> str:
     info = inspect_backup(path)
     size = f"{path.stat().st_size / 1024:,.0f} KiB" if path.is_file() else "folder"
     made = f", made {info['created_at'][:19]} by {info['app_version']}" if info["created_at"] else ""
-    return f"{path.name}  ({size}, format {info['format']}, {len(info['snapshots'])} snapshots{made})"
+    diagrams = "no diagram inventory" if info["diagrams"] is None else f"{len(info['diagrams'])} diagrams"
+    return f"{path.name}  ({size}, format {info['format']}, {len(info['snapshots'])} snapshots, {diagrams}{made})"
 
 
 def warn_if_key_mismatch() -> None:
@@ -64,9 +65,14 @@ def main() -> int:
     backups, undo = _candidates()
     if args.list:
         print(f"Backups in {settings.BACKUP_DIR}:")
-        for path in backups + undo:
-            print("  " + _describe(path))
-        if not backups and not undo:
+        # Recovery archives are selected by name only. Keep --latest on daily backups.
+        upgrades = sorted(Path(settings.BACKUP_DIR).glob("omnikeep-preupgrade-*.zip"))
+        for path in backups + upgrades + undo:
+            try:
+                print("  " + _describe(path))
+            except (RestoreError, OSError, ValueError, zipfile.BadZipFile) as exc:
+                print(f"  {path.name}  (unreadable: {exc})")
+        if not backups and not upgrades and not undo:
             print("  (none)")
         return 0
 
@@ -95,6 +101,10 @@ def main() -> int:
         return 1
     print(f"Restored {result['items']} items and {result['snapshots']} snapshots "
           f"({result['snapshots_written']} written, the rest already identical).")
+    if result["format"] in (1, 2):
+        print("Legacy backup has no diagrams. Existing diagrams were left in place.")
+    else:
+        print(f"Restored {result['diagrams']} diagrams.")
     if result["set_aside"]:
         print(f"The replaced files are in {result['set_aside']}; restore that folder to undo.")
     print("Cross-machine restore: securely transfer the original omnikeep.secret.key separately "

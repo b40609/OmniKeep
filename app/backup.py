@@ -10,7 +10,7 @@ database is copied consistently without stopping the server. That copy
 includes free pages, so run_backup() first merges the full-text index and
 vacuums the database when a fifth of the file is free.
 
-Archive layout (format 2): omnikeep.db, snapshots/<item id>.html, backup.json.
+Archive layout (format 3): omnikeep.db, snapshots/<id>.html, diagrams/<id>.html, backup.json.
 Format 1 archives hold omnikeep.db only; restore_backup() accepts both.
 """
 import asyncio
@@ -21,6 +21,7 @@ import shutil
 import sqlite3
 import subprocess
 import zipfile
+import zlib
 import tempfile
 from contextlib import closing
 from datetime import datetime, timezone
@@ -34,7 +35,7 @@ from app.file_lock import FileLock
 
 logger = logging.getLogger("omnikeep.backup")
 
-ARCHIVE_FORMAT = 2
+ARCHIVE_FORMAT = 3
 # app/snapshot.py names each snapshot after its item id.
 _SNAPSHOT_NAME = re.compile(r"^[A-Za-z0-9_-]+\.html$")
 # VACUUM before the snapshot once this share of the database file is free pages.
@@ -66,25 +67,35 @@ def _snapshot_db(tmp_dir: Path) -> Path:
     return snap
 
 
-def _snapshot_files() -> List[Path]:
-    root = Path(settings.SNAPSHOT_DIR)
+def _snapshot_files(root: Path) -> List[Path]:
     if not root.is_dir():
         return []
     return sorted(path for path in root.iterdir()
-                  if _SNAPSHOT_NAME.match(path.name) and path.is_file() and not path.is_symlink())
+                  if _SNAPSHOT_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink())
+
+
+def _diagram_files(root: Path) -> List[Path]:
+    if any(p.is_symlink() or p.is_junction() for p in (root.parent, root)):
+        raise RestoreError("Refusing a linked diagrams directory")
+    return [p for p in _snapshot_files(root) if len(p.stem) <= 100]
 
 
 def _make_zip(snap_db: Path, zip_path: Path) -> int:
-    snapshots = _snapshot_files()
+    root = Path(settings.SNAPSHOT_DIR)
+    snapshots = _snapshot_files(root)
+    diagrams = _diagram_files(root / "diagrams")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(snap_db, "omnikeep.db")
         for path in snapshots:
             zf.write(path, f"snapshots/{path.name}")
+        for path in diagrams:
+            zf.write(path, f"diagrams/{path.name}")
         zf.writestr("backup.json", json.dumps({
             "format": ARCHIVE_FORMAT,
             "app_version": __version__,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "snapshots": len(snapshots),
+            "diagrams": len(diagrams),
         }, indent=2))
     return zip_path.stat().st_size
 
@@ -186,19 +197,44 @@ def _check_archive(archive: zipfile.ZipFile) -> Dict[str, Any]:
     if "omnikeep.db" not in names:
         raise RestoreError("Not an OmniKeep backup: omnikeep.db is missing")
     snapshots = []
+    diagrams = []
     for name in names:
         if name in ("omnikeep.db", "backup.json"):
             continue
         folder, _, file = name.partition("/")
         # Anything else (absolute paths, "..", other folders) is refused, never extracted.
-        if folder != "snapshots" or not _SNAPSHOT_NAME.match(file):
+        if folder not in ("snapshots", "diagrams") or not _SNAPSHOT_NAME.fullmatch(file):
             raise RestoreError(f"Unexpected entry in backup: {name!r}")
-        snapshots.append(file)
+        if folder == "diagrams":
+            if len(file.removesuffix(".html")) > 100:
+                raise RestoreError("Invalid diagram name")
+            diagrams.append(file)
+        else:
+            snapshots.append(file)
+    # Read every member to EOF before restore touches live files. Like testzip(),
+    # but keep the member name even when decompression fails before the CRC check.
+    for member in archive.infolist():
+        try:
+            with archive.open(member) as stream:
+                while stream.read(1024 * 1024):
+                    pass
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError) as exc:
+            raise RestoreError(f"無法讀取備份中的 {member.filename}，現有資料未變更。") from exc
     try:
         meta = json.loads(archive.read("backup.json")) if "backup.json" in names else {"format": 1}
     except ValueError as exc:
         raise RestoreError("backup.json is unreadable") from exc
+    if not isinstance(meta, dict):
+        raise RestoreError("Invalid backup manifest")
+    if not isinstance(meta.get("created_at", ""), str):
+        raise RestoreError("Invalid backup.json created_at")
+    if meta.get("format") == 3:
+        if meta.get("diagrams") != len(diagrams) or len(set(diagrams)) != len(diagrams):
+            raise RestoreError("Invalid diagram inventory")
+    elif diagrams:
+        raise RestoreError("Unexpected diagrams in legacy backup")
     return {"format": meta.get("format", 1), "app_version": meta.get("app_version", ""),
+            "diagrams": sorted(diagrams) if meta.get("format") == 3 else None,
             "created_at": meta.get("created_at", ""), "snapshots": sorted(set(snapshots))}
 
 
@@ -211,7 +247,10 @@ def inspect_backup(source) -> Dict[str, Any]:
         snap_dir = source / "snapshots"
         snapshots = sorted(p.name for p in snap_dir.iterdir() if _SNAPSHOT_NAME.match(p.name)) \
             if snap_dir.is_dir() else []
-        return {"format": "set-aside folder", "app_version": "", "created_at": "", "snapshots": snapshots}
+        root = source / "diagrams"
+        diagrams = [p.name for p in _diagram_files(root)] if root.is_dir() else None
+        return {"format": "set-aside folder", "app_version": "", "created_at": "", "snapshots": snapshots,
+                "diagrams": diagrams}
     with zipfile.ZipFile(source) as archive:
         return _check_archive(archive)
 
@@ -284,10 +323,42 @@ def _restore_snapshots(source: Path, names: List[str], keep: Path) -> int:
     return written
 
 
+def _restore_diagrams(source: Path, names: List[str], keep: Path, staging: Path) -> None:
+    """Replace the whole managed set, including an empty one. Preserve it for undo."""
+    root = Path(settings.SNAPSHOT_DIR) / "diagrams"
+    current = _diagram_files(root)
+    staged = staging / "diagrams"
+    staged.mkdir()
+    if source.is_dir():
+        for name in names:
+            shutil.copy2(source / "diagrams" / name, staged / name)
+    else:
+        with zipfile.ZipFile(source) as archive:
+            for name in names:
+                (staged / name).write_bytes(archive.read(f"diagrams/{name}"))
+    root.mkdir(parents=True, exist_ok=True)
+    saved = keep / "diagrams"
+    saved.mkdir(parents=True)
+    moved = []
+    try:
+        for path in current:
+            shutil.move(str(path), saved / path.name)
+            moved.append((saved / path.name, path))
+        for name in names:
+            target = root / name
+            if target.exists() or target.is_symlink():
+                raise RestoreError("Unexpected file in diagrams directory")
+            shutil.move(str(staged / name), target)
+            moved.append((target, staged / name))
+    except BaseException:
+        _put_back(moved)
+        raise
+
+
 def restore_backup(source) -> Dict[str, Any]:
     """Put a backup's database and snapshots back in place.
 
-    `source` is a backup archive (format 1 or 2) or an omnikeep-prerestore-<stamp>
+    `source` is a backup archive (format 1, 2 or 3) or an omnikeep-prerestore-<stamp>
     folder left by an earlier restore. OmniKeep must be stopped: holding the queue
     worker's lock proves no server owns this database and keeps one from starting
     meanwhile. Whatever gets replaced is moved, not deleted, into
@@ -311,13 +382,15 @@ def restore_backup(source) -> Dict[str, Any]:
             try:
                 db.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(Path(tmp) / "omnikeep.db", db)
+                if info["diagrams"] is not None:
+                    _restore_diagrams(source, info["diagrams"], keep, Path(tmp))
             except BaseException:
                 db.unlink(missing_ok=True)  # a partial copy of the staged file
                 _put_back(moved)
                 raise
         snapshots = _restore_snapshots(source, info["snapshots"], keep)
         return {"status": "ok", "source": str(source), **info, "snapshots": len(info["snapshots"]),
-                "items": items, "snapshots_written": snapshots,
+                "items": items, "snapshots_written": snapshots, "diagrams": len(info["diagrams"] or []),
                 "set_aside": str(keep) if keep.exists() else None}
     finally:
         ownership.release()

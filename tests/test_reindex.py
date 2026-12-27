@@ -94,7 +94,10 @@ def test_repair_relabels_without_api_calls_after_a_backup(index, capsys, monkeyp
     assert report["mislabeled_local"] == [] and report["labels"][LOCAL_EMBEDDING_MODEL] == 3
     assert get_item_embedding(index["mislabeled"]) == before  # same vector, true label
     archives = list(Path(settings.BACKUP_DIR).glob("omnikeep-prerebuild-*.zip"))
-    assert len(archives) == 1 and inspect_backup(archives[0])["format"] == 2  # restorable
+    assert len(archives) == 1
+    info = inspect_backup(archives[0])
+    assert info["format"] == 3
+    assert info["diagrams"] == []  # An empty inventory is distinct from a legacy backup.
     assert "Relabelled 1 rows" in capsys.readouterr().out
 
 

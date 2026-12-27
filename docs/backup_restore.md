@@ -8,7 +8,7 @@ OmniKeep 每天自動備份一次，必要時用 `scripts/restore_backup.py` 還
 |---|---|
 | SQLite 資料庫：收藏、分析結果、全文索引、向量、專案監看的建議、行為紀錄、推播訂閱 | 主金鑰檔 `omnikeep.secret.key`（資料庫旁邊） |
 | 在 App「設定」輸入的值：AI 金鑰、機器人權杖、推播金鑰等，**加密後**存在資料庫裡 | `.env`：`API_KEY`，以及還留在 `.env` 的舊設定 |
-| HTML 快照：`SNAPSHOT_DIR/<收藏 id>.html` | 社群平台登入的登入狀態：cookie 檔、CDP 瀏覽器設定檔 |
+| HTML 快照 `SNAPSHOT_DIR/<收藏 id>.html` 和架構圖 `SNAPSHOT_DIR/diagrams/<收藏 id>.html` | 社群平台登入的登入狀態：cookie 檔、CDP 瀏覽器設定檔 |
 
 - 備份裡的金鑰只有加密後的內容，解密要靠主金鑰檔，而主金鑰檔刻意**不放進備份**。請把它和 `.env` 一起放在密碼管理器或另一個安全的地方。
 - 只有備份、沒有主金鑰檔：收藏都還在，只是 App 內輸入的金鑰解不開。設定頁會列出哪些要重新輸入，推播金鑰則要重新產生（各裝置重新開啟推播）。
@@ -43,15 +43,89 @@ OmniKeep 每天自動備份一次，必要時用 `scripts/restore_backup.py` 還
 
 git sink 的準備：先在 GitHub 等平台建一個**私人**的空 repo，clone 到本機，在那個 clone 裡設定 commit 身分，再把路徑填進 `BACKUP_GIT_REPO_DIR`。空 repo 的 clone 可以直接 push，不必先做一次 commit。
 
-zip 內容（格式 2）：
+zip 內容（格式 3）：
 
 ```
 omnikeep.db            用 SQLite 線上備份 API 取得的一致性快照，伺服器不必停
 snapshots/<id>.html    HTML 快照
-backup.json            格式版本、OmniKeep 版本、建立時間、快照數
+diagrams/<id>.html     OmniKeep 儲存的架構圖
+backup.json            格式版本、OmniKeep 版本、建立時間、快照數和架構圖數
 ```
 
-`2026-11-04` 之前產生的 zip 只有 `omnikeep.db`（格式 1），也可以還原，只是不含快照。
+`2026-11-04` 之前產生的 zip 只有 `omnikeep.db`（格式 1），也可以還原，只是不含快照。格式 2 含快照。這兩種舊格式都不含架構圖，還原時會保留現有的圖。
+
+## 手動更新與退回
+
+適用 Windows 的 Git 安裝，從 de03aa2 更新到 GitHub main。舊版還沒有更新腳本，新版的更新腳本只接受正式標籤。請在**原安裝目錄、同一個 PowerShell 視窗**逐行執行。任一步失敗就停，不要在資料未確認時恢復收錄。
+
+**更新前先確認隱私設定。** 已有收藏的舊庫會沿用 AI 連線和 MCP 存取，包含登入內容。若要避免外送，請在更新前停用外部連線，驗收時也要確認設定。
+
+### 備份
+
+先記下介面中的總數、各分類、含封存的搜尋結果與幾項設定。第一行應無輸出。若只有 `??` 未追蹤檔案，逐一確認知道用途、重要檔已另備份，且路徑不會與目標版本或建置產物衝突才繼續，有疑問就停下來。最後一行應成功，表示目標是目前提交的後繼。把兩個完整提交編號另存好，避免 main 後來移動。
+
+```powershell
+git status --porcelain
+$old = git rev-parse HEAD
+git fetch origin main
+$target = git rev-parse FETCH_HEAD
+$old
+$target
+git merge-base --is-ancestor $old $target
+if ($LASTEXITCODE -ne 0) { throw '請先確認版本歷史' }
+```
+
+只暫停這份安裝的 watchdog 和收錄來源，停止這份服務。保留原本的 .env、主金鑰和消化爐去重帳本，這些不在 ZIP 內。若舊版只能建立格式 1 或 2，停機後另存整個 `SNAPSHOT_DIR/diagrams`，沒有圖也要記下。下列指令用舊版建立本機備份，驗證 ZIP、SQLite 完整性並列出收藏總數（含封存）。記下 ZIP 完整路徑和筆數。若看不到備份或數字不符，先檢查是否用到正確的資料庫。
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$archive = & $py -c "from app.backup import snapshot_archive; print(snapshot_archive('preupgrade').resolve())"
+if ($LASTEXITCODE -ne 0) { throw '備份失敗' }
+$archive
+@'
+import sys, tempfile, zipfile
+from pathlib import Path
+from app.backup import _stage_database
+archive = Path(sys.argv[1])
+with zipfile.ZipFile(archive) as z:
+    if z.testzip() is not None:
+        sys.exit('Invalid ZIP')
+with tempfile.TemporaryDirectory() as stage:
+    print(_stage_database(archive, Path(stage)))
+'@ | & $py - $archive
+if ($LASTEXITCODE -ne 0) { throw '備份驗證失敗' }
+```
+
+### 更新
+
+以下會停在指定提交，不會移動本機分支。重裝及建置需要套件來源可用。
+
+```powershell
+git switch --detach $target
+& $py -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+& $py run.py
+```
+
+### 檢查
+
+在瀏覽器開啟 `http://127.0.0.1:5000/health`（請換成這份服務的埠），確認 `status` 為 `healthy`、`commit` 等於剛記下的目標編號。若回 HTTP 503、`ai_migration: failed`，檢查磁碟空間和服務日誌，排除問題後重啟以重試，仍失敗就退回。再核對 AI 首選和備援順序、架構圖、完整 JSON 的 `count`、分類、封存、搜尋、長文末段及設定。確認無誤才恢復收錄和原有排程。
+
+### 退回
+
+還原會回到備份當時。若更新後已有新收藏或修改，**先另外備份新版資料並核對差異**，避免新資料遺漏。按 Ctrl+C 停止服務，確認 watchdog 仍暫停。格式 3 的 ZIP 要在切回舊版前用支援格式 3 的工具先執行下方還原指令，成功後跳過切版後的還原那一行。格式 1 或 2 則按下列順序，啟動前另存現有圖目錄並換回升級前那份，原本沒有圖就留空。若重開過 PowerShell，先用記下的原提交和 ZIP 完整路徑重新指定 `$old` 和 `$archive`，再設定上面的 `$py`。
+
+```powershell
+git switch --detach $old
+& $py -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+& $py scripts/restore_backup.py $archive
+& $py run.py
+```
+
+核對還原來源和目的地後輸入 `restore`，確認顯示的還原筆數正確再啟動。重做檢查，這次比對原提交。請指定該次升級的 ZIP，`--latest` 只選一般備份，舊版 `--list` 也不會列出升級前備份。新版清單標為 `unreadable` 的檔案無法讀取，請改選經驗證的備份。
 
 ## 3. 還原步驟
 
@@ -105,11 +179,11 @@ python scripts/restore_backup.py backups/omnikeep-prerestore-20261104-101500-000
 ## 4. 還原怎麼保護你的資料
 
 - **伺服器在跑就拒絕**：還原期間持有佇列 worker 的檔案鎖。伺服器執行時一定持有這把鎖；還原期間就算有伺服器被啟動，也拿不到鎖，會直接失敗。
-- **先檢查再動手**：zip 裡只接受 `omnikeep.db`、`backup.json`、`snapshots/<id>.html`。其他檔名一律拒絕，包括 `../` 這類路徑穿越。資料庫會先解到暫存處，要通過 `PRAGMA integrity_check` 才繼續。檢查沒過，現有資料完全不動。
+- **先檢查再動手**：zip 裡只接受 `omnikeep.db`、`backup.json`、`snapshots/<id>.html` 和格式 3 的 `diagrams/<id>.html`。其他檔名一律拒絕，包括 `../` 這類路徑穿越。資料庫會先解到暫存處，要通過 `PRAGMA integrity_check` 才繼續。檢查沒過，現有資料完全不動。
 - **不刪檔，只搬開**：現有的 `db`、`-wal`、`-shm` 整組移到 `omnikeep-prerestore-<時間>/`，被覆蓋的快照也一樣，之後才放入備份的資料庫。
 - **不讓殘留的 WAL 弄壞資料**：資料庫檔不見、`-wal` 卻還在時，如果只把備份檔複製回去，SQLite 會把那份 WAL 重放到還原後的資料庫上。實測結果是讀到的資料被悄悄改掉，而且沒有任何錯誤。還原指令會先把 WAL 一起搬走。
 - **損壞的資料庫也能換掉**：現有資料庫已經損壞時，照樣先搬開，再放入備份。
-- **快照只寫回、不清空**：備份裡的快照依檔名寫回；資料夾裡備份沒有的快照保留不動。
+- **快照只寫回、不清空**：備份裡的快照依檔名寫回；資料夾裡備份沒有的快照保留不動。格式 3 的架構圖按整套還原，原有圖會另存到退回資料夾，即使備份裡是零張也一樣。
 
 ## 5. 演練紀錄（2026-11-04）
 

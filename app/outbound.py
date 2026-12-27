@@ -256,11 +256,22 @@ async def post(client, key, url, **kwargs):
     return await client.post(url, **kwargs)
 
 
+def _chat_destination(url):
+    parsed = urlsplit(endpoint(url))
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise Blocked("API 連接埠無效。") from exc
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    return parsed.scheme, parsed.hostname, port, parsed.path
+
+
 async def authorize_chat(client, key, expected):
-    actual = endpoint(str(client.base_url))
-    if actual != endpoint(expected):
+    if _chat_destination(str(client.base_url)) != _chat_destination(expected):
         raise Blocked("送出前的 API 位址已變更，請重新確認。")
-    await authorize(actual, key)
+    # The SDK normalizes host case and default ports. Existing grants hash the saved spelling.
+    await authorize(expected, key)
 
 
 def post_sync(client, source, key, base, operation, **kwargs):

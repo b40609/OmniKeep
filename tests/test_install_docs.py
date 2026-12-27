@@ -43,6 +43,36 @@ def test_readme_and_script_show_the_same_one_liner():
     assert set(_one_liners(README)) == set(_one_liners(INSTALL_PS1))
 
 
+def test_windows_quick_start_works_before_the_release_tag_exists():
+    quick = README.read_text(encoding="utf-8").split("## 三分鐘開始用", 1)[1]
+    install, first_run = quick.split("### 2. 打開", 1)
+    commands = install.split(RAW_URL)[0].splitlines()
+    steps = [
+        "git clone --branch main https://github.com/b40609/OmniKeep.git",
+        "cd OmniKeep", "python -m venv .venv",
+        r".\.venv\Scripts\python.exe -m pip install -r requirements.txt",
+        r".\.venv\Scripts\python.exe scripts/bootstrap_env.py",
+        "npm.cmd --prefix frontend ci", "npm.cmd --prefix frontend run build",
+        r".\.venv\Scripts\python.exe run.py",
+    ]
+    assert [line for line in commands if line in steps] == steps
+    walkthrough = first_run.split("### 更新到新版")[0]
+    assert all(step in walkthrough for step in ("開啟匯出", "完整 JSON", "Ctrl+C", "run.py"))
+
+
+def test_legacy_install_can_upgrade_without_the_new_updater():
+    update = README.read_text(encoding="utf-8").split("### 更新到新版", 1)[1].split("\n## ", 1)[0]
+    guide = (ROOT / "docs/backup_restore.md").read_text(encoding="utf-8")
+    assert "de03aa2" in update
+    target = re.search(r"docs/backup_restore.md#([^)]+)", update)
+    assert target and target[1] in _readme_anchors(guide)
+    steps = ["git rev-parse HEAD", "snapshot_archive(", "git switch --detach", "/health",
+             "git switch --detach", "scripts/restore_backup.py"]
+    for step in steps:
+        assert step in guide, step
+        guide = guide.split(step, 1)[1]
+
+
 def test_install_ps1_never_exits_and_calls_npm_cmd():
     script = INSTALL_PS1.read_text(encoding="utf-8-sig")
     # exit inside a scriptblock (the one-line install) closes the user's PowerShell window.

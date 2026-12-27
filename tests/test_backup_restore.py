@@ -58,7 +58,7 @@ def test_backup_archive_holds_database_snapshots_and_manifest(local_sink):
     with zipfile.ZipFile(result["file_path"]) as archive:
         assert sorted(archive.namelist()) == ["backup.json", "omnikeep.db", f"snapshots/{kept}.html"]
         manifest = json.loads(archive.read("backup.json"))
-    assert manifest["format"] == 2 and manifest["app_version"] == __version__ and manifest["snapshots"] == 1
+    assert manifest["format"] == 3 and manifest["app_version"] == __version__ and manifest["snapshots"] == 1
 
 
 def test_backup_then_loss_then_restore_brings_everything_back(local_sink):
@@ -198,6 +198,8 @@ def test_cli_lists_and_restores_the_latest_backup(local_sink, isolated_runtime):
     kept = _item("kept")
     save_html_snapshot(kept, "<html><body>原文</body></html>", "https://example.com/kept")
     backup.run_backup()
+    _item("after-daily-backup")
+    before_upgrade = backup.snapshot_archive("preupgrade")
     _stop_server_connections()
     for path in _live_files():
         path.unlink(missing_ok=True)
@@ -209,8 +211,144 @@ def test_cli_lists_and_restores_the_latest_backup(local_sink, isolated_runtime):
     restored = subprocess.run(script + ["--latest", "--yes"], env=env, capture_output=True, text=True, timeout=60)
     cancelled = subprocess.run(script + ["--latest"], env=env, input="no\n", capture_output=True, text=True, timeout=60)
 
-    assert listing.returncode == 0 and "format 2, 1 snapshots" in listing.stdout
+    assert listing.returncode == 0 and "format 3, 1 snapshots" in listing.stdout
+    assert before_upgrade.name in listing.stdout
     assert restored.returncode == 0, restored.stdout + restored.stderr
     assert "Restored 1 items and 1 snapshots" in restored.stdout
     assert _titles() == ["kept"]
     assert cancelled.returncode == 1 and "nothing changed" in cancelled.stdout
+
+
+def test_diagram_restore_and_undo(local_sink):
+    kept = _item("diagram")
+    root = _snap_dir() / "diagrams"
+    root.mkdir(parents=True, exist_ok=True)
+    diagram = root / f"{kept}.html"
+    diagram.write_bytes(b"original")
+    archive = backup.snapshot_archive("preupgrade")
+    assert backup.inspect_backup(archive)["diagrams"] == [diagram.name]
+    diagram.write_bytes(b"changed")
+    extra = root / "later.html"
+    extra.write_bytes(b"later")
+    _stop_server_connections()
+    result = backup.restore_backup(archive)
+    assert diagram.read_bytes() == b"original" and not extra.exists()
+    backup.restore_backup(result["set_aside"])
+    assert diagram.read_bytes() == b"changed" and extra.read_bytes() == b"later"
+    diagram.unlink()
+    backup.restore_backup(archive)
+    assert diagram.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("entry", ["diagrams/../escaped.html", "diagrams/nested/a.html", "diagrams/a.txt"])
+def test_invalid_diagram_entry_refused_before_restore(local_sink, entry):
+    _item("original")
+    archive = backup.snapshot_archive("preupgrade")
+    with zipfile.ZipFile(archive, "a") as dst:
+        dst.writestr(entry, b"invalid")
+    _item("later")
+    _stop_server_connections()
+    with pytest.raises(backup.RestoreError, match="Unexpected entry"):
+        backup.restore_backup(archive)
+    assert _titles() == ["later", "original"]
+
+
+def test_diagram_install_failure_rolls_back_database_and_diagrams(local_sink, monkeypatch):
+    kept = _item("original")
+    diagram = _snap_dir() / "diagrams" / f"{kept}.html"
+    diagram.parent.mkdir(parents=True, exist_ok=True)
+    diagram.write_bytes(b"original")
+    archive = backup.snapshot_archive("preupgrade")
+    _item("later")
+    diagram.write_bytes(b"later")
+    _stop_server_connections()
+    move = backup.shutil.move
+
+    def fail_install(src, dst):
+        if dst == diagram and Path(src).parent.parent.name.startswith("restore-"):
+            raise OSError("disk full")
+        return move(src, dst)
+
+    monkeypatch.setattr(backup.shutil, "move", fail_install)
+    with pytest.raises(OSError, match="disk full"):
+        backup.restore_backup(archive)
+    assert diagram.read_bytes() == b"later" and _titles() == ["later", "original"]
+
+
+def test_list_skips_broken_upgrade_archive(local_sink, monkeypatch, capsys):
+    from scripts import restore_backup
+
+    good = backup.snapshot_archive("preupgrade")
+    broken = good.with_name("omnikeep-preupgrade-000.zip")
+    broken.write_bytes(b"PK")
+    monkeypatch.setattr(sys, "argv", ["restore_backup.py", "--list"])
+    assert restore_backup.main() == 0
+    listing = capsys.readouterr().out
+    assert broken.name in listing and "unreadable" in listing and good.name in listing
+
+
+def test_legacy_format_two_keeps_diagrams_and_empty_new_backup_restores_none(local_sink, isolated_runtime):
+    kept = _item("legacy")
+    current = backup.snapshot_archive("preupgrade")
+    legacy = isolated_runtime / "legacy.zip"
+    with zipfile.ZipFile(current) as src, zipfile.ZipFile(legacy, "w") as dst:
+        dst.writestr("omnikeep.db", src.read("omnikeep.db"))
+        dst.writestr("backup.json", json.dumps({"format": 2}))
+        dst.writestr(f"snapshots/{kept}.html", b"snapshot")
+    diagram = _snap_dir() / "diagrams" / f"{kept}.html"
+    diagram.parent.mkdir(parents=True, exist_ok=True)
+    diagram.write_bytes(b"later")
+    _stop_server_connections()
+    assert backup.restore_backup(legacy)["format"] == 2
+    assert diagram.read_bytes() == b"later" and (_snap_dir() / diagram.name).read_bytes() == b"snapshot"
+    backup.restore_backup(current)
+    assert not diagram.exists()
+
+
+def test_corrupt_snapshot_preserves_live_library(local_sink):
+    kept = _item("original")
+    diagram = _snap_dir() / "diagrams" / f"{kept}.html"
+    diagram.parent.mkdir(parents=True, exist_ok=True)
+    snapshot = _snap_dir() / diagram.name
+    snapshot.write_bytes(b"unique snapshot payload")
+    diagram.write_bytes(b"original diagram")
+    archive = backup.snapshot_archive("preupgrade")
+    _item("later")
+    diagram.write_bytes(b"later diagram")
+    snapshot.write_bytes(b"later snapshot")
+    _stop_server_connections()
+    database = Path(settings.DATABASE_PATH)
+    before = database.read_bytes()
+
+    # Store the snapshot uncompressed so one changed byte reliably causes a CRC failure.
+    damaged = archive.with_name("damaged.zip")
+    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(damaged, "w") as dst:
+        for name in src.namelist():
+            dst.writestr(name, src.read(name))
+    damaged.write_bytes(damaged.read_bytes().replace(b"unique snapshot payload", b"broken snapshot payload"))
+    with zipfile.ZipFile(damaged) as check:
+        assert check.testzip() == f"snapshots/{snapshot.name}"
+
+    with pytest.raises(backup.RestoreError) as error:
+        backup.restore_backup(damaged)
+    assert snapshot.name in str(error.value)
+    assert database.read_bytes() == before
+    assert _titles() == ["later", "original"]
+    assert diagram.read_bytes() == b"later diagram"
+    assert snapshot.read_bytes() == b"later snapshot"
+    assert not list(archive.parent.glob("omnikeep-prerestore-*"))
+    assert "現有資料未變更" in str(error.value)
+
+
+def test_list_marks_numeric_created_at_unreadable(local_sink, monkeypatch, capsys):
+    from scripts import restore_backup
+
+    good = backup.snapshot_archive("preupgrade")
+    broken = good.with_name("omnikeep-preupgrade-000.zip")
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(broken, "w") as dst:
+        dst.writestr("omnikeep.db", src.read("omnikeep.db"))
+        dst.writestr("backup.json", json.dumps({"format": 3, "diagrams": 0, "created_at": 123}))
+    monkeypatch.setattr(sys, "argv", ["restore_backup.py", "--list"])
+    assert restore_backup.main() == 0
+    listing = capsys.readouterr().out
+    assert f"{broken.name}  (unreadable:" in listing and good.name in listing
