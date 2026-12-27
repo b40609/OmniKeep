@@ -23,7 +23,7 @@ import subprocess
 import zipfile
 import zlib
 import tempfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -84,7 +84,10 @@ def _make_zip(snap_db: Path, zip_path: Path) -> int:
     root = Path(settings.SNAPSHOT_DIR)
     snapshots = _snapshot_files(root)
     diagrams = _diagram_files(root / "diagrams")
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    # Both callers stage the database under BACKUP_DIR. Publish only a closed ZIP:
+    # ZipFile.__exit__ can finish a readable but incomplete archive on an error.
+    staged = snap_db.parent / zip_path.name
+    with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(snap_db, "omnikeep.db")
         for path in snapshots:
             zf.write(path, f"snapshots/{path.name}")
@@ -97,7 +100,9 @@ def _make_zip(snap_db: Path, zip_path: Path) -> int:
             "snapshots": len(snapshots),
             "diagrams": len(diagrams),
         }, indent=2))
-    return zip_path.stat().st_size
+    size = staged.stat().st_size
+    staged.replace(zip_path)
+    return size
 
 
 def _rotate_local(keep: int) -> None:
@@ -228,14 +233,22 @@ def _check_archive(archive: zipfile.ZipFile) -> Dict[str, Any]:
         raise RestoreError("Invalid backup manifest")
     if not isinstance(meta.get("created_at", ""), str):
         raise RestoreError("Invalid backup.json created_at")
-    if meta.get("format") == 3:
-        if meta.get("diagrams") != len(diagrams) or len(set(diagrams)) != len(diagrams):
+    version = meta.get("format", 1)
+    if type(version) is not int or version not in (1, 2, 3) or (version == 1 and snapshots):
+        raise RestoreError("Invalid backup format or missing snapshot manifest")
+    if len(set(names)) != len(names):
+        raise RestoreError("Duplicate backup entry")
+    # Some legacy format 2 manifests omit the count.
+    if (version == 3 or "snapshots" in meta) and meta.get("snapshots") != len(snapshots):
+        raise RestoreError("Invalid snapshot inventory")
+    if version == 3:
+        if meta.get("diagrams") != len(diagrams):
             raise RestoreError("Invalid diagram inventory")
     elif diagrams:
         raise RestoreError("Unexpected diagrams in legacy backup")
-    return {"format": meta.get("format", 1), "app_version": meta.get("app_version", ""),
-            "diagrams": sorted(diagrams) if meta.get("format") == 3 else None,
-            "created_at": meta.get("created_at", ""), "snapshots": sorted(set(snapshots))}
+    return {"format": version, "app_version": meta.get("app_version", ""),
+            "diagrams": sorted(diagrams) if version == 3 else None,
+            "created_at": meta.get("created_at", ""), "snapshots": sorted(snapshots)}
 
 
 def inspect_backup(source) -> Dict[str, Any]:
@@ -298,11 +311,12 @@ def _put_back(moved: List[Tuple[Path, Path]]) -> None:
         shutil.move(str(kept), live)
 
 
-def _restore_snapshots(source: Path, names: List[str], keep: Path) -> int:
-    """Write the source's snapshots back by name. A differing file already in place is
-    moved into keep/snapshots/ first; snapshot files the source lacks are left alone."""
+def _stage_snapshots(source: Path, names: List[str], staging: Path) -> List[Path]:
+    """Prepare changed snapshots before replacing any live file."""
     snap_dir = Path(settings.SNAPSHOT_DIR)
-    written = 0
+    staged = staging / "snapshots"
+    staged.mkdir()
+    changed = []
     archive = None if source.is_dir() else zipfile.ZipFile(source)
     try:
         for name in names:
@@ -311,19 +325,32 @@ def _restore_snapshots(source: Path, names: List[str], keep: Path) -> int:
             target = snap_dir / name
             if target.is_file() and not target.is_symlink() and target.read_bytes() == data:
                 continue
-            if target.exists() or target.is_symlink():
-                (keep / "snapshots").mkdir(parents=True, exist_ok=True)
-                shutil.move(str(target), keep / "snapshots" / name)
-            snap_dir.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            written += 1
+            (staged / name).write_bytes(data)
+            changed.append(staged / name)
     finally:
         if archive is not None:
             archive.close()
-    return written
+    return changed
 
 
-def _restore_diagrams(source: Path, names: List[str], keep: Path, staging: Path) -> None:
+def _install_snapshots(changed: List[Path], keep: Path, rollback: ExitStack) -> None:
+    if not changed:
+        return
+    snap_dir = Path(settings.SNAPSHOT_DIR)
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    for staged in changed:
+        target = snap_dir / staged.name
+        if target.exists() or target.is_symlink():
+            saved = keep / "snapshots" / staged.name
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(target), saved)
+            rollback.callback(shutil.move, str(saved), target)
+        # A cross-volume move can leave a partial copy on a full disk.
+        rollback.callback(target.unlink, missing_ok=True)
+        shutil.move(str(staged), target)
+
+
+def _restore_diagrams(source: Path, names: List[str], keep: Path, staging: Path, rollback: ExitStack) -> None:
     """Replace the whole managed set, including an empty one. Preserve it for undo."""
     root = Path(settings.SNAPSHOT_DIR) / "diagrams"
     current = _diagram_files(root)
@@ -339,20 +366,15 @@ def _restore_diagrams(source: Path, names: List[str], keep: Path, staging: Path)
     root.mkdir(parents=True, exist_ok=True)
     saved = keep / "diagrams"
     saved.mkdir(parents=True)
-    moved = []
-    try:
-        for path in current:
-            shutil.move(str(path), saved / path.name)
-            moved.append((saved / path.name, path))
-        for name in names:
-            target = root / name
-            if target.exists() or target.is_symlink():
-                raise RestoreError("Unexpected file in diagrams directory")
-            shutil.move(str(staged / name), target)
-            moved.append((target, staged / name))
-    except BaseException:
-        _put_back(moved)
-        raise
+    for path in current:
+        shutil.move(str(path), saved / path.name)
+        rollback.callback(shutil.move, str(saved / path.name), path)
+    for name in names:
+        target = root / name
+        if target.exists() or target.is_symlink():
+            raise RestoreError("Unexpected file in diagrams directory")
+        rollback.callback(target.unlink, missing_ok=True)
+        shutil.move(str(staged / name), target)
 
 
 def restore_backup(source) -> Dict[str, Any]:
@@ -377,20 +399,19 @@ def restore_backup(source) -> Dict[str, Any]:
         # it again while the backup is unpacked: none of its connections may be open when it moves.
         with tempfile.TemporaryDirectory(prefix="restore-", dir=backup_dir) as tmp, no_kept_connections():
             items = _stage_database(source, Path(tmp))
-            moved = _set_aside_database(keep)
+            changed = _stage_snapshots(source, info["snapshots"], Path(tmp))
             db = Path(settings.DATABASE_PATH)
-            try:
+            with ExitStack() as rollback:
+                rollback.callback(_put_back, _set_aside_database(keep))
                 db.parent.mkdir(parents=True, exist_ok=True)
+                rollback.callback(db.unlink, missing_ok=True)
                 shutil.copy2(Path(tmp) / "omnikeep.db", db)
+                _install_snapshots(changed, keep, rollback)
                 if info["diagrams"] is not None:
-                    _restore_diagrams(source, info["diagrams"], keep, Path(tmp))
-            except BaseException:
-                db.unlink(missing_ok=True)  # a partial copy of the staged file
-                _put_back(moved)
-                raise
-        snapshots = _restore_snapshots(source, info["snapshots"], keep)
+                    _restore_diagrams(source, info["diagrams"], keep, Path(tmp), rollback)
+                rollback.pop_all()
         return {"status": "ok", "source": str(source), **info, "snapshots": len(info["snapshots"]),
-                "items": items, "snapshots_written": snapshots, "diagrams": len(info["diagrams"] or []),
+                "items": items, "snapshots_written": len(changed), "diagrams": len(info["diagrams"] or []),
                 "set_aside": str(keep) if keep.exists() else None}
     finally:
         ownership.release()

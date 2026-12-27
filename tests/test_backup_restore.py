@@ -1,4 +1,5 @@
 """Backups carry the database and HTML snapshots, and restore puts both back without deleting anything."""
+import errno
 import json
 import os
 import sqlite3
@@ -352,3 +353,94 @@ def test_list_marks_numeric_created_at_unreadable(local_sink, monkeypatch, capsy
     assert restore_backup.main() == 0
     listing = capsys.readouterr().out
     assert f"{broken.name}  (unreadable:" in listing and good.name in listing
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_partial_zip_never_becomes_latest(local_sink, monkeypatch, interrupt):
+    kept = _item("kept")
+    save_html_snapshot(kept, "<p>original</p>", "https://example.com/kept")
+    good = Path(backup.run_backup()["file_path"])
+    write = zipfile.ZipFile.write
+
+    def fail_snapshot(archive, path, name):
+        if name.startswith("snapshots/"):
+            if interrupt:
+                raise KeyboardInterrupt
+            raise OSError(errno.ENOSPC, "disk full")
+        return write(archive, path, name)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", fail_snapshot)
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            backup.run_backup()
+    else:
+        assert backup.run_backup()["status"] == "failed"
+    with pytest.raises(KeyboardInterrupt if interrupt else OSError):
+        backup.snapshot_archive("preupgrade")
+    assert list(good.parent.glob("omnikeep-*.zip")) == [good]
+    assert backup.inspect_backup(good)["snapshots"] == [f"{kept}.html"]
+
+
+@pytest.mark.parametrize("manifest", [None, {"format": 2, "snapshots": 2},
+                                      {"format": 3, "snapshots": 2, "diagrams": 0},
+                                      {"format": 3, "diagrams": 0}])
+def test_incomplete_snapshot_inventory_refused_before_restore(local_sink, isolated_runtime, manifest):
+    _item("before")
+    good = backup.snapshot_archive("preupgrade")
+    broken = isolated_runtime / "partial.zip"
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(broken, "w") as dst:
+        dst.writestr("omnikeep.db", src.read("omnikeep.db"))
+        dst.writestr("snapshots/first.html", b"first")
+        if manifest is not None:
+            dst.writestr("backup.json", json.dumps(manifest))
+    _item("later")
+    with pytest.raises(backup.RestoreError, match="snapshot"):
+        backup.restore_backup(broken)
+    assert _titles() == ["before", "later"]
+    assert not (_snap_dir() / "first.html").exists()
+    assert not list(good.parent.glob("omnikeep-prerestore-*"))
+
+
+@pytest.mark.parametrize("fail_at", ["staging", "snapshot", "diagram"])
+def test_failed_restore_preserves_entire_library(local_sink, monkeypatch, fail_at):
+    _item("before")
+    root = _snap_dir()
+    diagrams = root / "diagrams"
+    diagrams.mkdir(parents=True)
+    first, second, last = (root / name for name in ("a.html", "b.html", "c.html"))
+    diagram, extra = diagrams / "a.html", diagrams / "extra.html"
+    for path in (first, second, last, diagram, extra):
+        path.write_bytes(b"from backup")
+    good = backup.snapshot_archive("preupgrade")
+    _item("later")
+    _stop_server_connections()
+    first.write_bytes(b"live")
+    second.unlink()
+    last.write_bytes(b"also live")
+    diagram.write_bytes(b"live diagram")
+    extra.unlink()
+    write, move = Path.write_bytes, backup.shutil.move
+
+    def fail_staging(path, data):
+        if fail_at == "staging" and path.name == last.name and path.parent.name == "snapshots":
+            raise OSError(errno.ENOSPC, "disk full")
+        return write(path, data)
+
+    def fail_install(src, dst):
+        if Path(src).parent.parent.name.startswith("restore-"):
+            if fail_at == "snapshot" and dst == last:
+                last.write_bytes(b"partial copy")
+                raise OSError(errno.ENOSPC, "disk full")
+            if fail_at == "diagram" and dst == extra:
+                extra.write_bytes(b"partial diagram")
+                raise KeyboardInterrupt
+        return move(src, dst)
+
+    monkeypatch.setattr(Path, "write_bytes", fail_staging)
+    monkeypatch.setattr(backup.shutil, "move", fail_install)
+    with pytest.raises(KeyboardInterrupt if fail_at == "diagram" else OSError):
+        backup.restore_backup(good)
+    assert _titles() == ["before", "later"]
+    assert first.read_bytes() == b"live" and not second.exists()
+    assert last.read_bytes() == b"also live" and diagram.read_bytes() == b"live diagram"
+    assert not extra.exists()
