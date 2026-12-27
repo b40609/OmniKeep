@@ -65,6 +65,10 @@ with TestClient(app) as client:
                    env={**os.environ, "BACKGROUND_SERVICES_ENABLED": "false", "OMNIKEEP_COMMIT": ""})
 
 
+class ReleaseRestored(RuntimeError):
+    """Previous release passed its health check after rollback."""
+
+
 def apply_release(target: str, previous: str, database: Path, staged: Path) -> None:
     constraints = staged.with_name("installed.txt")
     # Freeze version numbers only. Never persist package URLs or registry settings.
@@ -87,7 +91,7 @@ def apply_release(target: str, previous: str, database: Path, staged: Path) -> N
         build(constraints)
         check_health(previous)
         print("Previous release restored.", flush=True)
-        raise
+        raise ReleaseRestored("升級失敗，已退回舊版。請重啟並核對收藏。") from None
 
 
 def upgrade(requested: str | None) -> None:
@@ -125,4 +129,8 @@ def upgrade(requested: str | None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", nargs="?", help="exact release tag (default: latest stable)")
-    upgrade(parser.parse_args().version)
+    try:
+        upgrade(parser.parse_args().version)
+    except ReleaseRestored as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(3) from None

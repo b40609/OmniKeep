@@ -3,7 +3,7 @@
 OmniKeep 安裝腳本（Windows）。
 
 .DESCRIPTION
-檢查 git、Python 3.12+、Node.js 20.19+；clone、建立 .venv、安裝依賴、產生 .env、
+檢查 git、Python 3.12+、Node.js 22.22.2+ (22.x)、24.15.0+ (24.x) 或 26+；clone、建立 .venv、安裝依賴、產生 .env、
 建置前端、建立 watchdog 排程（每分鐘檢查、登入時啟動）、啟動服務，
 最後把 stdio MCP 與 omnikeep-setup Skill 註冊到 Claude Code、Codex、Antigravity。
 
@@ -18,6 +18,8 @@ OmniKeep 安裝腳本（Windows）。
 先看會做什麼：
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -DryRun
 
+.PARAMETER Port
+新安裝的連接埠（預設 5000）。既有設定不會覆寫。
 .PARAMETER InstallDir
 安裝位置。預設：從 repo 內執行時用這個 repo；否則 $HOME\OmniKeep。
 
@@ -40,6 +42,7 @@ watchdog 排程已存在、但指向別的資料夾時，改成指向這次的�
 [CmdletBinding()]
 param(
     [string]$InstallDir,
+    [ValidateRange(1,65535)][int]$Port,
     [string]$Repo = 'https://github.com/b40609/OmniKeep.git',
     [string]$Branch = 'v1.6.1',
     [switch]$DryRun,
@@ -59,9 +62,6 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $TaskName = 'OmniKeep Watchdog'
-# Set once the install folder is known: the port is PORT in its .env, 5000 when not set there.
-$Port = 5000
-$HealthUrl = "http://127.0.0.1:$Port/health"
 $MinPython = [version]'3.12'
 
 function Write-Step([string]$message) { Write-Host "==> $message" -ForegroundColor Cyan }
@@ -117,12 +117,10 @@ function Find-Python {
 }
 
 function Test-NodeVersion([string]$text) {
-    if ($text -notmatch '^v?(\d+)\.(\d+)') { return $false }
-    $major = [int]$Matches[1]; $minor = [int]$Matches[2]
-    # Vite 8 needs Node 20.19+ or 22.12+.
-    if ($major -eq 20) { return $minor -ge 19 }
-    if ($major -eq 22) { return $minor -ge 12 }
-    return $major -ge 23
+    if ($text -notmatch '^v?(\d+)\.(\d+)\.(\d+)$') { return $false }
+    $v = [version]$text.TrimStart('v')
+    return (($v.Major -eq 22 -and $v -ge [version]'22.22.2') -or
+            ($v.Major -eq 24 -and $v -ge [version]'24.15.0') -or $v.Major -ge 26)
 }
 
 function Get-Prerequisites {
@@ -147,7 +145,7 @@ function Get-WingetArgs([string]$id) {
         '--accept-source-agreements', '--accept-package-agreements')
 }
 
-Write-Step '檢查 git、Python 3.12+、Node.js 20.19+'
+Write-Step '檢查 git、Python 3.12+、Node.js 22.22.2+ (22.x)、24.15.0+ (24.x) 或 26+'
 $prereq = Get-Prerequisites
 if ($prereq.Missing.Count -gt 0) {
     $commands = $prereq.Missing | ForEach-Object {
@@ -238,6 +236,39 @@ if (Test-OmniKeepRepo $InstallDir) {
     }
 }
 
+$portTool = Join-Path $InstallDir 'scripts\install_port.py'
+$envExisted = Test-Path (Join-Path $InstallDir '.env')
+function Get-ServicePort {
+    if ($DryRun) {
+        if ($Port) { return $Port }
+        return 5000
+    }
+    $options = @($portTool, 'check')
+    if ($Port) { $options += "$Port" }
+    if (-not (Test-Path $portTool -PathType Leaf)) { throw "這份安裝缺少埠檢查工具，請依 README 更新舊版。" }
+    $chosen = & $prereq.Python.Exe @options
+    if ($LASTEXITCODE -eq 2 -and $chosen) {
+        if ($envExisted) { throw "埠 $chosen 已占用或不可用。保留既有設定，先確認原服務，請勿重複安裝。檢查：Get-NetTCPConnection -LocalPort $chosen" }
+        $other = if ($chosen -eq 51827) { 51828 } else { 51827 }
+        $script = (Join-Path $InstallDir 'scripts\install.ps1').Replace("'", "''")
+        $retry = "& '$script' -Port $other"
+        if ($NoRegister) { $retry += ' -NoRegister' }
+        if ($NoWatchdog) { $retry += ' -NoWatchdog' }
+        if ($NoStart) { $retry += ' -NoStart' }
+        Write-Host "埠 $chosen 已占用或不可用。未停止任何服務。請改用空閒埠："
+        Write-Host $retry
+        throw "連接埠 $chosen 無法使用。"
+    }
+    if ($LASTEXITCODE -ne 0) { throw '無法確認連接埠，請檢查原設定及安裝版本。' }
+    return [int]$chosen
+}
+$Port = Get-ServicePort
+$HealthUrl = "http://127.0.0.1:$Port/health"
+if (-not $DryRun -and -not $NoStart) {
+    $expectedCommit = & git -C $InstallDir rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or -not $expectedCommit) { throw '找不到安裝版本。' }
+}
+
 $VenvPython = Join-Path $InstallDir '.venv\Scripts\python.exe'
 
 # ── 3. Python 依賴 ───────────────────────────────────────────────
@@ -274,22 +305,9 @@ if ($envExisted) {
     Write-Note '.env 已存在，不覆寫。'
 } else {
     Invoke-Action 'python scripts\bootstrap_env.py' {
-        Invoke-Native $VenvPython @((Join-Path $InstallDir 'scripts\bootstrap_env.py'), '--project-dir', $InstallDir)
+        Invoke-Native $VenvPython @((Join-Path $InstallDir 'scripts\bootstrap_env.py'), '--project-dir', $InstallDir, '--port', "$Port")
     }
 }
-
-# The port the service listens on: PORT in .env, 5000 when it is not set there (as scripts\watchdog.ps1 reads it).
-function Get-ServicePort([string]$root) {
-    $envFile = Join-Path $root '.env'
-    if (Test-Path $envFile -PathType Leaf) {
-        foreach ($line in [IO.File]::ReadAllLines($envFile)) {
-            if ($line -match '^\s*PORT\s*=\s*["'']?(\d{1,5})["'']?\s*(#.*)?$') { return [int]$Matches[1] }
-        }
-    }
-    return 5000
-}
-$Port = Get-ServicePort $InstallDir
-$HealthUrl = "http://127.0.0.1:$Port/health"
 
 # ── 5. 前端 ──────────────────────────────────────────────────────
 
@@ -365,12 +383,8 @@ if ($NoWatchdog) {
 # ── 7. 啟動 ──────────────────────────────────────────────────────
 
 function Test-Health {
-    try {
-        $response = Invoke-RestMethod -Uri $HealthUrl -TimeoutSec 3
-        return ($response.status -eq 'healthy' -and $response.service -eq 'OmniKeep')
-    } catch {
-        return $false
-    }
+    & $VenvPython $portTool health $Port $expectedCommit
+    return ($LASTEXITCODE -eq 0)
 }
 
 $serviceUp = $false
@@ -379,19 +393,21 @@ if ($NoStart) {
     Write-Step '略過啟動（-NoStart）'
 } else {
     Write-Step '啟動 OmniKeep'
-    if (-not $DryRun -and (Test-Health)) {
-        Write-Note "已經有 OmniKeep 在 $HealthUrl 執行。"
-    } elseif ($watchdogReady) {
+    if ($watchdogReady) {
         Invoke-Action "Start-ScheduledTask `"$TaskName`"" { Start-ScheduledTask -TaskName $TaskName }
     } else {
         Invoke-Action '在背景執行 .venv\Scripts\python.exe run.py' {
             $logDir = Join-Path $env:LOCALAPPDATA 'OmniKeep\logs'
             New-Item -ItemType Directory -Path $logDir -Force | Out-Null
             $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
-            Start-Process -FilePath $VenvPython -ArgumentList @('-B', "`"$(Join-Path $InstallDir 'run.py')`"") `
+            $previousPort = $env:PORT
+            try {
+                $env:PORT = "$Port"
+                Start-Process -FilePath $VenvPython -ArgumentList @('-B', "`"$(Join-Path $InstallDir 'run.py')`"") `
                 -WorkingDirectory $InstallDir -WindowStyle Hidden `
                 -RedirectStandardOutput (Join-Path $logDir "service-$stamp.stdout.log") `
                 -RedirectStandardError (Join-Path $logDir "service-$stamp.stderr.log") | Out-Null
+            } finally { $env:PORT = $previousPort }
         }
     }
     if (-not $DryRun) {
@@ -412,6 +428,7 @@ if ($NoStart) {
                     Write-Note "排程「$TaskName」上次結果：$($taskInfo.LastTaskResult)（0 是正常；logs 資料夾裡連 watchdog.log 都沒有時，把這個數字貼給 agent）。"
                 }
             }
+            throw "啟動驗證失敗，請檢查 $HealthUrl 的 service、status 和 commit。"
         }
     }
 }
@@ -453,7 +470,11 @@ Write-Host ''
 if ($DryRun) {
     Write-Host '以上是 dry-run，沒有改動任何東西。' -ForegroundColor Green
 } else {
-    Write-Host '安裝完成。' -ForegroundColor Green
+    if ($serviceUp) {
+        Write-Host '安裝完成。' -ForegroundColor Green
+    } else {
+        Write-Host '檔案已備妥，已略過啟動及健康檢查。'
+    }
     if ($serviceUp -and -not $envExisted) {
         Write-Host "在這台電腦用瀏覽器打開 http://127.0.0.1:$Port 就能直接使用，不用登入。"
     } elseif ($serviceUp) {
@@ -461,6 +482,7 @@ if ($DryRun) {
         Write-Host "在這台電腦用瀏覽器打開 http://127.0.0.1:$Port 就能使用，預設不用登入。"
         Write-Host '看到登入頁的話（例如 .env 裡寫了 LOCAL_AUTO_LOGIN=false），輸入 .env 的 API_KEY。'
     }
+    if ($NoRegister) { return }
     if ($RegisterResult.NoAgent) {
         Write-Host '這台電腦沒有 Claude Code、Codex 或 Antigravity，所以沒有註冊到 agent；網頁照常可以用，設定都在右上角頭像選單的「設定」。'
         Write-Host "之後裝了 agent，再執行一次：& `"$VenvPython`" `"$(Join-Path $InstallDir 'scripts\register_agents.py')`""

@@ -551,6 +551,7 @@ try {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
     $stdout = Join-Path $logDir "service-$stamp.stdout.log"
     $stderr = Join-Path $logDir "service-$stamp.stderr.log"
+    $env:PORT = [string]$port
     $proc = Start-Process -FilePath $pythonExe -ArgumentList @('-B', ('"' + $runScript + '"')) `
         -WorkingDirectory $projectRoot -WindowStyle Hidden `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru

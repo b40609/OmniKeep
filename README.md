@@ -51,7 +51,7 @@ node --version
 npm.cmd --version
 ```
 
-找不到指令時，裝好工具後重開 PowerShell 再試。Git 和 npm 沒有另訂最低版本。安裝腳本只檢查 Node.js 20.19+ 或 22.12+，但部分前端工具要求更高。要符合整套工具的版本要求，請用 22.22.2 以上的 22.x、24.15.0 以上的 24.x 或 26 以上。
+找不到指令時，裝好工具後重開 PowerShell 再試。Git 和 npm 沒有另訂最低版本。安裝腳本會檢查 Node.js 版本，請用 22.22.2 以上的 22.x、24.15.0 以上的 24.x 或 26 以上。
 
 四行都顯示版本後，逐行執行下面的指令。遇到錯誤先停下來，見下方「安裝卡住時」。
 
@@ -65,13 +65,13 @@ npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 ```
 
-**啟動前**，如果 5000 已被占用，在同一個視窗先執行 `$env:PORT = "51827"`，下方網址也把 5000 換成 51827。每次重開 PowerShell 都要重設。沒衝突就直接啟動：
+**手動安裝啟動前**，如果 5000 已被占用，在同一個視窗先執行 `$env:PORT = "51827"`，下方網址也把 5000 換成 51827。每次重開 PowerShell 都要重設。沒衝突就直接啟動：
 
 ```powershell
 .\.venv\Scripts\python.exe run.py
 ```
 
-保留視窗，看到 `Application startup complete` 後，接著[打開首頁](#2-打開)。
+保留視窗，確認沒有埠衝突或啟動失敗後，接著[打開首頁](#2-打開)。
 
 **安裝卡住時**
 
@@ -90,11 +90,15 @@ npm.cmd --prefix frontend run build
 curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.sh | bash
 ```
 
+**一行安裝指定連接埠**：預設 5000。若已有人使用，安裝會停止，請直接複製畫面給的重試指令，不要關掉其他服務。若事先知道要用 51827，Windows 在上方指令最後加上 ` -Port 51827`，Mac、Linux 把最後的 `| bash` 換成 `| bash -s -- --port 51827`。Mac、Linux 先用 `git --version`、`python3 --version`、`node --version`、`npm --version` 確認工具，Linux 另需 venv。
+
+第一次安裝會記住選定的埠。已有設定時會沿用原埠，指定不同的埠會停止，不覆寫設定。已有服務在跑，請先確認原安裝，不要重裝。請勿用一行安裝升級。若啟動驗證失敗，請檢查畫面提示的日誌，不要把能開啟的其他網頁當成安裝成功。
+
 影片來源另需 Deno 處理部分 YouTube 驗證。Windows 使用 `-InstallPrereqs` 會嘗試補裝。工具版本同上。短影音與影片的畫面、聲音另外要 ffmpeg（沒有也能收網頁連結；安裝腳本會檢查，Windows 加 `-InstallPrereqs` 時用 winget 一起裝）。腳本做了什麼、怎麼移除，見[安裝細節](#安裝腳本做了什麼)。
 
 ### 2. 打開
 
-在這台電腦用瀏覽器打開 `http://127.0.0.1:5000`，會直接進主畫面，不用登入。
+一行安裝請使用驗證成功後顯示的網址。手動安裝預設是 `http://127.0.0.1:5000`，換埠後請改用指定的埠。在網址後加 `/health`，確認 service 是 OmniKeep、status 是 healthy，且 commit 與在安裝目錄執行 `git rev-parse HEAD` 相同。對不上先停。新裝在本機預設不用登入。
 
 第一次打開若沒有設定 AI，可以選「先不接 AI」，再略過 Telegram，直接新增連結、用關鍵字搜尋。新安裝不會自動接上免註冊的第三方 AI，也不會自動把查詢交給這些服務做向量搜尋。擷取連結仍需連線到來源網站。
 
@@ -135,7 +139,7 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 
 預設選 origin 最新的正式版本標籤，也能用 `-Version v1.6.1` 指定。只接受目前版本的後繼提交。工作區有未保存的改動、資料庫仍由工作程序使用，或找不到版本時會停止。
 
-腳本先建立並檢查本機備份，再切換版本、安裝依賴、建置前端，用獨立程序驗證 /health 與提交編號。失敗時嘗試回到原提交並重建，若已開始執行資料庫遷移也會從備份回復資料庫。相依套件仍須能下載，請保留畫面列出的備份和原提交。確認結果後再啟動服務。
+腳本先建立並檢查本機備份，再切換版本、安裝依賴、建置前端，用獨立程序驗證 /health 與提交編號。失敗時嘗試回到原提交並重建，若已開始執行資料庫遷移也會從備份回復資料庫。相依套件仍須能下載，請保留畫面列出的備份和原提交。看到「已退回舊版」表示舊版已通過驗證，這次升級仍以失敗結束。重新啟動後先核對原提交和收藏數，沒有確認退回時請依備份文件處理。
 
 搬機需另以安全方式轉移資料庫旁的主金鑰檔，或提供同一把環境金鑰。ZIP 不含主金鑰。啟用消化爐者也請保留去重帳本，升級會在本機另存副本。詳細步驟見 [備份與還原](docs/backup_restore.md)。
 
@@ -287,7 +291,7 @@ claude plugin install omnikeep@omnikeep
 
 安裝腳本可以重複執行，已完成的步驟會略過：
 
-1. 檢查 git、Python 3.12+、Node.js 20.19+ 或 22.12+（Windows 加 `-InstallPrereqs` 會用 winget 補裝）。
+1. 檢查 git、Python 3.12+、Node.js 22.x ≥ 22.22.2、24.x ≥ 24.15.0 或 26 以上（Windows 加 `-InstallPrereqs` 會用 winget 補裝）。
 2. 取得固定版本到 `~/OmniKeep`（從 repo 內執行時就用這個 repo），建立 `.venv` 並安裝依賴。
 3. 沒有 `.env` 時用 `scripts/bootstrap_env.py` 產生，存取金鑰隨機產生、不會顯示。只在這台電腦上用的話，不需要知道這把金鑰。
 4. 建置前端（`npm ci`、`npm run build`），啟動服務並設定自動重啟：Windows 是排程工作「OmniKeep Watchdog」（每分鐘檢查、登入時啟動），Linux 是 systemd 使用者服務，macOS 是 launchd。健康檢查用的埠讀 `.env` 的 `PORT`，沒有設定就是 5000。
