@@ -25,6 +25,7 @@ INSTALL_PS1 = ROOT / "scripts" / "install.ps1"
 INSTALL_SH = ROOT / "scripts" / "install.sh"
 
 _spec = importlib.util.spec_from_file_location("register_agents_gaps", ROOT / "scripts" / "register_agents.py")
+assert _spec is not None and _spec.loader is not None
 register_agents = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = register_agents  # dataclasses look the module up while building Context
 _spec.loader.exec_module(register_agents)
@@ -35,7 +36,7 @@ _spec.loader.exec_module(register_agents)
 def _texts_that_tell_people_what_to_run() -> list[Path]:
     # What a person or an agent reads and copies. docs/reports and docs/proposals are records
     # of what was run at the time and are left as they were.
-    paths = [ROOT / "README.md", ROOT / "docs" / "colleague_trial_guide.md"]
+    paths = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
     paths += sorted((ROOT / "skills").rglob("*.md"))
     paths += sorted((ROOT / "app").rglob("*.py"))
     return paths
@@ -215,7 +216,7 @@ def _status_error(cls, status: int, message: str, path: str = "/v1/models"):
 
 class _ListDenied:
     """The model list answers 401; chat answers as `chat_error` says (None: a good reply)."""
-    chat_error = None
+    chat_error: Exception | None = None
     chat_calls = 0
 
     def __init__(self, *, base_url, timeout, max_retries, **auth):
@@ -228,8 +229,8 @@ class _ListDenied:
 
     async def _create(self, **kwargs):
         type(self).chat_calls += 1
-        if type(self).chat_error:
-            raise type(self).chat_error
+        if error := type(self).chat_error:
+            raise error
         reply = '{"回覆": "連線成功", "數字": 42}'
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))])
 

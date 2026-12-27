@@ -56,7 +56,7 @@
 
 | 優先 | 現況證據 | 缺口與技術後果 | 對照更完整的設計 |
 |---|---|---|---|
-| **P0** | `app/config.py:12` 預設固定 API key；`app/main.py:70-92` CORS `*` 且中介層只攔 `/mcp`；`app/routers/ingest.py:17-31` 定義 `verify_api_key()` 卻沒有用 `Depends` 掛到 ingest 路由；多個寫入／刪除 API 也沒有路由層驗證；`AUDIT_HANDOFF_GPT61.md` 記載 tunnel 與測試曾寫入 live DB | **靜態程式碼顯示 `/api/ingest` 等 API 缺少應用層認證**。若外網能連到 `/api`，可能被未授權讀寫；須先確認實際 reverse proxy／tunnel 存取政策。本調查未對外網進行存取測試，也無法宣稱實際已遭暴露 | API 預設拒絕、細分讀寫權限、測試 DB 隔離、限制公開範圍、稽核日誌 |
+| **P0** | `app/config.py:12` 預設固定 API key；`app/main.py:70-92` CORS `*` 且中介層只攔 `/mcp`；`app/routers/ingest.py:17-31` 定義 `verify_api_key()` 卻沒有用 `Depends` 掛到 ingest 路由；多個寫入／刪除 API 也沒有路由層驗證；當時的稽核交接紀錄 記載 tunnel 與測試曾寫入 live DB | **靜態程式碼顯示 `/api/ingest` 等 API 缺少應用層認證**。若外網能連到 `/api`，可能被未授權讀寫；須先確認實際 reverse proxy／tunnel 存取政策。本調查未對外網進行存取測試，也無法宣稱實際已遭暴露 | API 預設拒絕、細分讀寫權限、測試 DB 隔離、限制公開範圍、稽核日誌 |
 | **P1** | `app/pipeline.py:107-136`：Gemini 看完整影片；失敗或無 Gemini 時僅用影片標題、頻道、URL 問其他 LLM | metadata-only 可能得到看似完整、實則無影片證據的 L2；`deep_analysis` 目前無來源段落級定位 | Readwise 的 timestamp transcript、Pi-tree 的 source evidence |
 | **P1** | `app/watch/taste.py`、`app/radar/recommender.py`：分類、AI tags 權重與 14 天衰減；探索項取排序尾部，固定 4:1 插入 | 這是**決定性尾段穿插**，並非真正隨機的 ε-greedy；技術 tag 拼寫不一致會影響信號，沒有個人／專案意圖向量 | CondenseIt 多信號、embedding、冷啟動與「Why ranked here?」；Prismis 的 context.md |
 | **P1** | `app/radar/clustering.py`：48h 內標題字詞 Jaccard >0.35，事件來源數單純 +1 | 同一事件跨語言／不同標題容易漏合併；同來源反覆更新可能膨脹來源統計 | Cruxwire semantic clustering，利用 URL canonical、實體、時間與相似度 |
