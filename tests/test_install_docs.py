@@ -44,10 +44,11 @@ def test_readme_and_script_show_the_same_one_liner():
 
 
 def test_windows_quick_start_works_before_the_release_tag_exists():
-    quick = README.read_text(encoding="utf-8").split("## 三分鐘開始用", 1)[1]
+    quick = README.read_text(encoding="utf-8").split("## 第一次安裝", 1)[1]
     install, first_run = quick.split("### 2. 打開", 1)
     commands = install.split(RAW_URL)[0].splitlines()
     steps = [
+        "git --version", "python --version", "node --version", "npm.cmd --version",
         "git clone --branch main https://github.com/b40609/OmniKeep.git",
         "cd OmniKeep", "python -m venv .venv",
         r".\.venv\Scripts\python.exe -m pip install -r requirements.txt",

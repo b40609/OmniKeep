@@ -13,7 +13,7 @@
 [![Docker Ready](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[三分鐘開始用](#三分鐘開始用) •
+[第一次安裝](#第一次安裝) •
 [它能做什麼](#它能做什麼) •
 [收錄管道](#收錄管道) •
 [AI 連線](#ai-連線) •
@@ -36,11 +36,24 @@
 
 ---
 
-## 三分鐘開始用
+## 第一次安裝
 
 ### 1. 安裝
 
-**Windows 先試用 GitHub main**（開發版）。先裝好 Git、Python 3.12+、Node.js 20.19+ 或 22.12+（含 npm）。在空資料夾打開 PowerShell，逐行執行，遇到錯誤就停。這個方式不用 agent，也不會註冊自動啟動或 MCP。
+**Windows 手動安裝**（main 開發版，隨時可用）。第一次要下載套件和建置網頁，請預留幾分鐘，網路慢會更久。這種裝法不會設定自動啟動或註冊 MCP。
+
+先裝好 [Git](https://git-scm.com/downloads/win)、[Python](https://www.python.org/downloads/windows/)（3.12 以上）和 [Node.js](https://nodejs.org/)（建議 24.x 最新版，至少 24.15.0，含 npm）。在空資料夾開 PowerShell，逐行檢查：
+
+```powershell
+git --version
+python --version
+node --version
+npm.cmd --version
+```
+
+找不到指令時，裝好工具後重開 PowerShell 再試。Git 和 npm 沒有另訂最低版本。安裝腳本只檢查 Node.js 20.19+ 或 22.12+，但部分前端工具要求更高。要符合整套工具的版本要求，請用 22.22.2 以上的 22.x、24.15.0 以上的 24.x 或 26 以上。
+
+四行都顯示版本後，逐行執行下面的指令。遇到錯誤先停下來，見下方「安裝卡住時」。
 
 ```powershell
 git clone --branch main https://github.com/b40609/OmniKeep.git
@@ -50,12 +63,22 @@ python -m venv .venv
 .\.venv\Scripts\python.exe scripts/bootstrap_env.py
 npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
+```
+
+**啟動前**，如果 5000 已被占用，在同一個視窗先執行 `$env:PORT = "51827"`，下方網址也把 5000 換成 51827。每次重開 PowerShell 都要重設。沒衝突就直接啟動：
+
+```powershell
 .\.venv\Scripts\python.exe run.py
 ```
 
-保留視窗，等畫面顯示服務已啟動，再跳到[打開](#2-打開)。若 5000 已有人用，啟動前可在這個視窗執行 `$env:PORT = '51827'`（換成未使用的埠），下方網址和每次重新開啟都用同一個埠。第一次下載與建置可能超過三分鐘。
+保留視窗，看到 `Application startup complete` 後，接著[打開首頁](#2-打開)。
 
-**一行安裝（另一種裝法）** 固定使用 v1.6.1，待該標籤發佈後才能使用。會設定自動啟動及註冊已有的 agent，已照上面試用的人不用再跑。macOS 和 Linux 的腳本未經實機驗證。
+**安裝卡住時**
+
+- 如果先前已成功建立設定，重跑 `bootstrap_env.py` 會拒絕覆蓋，這是正常的。回到 OmniKeep 資料夾，從 `npm.cmd --prefix frontend ci` 繼續。若第一次就失敗，先確認下載的專案含有 `.env.example`。
+- npm 的稽核提醒或建置檔案過大警告很常見。指令成功結束就能繼續，不要執行 `npm audit fix --force`。
+
+**另一種裝法：一行安裝正式版**。先看[版本列表](https://github.com/b40609/OmniKeep/releases)。還沒看到 v1.6.1 時請用上方手動安裝。發布後，下列指令會從 v1.6.1 標籤下載腳本，再安裝同一版。腳本會嘗試設定自動啟動並註冊已有的 agent，已手動安裝就不用再跑。macOS 和 Linux 腳本未經實機驗證。
 
 ```powershell
 # Windows（Windows PowerShell 5.1 或 PowerShell 7）
@@ -67,7 +90,7 @@ npm.cmd --prefix frontend run build
 curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/install.sh | bash
 ```
 
-影片來源另需 Deno 處理部分 YouTube 驗證。Windows 使用 `-InstallPrereqs` 會嘗試補裝。需要 git、Python 3.12+、Node.js 20.19+ 或 22.12+。短影音與影片的畫面、聲音另外要 ffmpeg（沒有也能收網頁連結；安裝腳本會檢查，Windows 加 `-InstallPrereqs` 時用 winget 一起裝）。腳本做了什麼、怎麼移除，見[安裝細節](#安裝腳本做了什麼)。
+影片來源另需 Deno 處理部分 YouTube 驗證。Windows 使用 `-InstallPrereqs` 會嘗試補裝。工具版本同上。短影音與影片的畫面、聲音另外要 ffmpeg（沒有也能收網頁連結；安裝腳本會檢查，Windows 加 `-InstallPrereqs` 時用 winget 一起裝）。腳本做了什麼、怎麼移除，見[安裝細節](#安裝腳本做了什麼)。
 
 ### 2. 打開
 
@@ -75,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 
 第一次打開若沒有設定 AI，可以選「先不接 AI」，再略過 Telegram，直接新增連結、用關鍵字搜尋。新安裝不會自動接上免註冊的第三方 AI，也不會自動把查詢交給這些服務做向量搜尋。擷取連結仍需連線到來源網站。
 
-**試存與匯出**　按「新增」貼上一個公開文章網址，送出後在頂部搜尋文章標題中的幾個字。從右上角頭像 › 設定 › 資料與備份 › 開啟匯出 › 完整 JSON，打開下載檔，確認 `items` 裡有該網址。匯出檔不含完整設定，升級前請另做資料庫備份。
+**試存與匯出**　按「新增」貼上一個公開文章網址，送出後在頂部搜尋文章標題中的幾個字。從右上角頭像 › 設定 › 資料與備份 › 開啟匯出 › 完整 JSON，打開下載檔，確認 `items` 裡有該網址。完整 JSON 最多匯出 100,000 筆，不含完整設定，升級前請另做資料庫備份。
 
 **關掉再開**　上面的手動試用方式要在 PowerShell 按 Ctrl+C 停止服務，關閉網頁只會關掉分頁。下次在同一個 OmniKeep 資料夾執行 `.\.venv\Scripts\python.exe run.py`，重新整理網頁，再搜尋一次。不用重建設定檔。
 
@@ -239,7 +262,7 @@ AI 連線在「設定 › AI」管理，分成兩層：
 
 ## 進階：安裝細節與其他裝法
 
-這一節之後都是進階內容。照「三分鐘開始用」裝好、只在這台電腦上用的話，可以不用看。
+這一節之後都是進階內容。照「第一次安裝」裝好、只在這台電腦上用的話，可以不用看。
 
 三種裝法。Windows 想先試用 main，請用上面的[手動試用步驟](#1-安裝)。
 
@@ -337,7 +360,7 @@ Docker 映像預設不含本機語音轉錄，也沒有 Chrome；要加入本機
 
 #### 1. 安裝環境與依賴
 - **後端**：Python 3.12+（CI 測試 3.12 與 3.14）
-- **前端建置**：Node.js 20.19+ 或 22.12+（前端用 Vite 8；Python 本地部署也必須建置一次）
+- **前端建置**：建議 Node.js 24.x 最新版（至少 24.15.0，其他版本見[安裝](#1-安裝)；Python 本地部署也必須建置一次）
 
 ```bash
 # 建立並啟動 Python 虛擬環境
