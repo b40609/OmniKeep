@@ -20,7 +20,7 @@
 
 ## 2. 範圍、版本與證據規則
 
-先讀取 AUDIT_HANDOFF_GPT61.md 與 docs/competitive_landscape.md，包含第 F 節。之後直接檢查 GitHub 原始碼與本機 clone，不以 README、stars 或宣傳文案推定功能。
+先讀取 當時的稽核交接紀錄 與 docs/competitive_landscape.md，包含第 F 節。之後直接檢查 GitHub 原始碼與本機 clone，不以 README、stars 或宣傳文案推定功能。
 
 競品 clone 保存在研究者本機的獨立研究目錄（未納入本倉庫），六套深讀、四套定向讀。固定版本如下；文內程式碼連結一律使用完整 commit，不指向會移動的 main。
 
