@@ -154,7 +154,8 @@ def test_a_telegram_request_never_logs_its_token(before, after, logged):
 def test_windows_scripts_read_the_port_instead_of_assuming_5000(script):
     text = (REPO / script).read_text(encoding="utf-8-sig")
     assert "127.0.0.1:5000" not in text and "-LocalPort 5000" not in text
-    assert "Get-ServicePort" in text and "return 5000" in text  # PORT from .env, 5000 when not set
+    assert "Get-ServicePort" in text and "install_port.py" in text
+    assert "127.0.0.1:$port/health" in text.lower()
 
 
 def test_run_bat_only_hands_over_to_the_installer():

@@ -45,7 +45,7 @@ def test_failed_probe_restores_data_and_old_release(tmp_path, monkeypatch):
             raise subprocess.CalledProcessError(1, "probe")
 
     monkeypatch.setattr(update, "check_health", health)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(update.ReleaseRestored, match="已退回舊版"):
         update.apply_release("next", "stable", db, snapshot)
     assert switch.call_args.args == ("switch", "--detach", "stable")
     assert build.call_count == 2

@@ -78,15 +78,13 @@ function Repair-ProcessTempEnv {
 }
 Repair-ProcessTempEnv
 
-# The port and bind host the service listens on: PORT / HOST in .env, 5000 / 127.0.0.1 by default.
-function Get-ServicePort([string]$root) {
-    $envFile = Join-Path $root '.env'
-    if (Test-Path $envFile -PathType Leaf) {
-        foreach ($line in [IO.File]::ReadAllLines($envFile)) {
-            if ($line -match '^\s*PORT\s*=\s*["'']?(\d{1,5})["'']?\s*(#.*)?$') { return [int]$Matches[1] }
-        }
+$portTool = Join-Path $PSScriptRoot 'install_port.py'
+function Get-ServicePort([string]$settingsPath) {
+    $resolved = & $pythonExe -B $portTool resolve $settingsPath
+    if ($LASTEXITCODE -ne 0 -or -not $resolved) {
+        throw 'Cannot determine PORT. Check the environment and installation. Recovery skipped.'
     }
-    return 5000
+    return [int]$resolved
 }
 function Get-ServiceHost([string]$root) {
     $envFile = Join-Path $root '.env'
@@ -110,7 +108,7 @@ function Get-ConflictingPortListeners([int]$listenPort, [string]$bindHost = '127
     return @(Get-NetTCPConnection -LocalPort $listenPort -State Listen -ErrorAction SilentlyContinue |
         Where-Object { $conflictAddrs -contains $_.LocalAddress })
 }
-$port = Get-ServicePort $projectRoot
+$port = Get-ServicePort (Join-Path $projectRoot '.env')
 $serviceHost = Get-ServiceHost $projectRoot
 $healthUrl = "http://127.0.0.1:$port/health"
 
