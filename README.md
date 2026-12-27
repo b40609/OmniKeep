@@ -65,7 +65,7 @@ npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 ```
 
-**手動安裝啟動前**，如果 5000 已被占用，在同一個視窗先執行 `$env:PORT = "51827"`，下方網址也把 5000 換成 51827。每次重開 PowerShell 都要重設。沒衝突就直接啟動：
+**手動安裝啟動前**，在 PowerShell 執行 `Get-NetTCPConnection -LocalPort 5000 -State Listen -ErrorAction SilentlyContinue`，有列出連線就代表埠已被占用。如果 5000 已被占用，在同一個視窗先執行 `$env:PORT = "51827"`，下方網址也把 5000 換成 51827。每次重開 PowerShell 都要重設。沒衝突就直接啟動：
 
 ```powershell
 .\.venv\Scripts\python.exe run.py
@@ -91,6 +91,18 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 ```
 
 **不用先查 5000 有沒有人用。** 第一次用一行安裝時，如果預設的 5000 已被占用，安裝程式會自動停下來，照貼畫面給的換埠指令就好，不用關掉其他服務。Mac、Linux 請先用 `git --version`、`python3 --version`、`node --version`、`npm --version` 確認工具，Linux 另需 venv。
+
+首次安裝換埠時若看到 `Cannot determine PORT`，先用下面對應的一行清除目前視窗的臨時 `PORT`，再重跑同一條換埠指令。若仍失敗，請停下來檢查原設定和依賴。
+
+PowerShell
+```powershell
+Remove-Item Env:PORT
+```
+
+Bash
+```bash
+unset PORT
+```
 
 想直接改用 51827，也可以選以下一行，與上面的預設安裝擇一即可。
 
@@ -146,6 +158,8 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 **舊版沒有更新腳本（例如 de03aa2），或目標是 main**，請照[手動備份、更新、檢查與退回](docs/backup_restore.md#手動更新與退回)。已有收藏的舊庫會保留原來的 AI 和 MCP 存取行為。若 /health 顯示 `degraded`，請先排除 AI 連線升級錯誤，再重啟檢查。
 
 **已經有更新腳本，且要更新到已發布的正式標籤**，Windows 的 Git 安裝可在停止該份服務、確定 watchdog 不會重啟它後，從安裝目錄執行下列指令。腳本不會停止其他程序、調整排程或啟動正式連接埠。
+
+若有設定自動啟動，先在 Windows「工作排程器」的「工作排程器程式庫」找到「OmniKeep Watchdog」，確認動作指向這份安裝，按右鍵選「停用」，再停止服務。完成更新或退回並核對資料後，將原本啟用的工作改回「啟用」。
 
 ```powershell
 .\scripts\update.ps1
@@ -308,7 +322,7 @@ claude plugin install omnikeep@omnikeep
 1. 檢查 git、Python 3.12+、Node.js 22.x ≥ 22.22.2、24.x ≥ 24.15.0 或 26 以上（Windows 加 `-InstallPrereqs` 會用 winget 補裝）。
 2. 取得固定版本到 `~/OmniKeep`（從 repo 內執行時就用這個 repo），建立 `.venv` 並安裝依賴。
 3. 沒有 `.env` 時用 `scripts/bootstrap_env.py` 產生，存取金鑰隨機產生、不會顯示。只在這台電腦上用的話，不需要知道這把金鑰。
-4. 建置前端（`npm ci`、`npm run build`），啟動服務並設定自動重啟：Windows 是排程工作「OmniKeep Watchdog」（每分鐘檢查、登入時啟動），Linux 是 systemd 使用者服務，macOS 是 launchd。健康檢查和程式使用同一個埠。啟動環境的 `PORT` 優先，其次是設定檔的 `PORT`（可用 `export`，重複時取最後一筆），兩者都沒有才用 5000。
+4. 建置前端（`npm ci`、`npm run build`），啟動服務並設定自動重啟：Windows 是排程工作「OmniKeep Watchdog」（每分鐘檢查、登入時啟動），Linux 是 systemd 使用者服務，macOS 是 launchd。健康檢查和程式使用同一個埠。啟動環境的 `PORT` 優先，其次是設定檔的 `PORT`（可用 `export`，重複時取最後一筆），兩者都沒有才用 5000。工作排程不一定會繼承終端機臨時設定的 `PORT`，第一次安裝要固定埠號請用安裝指令的換埠參數。
 5. 用 `scripts/register_agents.py` 把 stdio MCP 與 `omnikeep-setup` Skill 註冊到這台電腦的 Claude Code（`claude mcp add -s user`）、Codex（`codex mcp add`）、Antigravity（`~/.gemini/config/mcp_config.json`）。agent 的設定檔裡不放任何金鑰；已經有別的 `omnikeep` 設定時不覆蓋，要加 `--force`。這台電腦一個 agent 都沒有時略過這一步，安裝照樣完成，網頁可以直接用；之後裝了 agent 再執行一次 `scripts/register_agents.py` 就好。
 
 想先看會做什麼：Windows 加 `-DryRun`，macOS、Linux 加 `--dry-run`；`python scripts/register_agents.py --dry-run` 只看註冊的部分。
