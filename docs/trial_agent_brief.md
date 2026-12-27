@@ -8,7 +8,7 @@
 
 這台電腦上已經有一套正式的 OmniKeep 在跑，不能碰到它：
 
-- 不要讀寫 `C:\Users\user\Desktop\OmniKeep`，不要結束或重啟 5000 埠上的程式，不要動排程工作「OmniKeep Watchdog」。
+- 不要讀寫 `<既有安裝目錄>`，不要結束或重啟 5000 埠上的程式，不要動排程工作「OmniKeep Watchdog」。
 - 安裝時一定要加 `-NoWatchdog -NoStart -AgentHome`（下面的指令已經寫好），否則會蓋掉正式那套的排程和 agent 設定。
 - 不 commit、不 push、不開 issue、不對外發送訊息（Telegram 測試只用你自己建的測試機器人，沒有就略過）。
 - 不讀、不印 `.env` 裡的金鑰。要呼叫 API 時，用 PowerShell 把 `API_KEY` 讀進變數再帶進請求標頭，不要把值印出來。

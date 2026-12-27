@@ -1,7 +1,7 @@
 # OmniKeep 每週免費 LLM 管道查證與目錄更新報告（2026-11-23）
 
 - **執行日期**：2026-11-23
-- **Git 提交與推送**：commit `b4456f3`（已 push 至 `origin/main`，更新 [app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py) 與 [catalog/omnikeep-catalog.json](file:///C:/Users/user/Desktop/OmniKeep/catalog/omnikeep-catalog.json)，`CATALOG_REVISION = 2026112302`）
+- **Git 提交與推送**：commit `b4456f3`（已 push 至 `origin/main`，更新 [app/provider_catalog.py](../../app/provider_catalog.py) 與 [catalog/omnikeep-catalog.json](../../catalog/omnikeep-catalog.json)，`CATALOG_REVISION = 2026112302`）
 - **測試結果**：`python -X utf8 -m pytest -q --basetemp="$env:LOCALAPPDATA/Temp/okpt/weekly" -p no:cacheprovider` -> `1431 passed, 2 skipped, 1 warning in 208.45s (0:03:28)`
 
 ---
@@ -19,7 +19,7 @@
 本次僅異動現有卡片之資料欄位（`models`、`limits`、`notes`、`verified`）與 `CATALOG_REVISION`；未改動任何 `base_url`、`kind`、`key_mode`、`key_url`，未新增或刪除卡片，且不含「訓練」字樣。所有點名卡片皆為 `key_mode: "required"`，無法不帶金鑰實測，未實測項目均於 `notes` 標明。
 
 ### 1. `bazaarlink`（BazaarLink（免費模型））
-- **檔案位置**：[app/provider_catalog.py:164-176](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L164-L176)
+- **檔案位置**：[app/provider_catalog.py:164-176](../../app/provider_catalog.py#L164-L176)
 - **官方查證來源**：
   - `https://bazaarlink.ai/free`、`https://api.bazaarlink.ai/v1/models`、`https://bazaarlink.ai/en/docs/api`、`https://bazaarlink.ai/skill.md`
 - **查證發現**：
@@ -33,7 +33,7 @@
   - `verified` 維持 `"2026-11-23"`。
 
 ### 2. `groq`（Groq）
-- **檔案位置**：[app/provider_catalog.py:68-79](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L68-L79)
+- **檔案位置**：[app/provider_catalog.py:68-79](../../app/provider_catalog.py#L68-L79)
 - **官方查證來源**：
   - `https://console.groq.com/docs/rate-limits.md`、`https://console.groq.com/docs/models.md`、`https://console.groq.com/docs/deprecations.md`、`https://console.groq.com/docs/structured-outputs.md`
 - **查證發現**：
@@ -44,7 +44,7 @@
   - `verified` 更新為 `"2026-11-23"`。
 
 ### 3. `nvidia`（NVIDIA NIM（Free Endpoint））
-- **檔案位置**：[app/provider_catalog.py:191-201](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L191-L201)
+- **檔案位置**：[app/provider_catalog.py:191-201](../../app/provider_catalog.py#L191-L201)
 - **官方查證來源**：
   - `https://integrate.api.nvidia.com/v1/models`、`https://build.nvidia.com/minimaxai/minimax-m3.1-flash`、`https://build.nvidia.com/mistralai/mistral-large-4-1t-a52b`、`https://build.nvidia.com/deepseek-ai/deepseek-v4.1-flash`、`https://forums.developer.nvidia.com/t/388912.json`
 - **查證發現**：
@@ -56,7 +56,7 @@
   - `verified` 更新為 `"2026-11-23"`。
 
 ### 4. `requesty`（Requesty（免費模型））
-- **檔案位置**：[app/provider_catalog.py:151-162](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L151-L162)
+- **檔案位置**：[app/provider_catalog.py:151-162](../../app/provider_catalog.py#L151-L162)
 - **官方查證來源**：
   - `https://docs.requesty.ai/features/free-models`、`https://www.requesty.ai/pricing`、`https://docs.requesty.ai/features/in-flight-rate-limits`、`https://router.requesty.ai/v1/models`
 - **查證發現**：
@@ -68,7 +68,7 @@
   - `verified` 更新為 `"2026-11-23"`。
 
 ### 5. `zai`（Z.AI（GLM Flash））
-- **檔案位置**：[app/provider_catalog.py:110-121](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L110-L121)
+- **檔案位置**：[app/provider_catalog.py:110-121](../../app/provider_catalog.py#L110-L121)
 - **官方查證來源**：
   - `https://docs.z.ai/guides/overview/pricing.md`、`https://docs.z.ai/guides/llm/glm-4.7.md`、`https://docs.z.ai/guides/vlm/glm-4.6v.md`、`https://docs.z.ai/api-reference/rate-limit.md`、`https://docs.z.ai/devpack/notice/api-key-management.md`
 - **查證發現**：
@@ -81,7 +81,7 @@
   - `verified` 更新為 `"2026-11-23"`。
 
 ### 6. `itera`（Itera Compute（Qwen3.8 27B））
-- **檔案位置**：[app/provider_catalog.py:229-241](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L229-L241)
+- **檔案位置**：[app/provider_catalog.py:229-241](../../app/provider_catalog.py#L229-L241)
 - **官方查證來源**：
   - `https://iteracompute.com/free`、`https://iteracompute.com/free-tier-terms/`、`https://api.iteracompute.com/v1/models`
 - **查證發現**：
@@ -96,7 +96,7 @@
 
 ## 三、待使用者決定事項（步驟 3）
 
-1. **Itera Compute 明日到期（2026-11-24 16:00 台灣時間）處置**：依 [app/provider_catalog.py:442-445](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L442-L445) 之 `ended()` 機制，過了 `2026-11-24` 後系統會自動標示為 `ended: true`。請決定下週是否保留該卡片（供 cutoff 前曾儲值帳號繼續用共享免費 `Auto`）或整個移除。
+1. **Itera Compute 明日到期（2026-11-24 16:00 台灣時間）處置**：依 [app/provider_catalog.py:442-445](../../app/provider_catalog.py#L442-L445) 之 `ended()` 機制，過了 `2026-11-24` 後系統會自動標示為 `ended: true`。請決定下週是否保留該卡片（供 cutoff 前曾儲值帳號繼續用共享免費 `Auto`）或整個移除。
 2. **BazaarLink 端點確認**：現有卡片 `base_url` 為 `https://api.bazaarlink.ai/v1`，與官網最新文件一致；FreeLLMAPI 舊索引列 `https://bazaarlink.ai/api/v1`（官網註明亦相容），本次維持不變。
 3. **下列新增管道是否納入正式卡片**：本次依規則未新增卡片，請自第 5 節清單挑選要測試與收錄的管道。
 

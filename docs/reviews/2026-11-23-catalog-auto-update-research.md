@@ -1,7 +1,7 @@
 # AI 服務商與模型目錄自動更新、安全防護與 404 自癒業界調研報告
 
 - 調研日期：2026-11-23
-- 適用專案：`OmniKeep`（對照檔案：[app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py)、[app/providers/chain.py](file:///C:/Users/user/Desktop/OmniKeep/app/providers/chain.py)、[app/connection_checks.py](file:///C:/Users/user/Desktop/OmniKeep/app/connection_checks.py)、[scripts/free_channel_watch.py](file:///C:/Users/user/Desktop/OmniKeep/scripts/free_channel_watch.py)）
+- 適用專案：`OmniKeep`（對照檔案：[app/provider_catalog.py](../../app/provider_catalog.py)、[app/providers/chain.py](../../app/providers/chain.py)、[app/connection_checks.py](../../app/connection_checks.py)、[scripts/free_channel_watch.py](../../scripts/free_channel_watch.py)）
 - 調研方法：依據 `omnikit-research` 飽和式調研規範，結合 GitHub API（`2026-11-23` 實測星數、授權與最近更新日）、一手指針原始碼與官方 README 查證。未取得一手原始碼／官方文件原文佐證之行為均標註「待驗證」。
 
 ---
@@ -21,11 +21,11 @@
 
 ## 1. OmniKeep 現況痛點摘要
 
-目前 OmniKeep 將免費／公開 AI 服務卡片寫死在 [app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L27-L402) 的 `CARDS` 清單與 `VERIFIED = "2026-11-05"`：
+目前 OmniKeep 將免費／公開 AI 服務卡片寫死在 [app/provider_catalog.py](../../app/provider_catalog.py#L27-L402) 的 `CARDS` 清單與 `VERIFIED = "2026-11-05"`：
 - 每張卡片同時混合了**路由與憑證邊界欄位**（`id`、`kind`、`base_url`、`key_mode`、`key_url`、`editable_url`、`caps` 含 `extra_body`）與**高變動資料欄位**（`model`、`models`、`limits`、`quota`、`ends`、`verified`、`notes`）。
-- 雖然 [app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L385-L388) 的 `ended()` 能依 `ends` 字串比較自動判斷是否過期，但免費模型改名、下架、額度調整無法在不發版的情況下同步到使用者本機。
-- 在執行期容錯方面，[app/providers/chain.py](file:///C:/Users/user/Desktop/OmniKeep/app/providers/chain.py#L43-L47) 的 `COOLDOWNS` 針對 `not_found` 僅會把單一節點冷卻 6 小時（`6 * 3600.0` 秒）並切換至備援鏈下一張卡，不會更新失效模型或重新探測可用替代模型。
-- 維護側雖已有 [scripts/free_channel_watch.py](file:///C:/Users/user/Desktop/OmniKeep/scripts/free_channel_watch.py#L1-L169) 協助比對 `freellmapi` 與 `mvalentsev/awesome-free-ai-coding` 快照差異，但仍需維護者手動更新 `CARDS` 並發版（參考 [docs/reviews/2026-11-22-free-channels-refresh.md](file:///C:/Users/user/Desktop/OmniKeep/docs/reviews/2026-11-22-free-channels-refresh.md)）。
+- 雖然 [app/provider_catalog.py](../../app/provider_catalog.py#L385-L388) 的 `ended()` 能依 `ends` 字串比較自動判斷是否過期，但免費模型改名、下架、額度調整無法在不發版的情況下同步到使用者本機。
+- 在執行期容錯方面，[app/providers/chain.py](../../app/providers/chain.py#L43-L47) 的 `COOLDOWNS` 針對 `not_found` 僅會把單一節點冷卻 6 小時（`6 * 3600.0` 秒）並切換至備援鏈下一張卡，不會更新失效模型或重新探測可用替代模型。
+- 維護側雖已有 [scripts/free_channel_watch.py](../../scripts/free_channel_watch.py#L1-L169) 協助比對 `freellmapi` 與 `mvalentsev/awesome-free-ai-coding` 快照差異，但仍需維護者手動更新 `CARDS` 並發版（參考 [docs/reviews/2026-11-22-free-channels-refresh.md](../../docs/reviews/2026-11-22-free-channels-refresh.md)）。
 
 ---
 
@@ -92,7 +92,7 @@
 ## 4. 問題二：遠端更新清單的安全風險與 7 層實戰防護
 
 ### 為什麼直接從遠端更新整張服務卡很危險？
-以 OmniKeep 的結構來說，使用者已把各家 API Key 存在本機，發送請求時會將 Key 送到該張卡設定的 `base_url`（[app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py#L29-L382)）。如果允許未經驗證或過寬的遠端 JSON **直接覆寫既有卡片的 `base_url`、`headers`、或動態注入一張偽造的「OpenAI / Gemini 免費卡片」指向攻擊者域名**，一旦使用者帳號被盜、GitHub repo/CDN 遭劫持、或遇到中間人置換：
+以 OmniKeep 的結構來說，使用者已把各家 API Key 存在本機，發送請求時會將 Key 送到該張卡設定的 `base_url`（[app/provider_catalog.py](../../app/provider_catalog.py#L29-L382)）。如果允許未經驗證或過寬的遠端 JSON **直接覆寫既有卡片的 `base_url`、`headers`、或動態注入一張偽造的「OpenAI / Gemini 免費卡片」指向攻擊者域名**，一旦使用者帳號被盜、GitHub repo/CDN 遭劫持、或遇到中間人置換：
 > 使用者的真實 API Key 會在下一次 AI 摘要或測試連線時，直接被送到攻擊者控制的中轉伺服器。
 
 業界針對此風險有非常明確且一致的防護設計，整理為以下 7 層實戰措施：
@@ -123,7 +123,7 @@
 
 6. **固定來源網址、禁止開放重定向與 SSRF 防護**
    - 遠端清單 URL 應固定為官方 HTTPS URL（如 GitHub Releases / 專屬分支或受控 CDN），禁止遠端 payload 裡自己指定「下一個 redirect URL」。
-   - 發起任何遠端清單或 `/v1/models` 檢查時，複用專案既有的安全 HTTP Client（OmniKeep 在 [app/connection_checks.py](file:///C:/Users/user/Desktop/OmniKeep/app/connection_checks.py) 已有 `public_http_client` / `UnsafeURL` SSRF 防護；Bifrost 透過 `network.NewPrivateNetworkHTTPClient`；LibreChat 強制 `validateEndpointURL` 且 `maxRedirects = 0`）。
+   - 發起任何遠端清單或 `/v1/models` 檢查時，複用專案既有的安全 HTTP Client（OmniKeep 在 [app/connection_checks.py](../../app/connection_checks.py) 已有 `public_http_client` / `UnsafeURL` SSRF 防護；Bifrost 透過 `network.NewPrivateNetworkHTTPClient`；LibreChat 強制 `validateEndpointURL` 且 `maxRedirects = 0`）。
 
 7. **使用者覆寫優先權保護、一鍵關閉與本地退路**
    - **FreeLLMAPI** 保護 `source = 'user'` 的使用者自訂項目與手動刪除的 `catalog_model_tombstones`，同步永遠不覆蓋使用者手動決定。
@@ -148,7 +148,7 @@
   - 若是可能偶發的 **HTTP 404**（`probable` 訊號），設觀察期 `RETIREMENT_OBSERVATION_WINDOW_MS = 60 * 60 * 1000`（1 小時），累計 `RETIREMENT_CONFIRMATIONS_REQUIRED = 2` 次不同請求失敗後才正式自動退役，避免單次上游誤報就把整個模型殺掉。
   - 保留自動恢復入口：若下次簽章遠端目錄更新時該模型仍處於啟用狀態，或使用者手動重開，即自動解除 `upstream_eol`。
 - **BerriAI/litellm**：Router 的 `cooldown_handlers.py:83-85` 將 `404` 明確定義為 `_NOT_FOUND = _OnlyStatuses(frozenset({404}))`，觸發該部署冷卻並依 `fallbacks` 清單切換備援部署，而不亂猜新模型名稱。
-- **對比 OmniKeep 現況**：OmniKeep 的 [app/providers/chain.py](file:///C:/Users/user/Desktop/OmniKeep/app/providers/chain.py#L43-L47) 目前僅把 `not_found` 冷卻 6 小時（重開服務或 6 小時後又會重踩一次 404）；可借鏡 FreeLLMAPI 將單卡的連續 404（例如 1 小時內 >= 2 次且未成功過）進一步標記為持久降權或「建議更新／已下架」狀態顯示在 UI，先由 `ChainProvider` 切換至下一張卡或同卡內的備用 `models` 清單。
+- **對比 OmniKeep 現況**：OmniKeep 的 [app/providers/chain.py](../../app/providers/chain.py#L43-L47) 目前僅把 `not_found` 冷卻 6 小時（重開服務或 6 小時後又會重踩一次 404）；可借鏡 FreeLLMAPI 將單卡的連續 404（例如 1 小時內 >= 2 次且未成功過）進一步標記為持久降權或「建議更新／已下架」狀態顯示在 UI，先由 `ChainProvider` 切換至下一張卡或同卡內的備用 `models` 清單。
 
 ### 作法 2：同家族手足降級與已知棄用別名表（Zero-Discovery 安全改寫）
 - **cheaper-inference/OmniRoute**：
@@ -191,15 +191,15 @@
 
 ## 7. 給 OmniKeep 的 3 個架構方案組合與取捨
 
-結合 OmniKeep 現有結構（Python FastAPI 服務、單機自架、[app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py)、[app/providers/chain.py](file:///C:/Users/user/Desktop/OmniKeep/app/providers/chain.py)、[app/connection_checks.py](file:///C:/Users/user/Desktop/OmniKeep/app/connection_checks.py)、[scripts/free_channel_watch.py](file:///C:/Users/user/Desktop/OmniKeep/scripts/free_channel_watch.py)），建議從簡到繁考慮以下 3 種組合：
+結合 OmniKeep 現有結構（Python FastAPI 服務、單機自架、[app/provider_catalog.py](../../app/provider_catalog.py)、[app/providers/chain.py](../../app/providers/chain.py)、[app/connection_checks.py](../../app/connection_checks.py)、[scripts/free_channel_watch.py](../../scripts/free_channel_watch.py)），建議從簡到繁考慮以下 3 種組合：
 
 ### 方案 1：保守穩健型 —「獨立遠端 Data JSON + 不可變路由邊界 + 週排程開 PR」（推薦首選）
 - **架構設計**：
-  1. **拆出純資料檔 + 不可變端點邊界**：在 repo 新增版本化目錄分支或專屬路徑（例如 `catalog/v1/manifest.json` 與 `catalog/v1/cards_patch.json`），僅包含高變動欄位：`cards[id]` 下的 `model`、`models`、`limits`、`quota`、`ends`、`verified`、`notes`、`status`（如 `active` / `deprecated`）與安全白名單 `caps`。**`base_url`、`kind`、`key_mode`、`key_url` 永遠鎖在隨程式發版的 [app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py)**，遵循 Cherry Studio／OpenClaw 安全邊界。
+  1. **拆出純資料檔 + 不可變端點邊界**：在 repo 新增版本化目錄分支或專屬路徑（例如 `catalog/v1/manifest.json` 與 `catalog/v1/cards_patch.json`），僅包含高變動欄位：`cards[id]` 下的 `model`、`models`、`limits`、`quota`、`ends`、`verified`、`notes`、`status`（如 `active` / `deprecated`）與安全白名單 `caps`。**`base_url`、`kind`、`key_mode`、`key_url` 永遠鎖在隨程式發版的 [app/provider_catalog.py](../../app/provider_catalog.py)**，遵循 Cherry Studio／OpenClaw 安全邊界。
   2. **用戶端背景輕量同步**：OmniKeep 啟動 30 秒後及每 12 小時以既有 `public_http_client`（帶 `ETag` / `If-None-Match`）抓取固定 GitHub Raw／Release JSON，存入本地設定目錄快取；驗證 JSON Schema + `min_app_version` + 單調遞增 `revision` + 筆數不可縮水超過 20% 才套用；失敗靜默退回隨版 `CARDS`。提供設定開關 / 環境變數 `OMNIKEEP_CATALOG_AUTO_UPDATE=0` 讓使用者一鍵關閉。
-  3. **自動化變更發現（CI 開 PR）**：將現有 [scripts/free_channel_watch.py](file:///C:/Users/user/Desktop/OmniKeep/scripts/free_channel_watch.py) 升級為 GitHub Actions 排程（例如每日或每週二次），比對 `OpenRouter /api/v1/models`（只篩 `pricing.prompt == "0"` 且 `pricing.completion == "0"`）、`models.dev/api.json`、`freellmapi` 與 `modeldeprecations.dev`；有異動時自動產生 `cards_patch.json` Diff 並開 PR，**經維護者核准 merge 到發布分支後**，所有不升級程式的使用者 12 小時內自動同步。
+  3. **自動化變更發現（CI 開 PR）**：將現有 [scripts/free_channel_watch.py](../../scripts/free_channel_watch.py) 升級為 GitHub Actions 排程（例如每日或每週二次），比對 `OpenRouter /api/v1/models`（只篩 `pricing.prompt == "0"` 且 `pricing.completion == "0"`）、`models.dev/api.json`、`freellmapi` 與 `modeldeprecations.dev`；有異動時自動產生 `cards_patch.json` Diff 並開 PR，**經維護者核准 merge 到發布分支後**，所有不升級程式的使用者 12 小時內自動同步。
   4. **執行期自癒增強**：在 `ChainProvider` 遇到 `not_found`（404）時，若同一張卡的 `models` 陣列仍有其他已測試候補模型，優先在同一張卡內嘗試下一個模型；連續 2 次失敗才進入現有 6 小時冷卻並切換備援鏈，同時把該卡 UI 標記「遠端模型可能已下架，請檢查更新或重試連線」。
-- **優點**：安全性最高（即使 GitHub 快取或 CDN 異常也偷不到 API Key、零密碼學金鑰管理維運負擔）；與現有 [app/provider_catalog.py](file:///C:/Users/user/Desktop/OmniKeep/app/provider_catalog.py) 和 [scripts/free_channel_watch.py](file:///C:/Users/user/Desktop/OmniKeep/scripts/free_channel_watch.py) 完全相容、改動量最小；所有變動進使用端前仍保有 CI 檢查與維護者一鍵點 merge 的人工品質閥門（保護 `json_mode` 與中文摘要可用性）。
+- **優點**：安全性最高（即使 GitHub 快取或 CDN 異常也偷不到 API Key、零密碼學金鑰管理維運負擔）；與現有 [app/provider_catalog.py](../../app/provider_catalog.py) 和 [scripts/free_channel_watch.py](../../scripts/free_channel_watch.py) 完全相容、改動量最小；所有變動進使用端前仍保有 CI 檢查與維護者一鍵點 merge 的人工品質閥門（保護 `json_mode` 與中文摘要可用性）。
 - **取捨／缺點**：上游完全新增一家「程式裡還沒有卡片定義」的新免費廠商時，仍然需要透過升級 OmniKeep 來發放該廠商的 `base_url`；且依賴維護者在 GitHub 上點 merge（除非日後加上嚴格實測 Probe 後改半自動合入）。
 
 ### 方案 2：即時自治型 —「方案 1 ＋ OpenRouter/聚合端即時模型同步與 404 受限 `/v1/models` 推薦」
@@ -219,7 +219,7 @@
 
 ## 8. 飽和式調研過程與管道紀錄
 
-本調研依 `omnikit-research` skill 與 [sweep.py](file:///C:/Users/user/.t3/userdata/providers/antigravity/fda30731acda5ac31ffc7ad7cb566f9f1e8dac1aa3f53e7b3dcceb14a888ddb6/config/skills/omnikit-research/scripts/sweep.py) 執行跨管道掃描並登錄於本機帳本：
+本調研依 `omnikit-research` skill 與 `sweep.py` 執行跨管道掃描並登錄於本機帳本：
 
 ### 查了哪些管道與關鍵字
 - **使用管道**：`github-topic`、`github-keyword`、`awesome`、`skills-sh`、`npm`、`mcp-registry`、`hn`、`exa`、`web-en`（全部 12 組完成）；`web-zh`（第 3 組「free llm api list auto update」補充中文生態）；`producthunt`（第 2 組補充查詢）；`related`（追蹤 `BerriAI/litellm`、`anomalyco/models.dev`、`tashfeenahmed/freellmapi` 相關專案）。

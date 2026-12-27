@@ -4,7 +4,7 @@
 - 對照基準：
   - 現有卡片定義：`app/provider_catalog.py`（`VERIFIED = "2026-11-05"`，部分卡片為 `2026-11-06` 或 `2026-11-17`）
   - 篩選原則與實測方法：`docs/free_llm_channels_2026-11.md`
-  - 週報與完整快照：`C:\Users\user\AppData\Local\OmniKeep\free_channel_watch\report-2026-11-22.md` 與同目錄 `snapshot.json`（因 `scripts/free_channel_watch.py` 僅輸出前 40 筆變動名稱，本報告新候選部分已直接檢視 `snapshot.json` 內全部 117 筆 mvalentsev 與 48 筆 FreeLLMAPI 項目，無漏檢）
+  - 週報與完整快照：`%LOCALAPPDATA%\OmniKeep\free_channel_watch\report-2026-11-22.md` 與同目錄 `snapshot.json`（因 `scripts/free_channel_watch.py` 僅輸出前 40 筆變動名稱，本報告新候選部分已直接檢視 `snapshot.json` 內全部 117 筆 mvalentsev 與 48 筆 FreeLLMAPI 項目，無漏檢）
 
 ---
 
