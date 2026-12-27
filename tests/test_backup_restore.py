@@ -303,3 +303,52 @@ def test_legacy_format_two_keeps_diagrams_and_empty_new_backup_restores_none(loc
     assert diagram.read_bytes() == b"later" and (_snap_dir() / diagram.name).read_bytes() == b"snapshot"
     backup.restore_backup(current)
     assert not diagram.exists()
+
+
+def test_corrupt_snapshot_preserves_live_library(local_sink):
+    kept = _item("original")
+    diagram = _snap_dir() / "diagrams" / f"{kept}.html"
+    diagram.parent.mkdir(parents=True, exist_ok=True)
+    snapshot = _snap_dir() / diagram.name
+    snapshot.write_bytes(b"unique snapshot payload")
+    diagram.write_bytes(b"original diagram")
+    archive = backup.snapshot_archive("preupgrade")
+    _item("later")
+    diagram.write_bytes(b"later diagram")
+    snapshot.write_bytes(b"later snapshot")
+    _stop_server_connections()
+    database = Path(settings.DATABASE_PATH)
+    before = database.read_bytes()
+
+    # Store the snapshot uncompressed so one changed byte reliably causes a CRC failure.
+    damaged = archive.with_name("damaged.zip")
+    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(damaged, "w") as dst:
+        for name in src.namelist():
+            dst.writestr(name, src.read(name))
+    damaged.write_bytes(damaged.read_bytes().replace(b"unique snapshot payload", b"broken snapshot payload"))
+    with zipfile.ZipFile(damaged) as check:
+        assert check.testzip() == f"snapshots/{snapshot.name}"
+
+    with pytest.raises(backup.RestoreError) as error:
+        backup.restore_backup(damaged)
+    assert snapshot.name in str(error.value)
+    assert database.read_bytes() == before
+    assert _titles() == ["later", "original"]
+    assert diagram.read_bytes() == b"later diagram"
+    assert snapshot.read_bytes() == b"later snapshot"
+    assert not list(archive.parent.glob("omnikeep-prerestore-*"))
+    assert "現有資料未變更" in str(error.value)
+
+
+def test_list_marks_numeric_created_at_unreadable(local_sink, monkeypatch, capsys):
+    from scripts import restore_backup
+
+    good = backup.snapshot_archive("preupgrade")
+    broken = good.with_name("omnikeep-preupgrade-000.zip")
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(broken, "w") as dst:
+        dst.writestr("omnikeep.db", src.read("omnikeep.db"))
+        dst.writestr("backup.json", json.dumps({"format": 3, "diagrams": 0, "created_at": 123}))
+    monkeypatch.setattr(sys, "argv", ["restore_backup.py", "--list"])
+    assert restore_backup.main() == 0
+    listing = capsys.readouterr().out
+    assert f"{broken.name}  (unreadable:" in listing and good.name in listing

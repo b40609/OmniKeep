@@ -21,6 +21,7 @@ import shutil
 import sqlite3
 import subprocess
 import zipfile
+import zlib
 import tempfile
 from contextlib import closing
 from datetime import datetime, timezone
@@ -210,12 +211,23 @@ def _check_archive(archive: zipfile.ZipFile) -> Dict[str, Any]:
             diagrams.append(file)
         else:
             snapshots.append(file)
+    # Read every member to EOF before restore touches live files. Like testzip(),
+    # but keep the member name even when decompression fails before the CRC check.
+    for member in archive.infolist():
+        try:
+            with archive.open(member) as stream:
+                while stream.read(1024 * 1024):
+                    pass
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError) as exc:
+            raise RestoreError(f"無法讀取備份中的 {member.filename}，現有資料未變更。") from exc
     try:
         meta = json.loads(archive.read("backup.json")) if "backup.json" in names else {"format": 1}
     except ValueError as exc:
         raise RestoreError("backup.json is unreadable") from exc
     if not isinstance(meta, dict):
         raise RestoreError("Invalid backup manifest")
+    if not isinstance(meta.get("created_at", ""), str):
+        raise RestoreError("Invalid backup.json created_at")
     if meta.get("format") == 3:
         if meta.get("diagrams") != len(diagrams) or len(set(diagrams)) != len(diagrams):
             raise RestoreError("Invalid diagram inventory")
