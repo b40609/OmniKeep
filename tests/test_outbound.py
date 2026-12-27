@@ -502,3 +502,55 @@ def test_unreadable_or_invalid_policy_is_strict():
         assert not outbound.permits("unknown", conn)
         conn.execute("INSERT INTO ai_meta VALUES ('capture_v1','invalid')")
         assert not outbound.permits("private", conn)
+
+
+def _old_cloud_connections(urls):
+    for _ in urls:
+        ac.create({"card": "flm"}, cloud_consent=True)
+    with contextlib.closing(db.get_db_connection()) as sql, sql:
+        sql.execute("DELETE FROM ai_meta WHERE key='outbound_v1' OR key LIKE 'outbound:c%'")
+        for conn, url in zip(ac.list_connections(), urls, strict=True):
+            sql.execute("UPDATE ai_connections SET base_url=? WHERE id=?", (url, conn.id))
+    return ac.list_connections()
+
+
+@pytest.mark.parametrize("first", ["https://AI.Example.org/v1", "https://ai.example.org:443/v1"])
+async def test_upgrade_keeps_equivalent_chat_destination(calls, first):
+    from app import outbound
+    from app.providers.chain import ChainProvider, Member
+
+    conns = _old_cloud_connections([first, "https://Second.example.org/v1", "https://third.example.org/v1"])
+    ac.migrate_legacy()
+    members = [Member(providers.build_provider(c), c.status_key, c.label) for c in conns]
+    await outbound.run(outbound.Source("測試"), ChainProvider(members).generate_text, "sample")
+    assert [call[0] for call in calls] == ["ai.example.org"]
+    for other in ("https://other.example.org/v1", "https://ai.example.org:444/v1",
+                  "http://ai.example.org/v1", "https://ai.example.org/V1"):
+        async with httpx.AsyncClient(base_url=other) as client:
+            with pytest.raises(outbound.Blocked):
+                await outbound.run(outbound.Source("測試"), outbound.authorize_chat,
+                                   client, conns[0].status_key, first)
+
+
+def test_upgrade_health_recovers_after_failed_grant_write(calls, monkeypatch):
+    import sqlite3
+    from app import outbound
+
+    conns = _old_cloud_connections([f"https://ai{i}.example.org/v1" for i in range(4)])
+    pin = outbound.pin
+
+    def fail_second(sql, key, url):
+        if key == conns[1].status_key:
+            raise sqlite3.OperationalError("database or disk is full")
+        pin(sql, key, url)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(outbound, "pin", fail_second)
+        with TestClient(app) as client:
+            response = client.get("/health")
+            assert not any(outbound.is_pinned(c.status_key, c.base_url) for c in conns)
+            assert response.status_code == 503
+            assert response.json()["status"] == "degraded" and response.json()["ai_migration"] == "failed"
+    with TestClient(app) as client:
+        assert client.get("/health").json()["status"] == "healthy"
+        assert all(outbound.is_pinned(c.status_key, c.base_url) for c in conns)

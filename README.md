@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 
 ### 更新到新版
 
-**舊版沒有更新腳本（例如 de03aa2），或目標是 main**，請照[手動備份、更新、檢查與退回](docs/backup_restore.md#手動更新與退回)。已有收藏的舊庫會保留原來的 AI 和 MCP 存取行為。
+**舊版沒有更新腳本（例如 de03aa2），或目標是 main**，請照[手動備份、更新、檢查與退回](docs/backup_restore.md#手動更新與退回)。已有收藏的舊庫會保留原來的 AI 和 MCP 存取行為。若 /health 顯示 `degraded`，請先排除 AI 連線升級錯誤，再重啟檢查。
 
 **已經有更新腳本，且要更新到已發布的正式標籤**，Windows 的 Git 安裝可在停止該份服務、確定 watchdog 不會重啟它後，從安裝目錄執行下列指令。腳本不會停止其他程序、調整排程或啟動正式連接埠。
 
@@ -143,7 +143,7 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 
 ### 5. 資料在自己手上，每天自動備份
 - **SQLite WAL**：資料都在本機的一個 SQLite 資料庫（WAL 模式），全文索引是 trigram 分詞的 FTS5，向量索引是 sqlite-vec。
-- **自動備份**：每天自動備份一次，支援本機多份輪替、雲端同步（rclone：Google Drive／Dropbox／S3）以及私有 Git 儲存庫自動提交。資料庫與 HTML 快照一起備份，用 `scripts/restore_backup.py` 還原，見 [備份與還原](docs/backup_restore.md)。
+- **自動備份**：每天自動備份一次，支援本機多份輪替、雲端同步（rclone：Google Drive／Dropbox／S3）以及私有 Git 儲存庫自動提交。格式 3 會一起備份資料庫、HTML 快照和 OmniKeep 儲存的架構圖，用 `scripts/restore_backup.py` 還原，見 [備份與還原](docs/backup_restore.md)。
 
 ### 6. 實驗功能：探索與專案監看
 這些功能還在、可以開，但介面與行為還會改。新安裝預設關閉，在 設定 › 實驗功能 開啟。關閉專案監看或待決評估時，相關 API 也會拒絕請求。備份不受影響。獨立 LLM Gateway 必須先指定可用連線，預設沒有連線。

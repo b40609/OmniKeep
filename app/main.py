@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from app.static_assets import CurrentBuildFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from app import __version__, build_info
 from app.config import settings
 from app.database import close_kept_connections, init_db
@@ -56,7 +56,9 @@ async def _service_lifespan(app: FastAPI):
         # Once per database: the flat AI settings become connections and task slots.
         from app.ai_connections import migrate_legacy
         migrate_legacy()
-    except Exception as exc:  # the older settings keep working without the migration
+        app.state.ai_migration_failed = False
+    except Exception as exc:  # keep local access available, but fail the upgrade health check
+        app.state.ai_migration_failed = True
         logger.error("Could not move the AI settings into connections (%s: %s)", type(exc).__name__, exc)
     try:
         from app.vector import init_vector_db
@@ -228,6 +230,11 @@ async def serve_dashboard():
 @app.get("/health")
 async def health_check():
     # commit is what this process started from, not what is on disk now (app/build_info.py).
-    return {"status": "healthy", "service": "OmniKeep", "version": __version__,
+    body = {"status": "healthy", "service": "OmniKeep", "version": __version__,
             "commit": build_info.STARTUP_COMMIT, "commit_dirty": build_info.STARTUP_DIRTY,
             "started_at": build_info.STARTED_AT}
+    if getattr(app.state, "ai_migration_failed", False):
+        body.update(status="degraded", ai_migration="failed",
+                    message="AI 連線升級失敗，請檢查磁碟空間和服務日誌，排除問題後重新啟動。")
+        return JSONResponse(body, status_code=503)
+    return body
