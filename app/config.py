@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     # Multi-sink backup (self-hosters pick their own: local folder / rclone cloud / git repo)
     BACKUP_SINK: str = "local"          # local | rclone | git | off
     BACKUP_DIR: str = str(BASE_DIR / "backups")
-    BACKUP_KEEP: int = 14               # rotating local snapshots to keep
+    BACKUP_KEEP: int = 14               # legacy input only, no automatic pruning
     BACKUP_RCLONE_REMOTE: str = ""      # e.g. "gdrive:OmniKeep"
     BACKUP_GIT_REPO_DIR: str = ""       # local clone of a private repo to auto-commit into
     BACKUP_HOUR: int = 4                # daily backup window (local time)

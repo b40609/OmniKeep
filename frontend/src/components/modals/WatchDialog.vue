@@ -416,7 +416,7 @@ function fmtSize(n?: number) {
               <div>
                 <p class="text-sm font-semibold">每日自動備份</p>
                 <p class="text-sm text-muted-foreground">
-                  {{ backup?.sink === 'off' ? '已停用' : `每天 ${String(backup?.backup_hour ?? 4).padStart(2, '0')}:00 後自動執行 · 保留 ${backup?.keep ?? 14} 份` }}
+                  {{ backup?.sink === 'off' ? '已停用' : `每天 ${String(backup?.backup_hour ?? 4).padStart(2, '0')}:00 後自動執行 · 舊備份需手動清理` }}
                 </p>
               </div>
             </div>

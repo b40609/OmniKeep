@@ -8,14 +8,13 @@ import { useUiStore } from '@/stores/ui'
 
 /** 設定 › 資料與備份: where backups go and how often, and taking the collection out. */
 const ui = useUiStore()
-const BACKUP_KEYS = ['BACKUP_SINK', 'BACKUP_HOUR', 'BACKUP_KEEP', 'BACKUP_RCLONE_REMOTE', 'BACKUP_GIT_REPO_DIR']
+const BACKUP_KEYS = ['BACKUP_SINK', 'BACKUP_HOUR', 'BACKUP_RCLONE_REMOTE', 'BACKUP_GIT_REPO_DIR']
 </script>
 
 <template>
-  <SettingBlock id="backup" title="備份" description="每天自動備份一次資料庫。">
+  <SettingBlock id="backup" title="備份" description="舊備份不會自動刪除。請定期檢查磁碟空間，手動清理。">
     <FieldRow field-key="BACKUP_SINK" />
     <FieldRow field-key="BACKUP_HOUR" />
-    <FieldRow field-key="BACKUP_KEEP" />
     <FieldRow field-key="BACKUP_RCLONE_REMOTE" />
     <FieldRow field-key="BACKUP_GIT_REPO_DIR" />
     <template #foot><SaveBar :keys="BACKUP_KEYS" /></template>

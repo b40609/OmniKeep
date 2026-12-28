@@ -37,7 +37,7 @@
 
 ## 備份
 
-`app/backup.py` 每日於 `BACKUP_HOUR` 後自動備份 SQLite 與 HTML 快照（資料庫透過線上備份 API，服務不停機），sink 自選：`local`（輪替 zip，預設）／`rclone`（40+ 雲端）／`git`（版本歷史）／`off`。備份方式、時間與保留份數在「設定 › 資料與備份」設定（舊做法寫在 `.env`，見 `.env.example`）；「專案監看」面板的「備份」分頁可以按「立即備份」。還原用 `scripts/restore_backup.py`，步驟見 [backup_restore.md](backup_restore.md)。
+`app/backup.py` 每日於 `BACKUP_HOUR` 後自動備份 SQLite 與 HTML 快照（資料庫透過線上備份 API，服務不停機），sink 自選：`local`（本機 ZIP，預設）／`rclone`（40+ 雲端）／`git`（版本歷史）／`off`。在「設定 › 資料與備份」選擇備份方式與時間。1.6.1 不會自動刪除舊備份，請定期檢查磁碟空間。「專案監看」面板的「備份」分頁可以按「立即備份」。還原用 `scripts/restore_backup.py`，步驟見 [backup_restore.md](backup_restore.md)。
 
 ## 相關檔案
 

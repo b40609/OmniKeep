@@ -18,6 +18,10 @@ def get_db_connection() -> sqlite3.Connection:
         root = Path(os.environ["OMNIKEEP_TEST_ROOT"]).resolve()
         if not Path(settings.DATABASE_PATH).resolve().is_relative_to(root):
             raise RuntimeError("Tests must use an isolated database")
+    # This must precede even the first sqlite3.connect: it would create an empty
+    # database during the gap between removing the old file and installing the new.
+    from app.restore_journal import recover_if_needed
+    recover_if_needed()
     conn = sqlite3.connect(settings.DATABASE_PATH, timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
@@ -135,7 +139,26 @@ def no_kept_connections():
 
 
 def init_db():
-    conn = get_db_connection()
+    with closing(get_db_connection()) as conn:
+        initialize_schema(conn)
+
+    try:
+        from app.vector import init_vector_db
+        init_vector_db()
+    except Exception:
+        pass
+
+    try:
+        from app.app_settings import apply_overrides
+        apply_overrides()
+    except Exception as exc:  # a settings problem must not keep the service from starting
+        import logging
+        logging.getLogger("omnikeep.database").error(
+            "Could not apply settings saved in the app (%s); using .env values", type(exc).__name__)
+
+
+def initialize_schema(conn: sqlite3.Connection) -> None:
+    """Run only the schema migrations, also usable on an isolated restore copy."""
     cursor = conn.cursor()
 
     # Only seed defaults when creating a new database. Restarting must never
@@ -683,22 +706,17 @@ def init_db():
         )
     """)
 
+    conn.execute("CREATE TABLE IF NOT EXISTS backup_assets (name TEXT PRIMARY KEY)")
     conn.commit()
-    conn.close()
 
-    try:
-        from app.vector import init_vector_db
-        init_vector_db()
-    except Exception:
-        pass
 
-    try:
-        from app.app_settings import apply_overrides
-        apply_overrides()
-    except Exception as exc:  # a settings problem must not keep the service from starting
-        import logging
-        logging.getLogger("omnikeep.database").error(
-            "Could not apply settings saved in the app (%s); using .env values", type(exc).__name__)
+def record_asset(path: Path, *, present: bool) -> None:
+    """Only an explicit deletion may retire a known snapshot or diagram."""
+    folder = "snapshots" if path.parent == Path(settings.SNAPSHOT_DIR) else "diagrams"
+    sql = "INSERT OR IGNORE INTO backup_assets VALUES (?)" if present else "DELETE FROM backup_assets WHERE name=?"
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute(sql, (f"{folder}/{path.name}",))
+
 
 ARCHIVE_COLUMNS = (("archived_at", "TEXT DEFAULT NULL"), ("last_accessed_at", "TEXT DEFAULT NULL"))
 

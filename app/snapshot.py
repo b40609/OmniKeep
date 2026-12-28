@@ -228,6 +228,8 @@ def save_html_snapshot(item_id: str, raw_html: str, url: str) -> Optional[str]:
 
     try:
         file_path.write_text(clean_html, encoding="utf-8")
+        from app.database import record_asset
+        record_asset(file_path, present=True)
         return str(file_path.resolve())
     except OSError as e:
         logger.warning(f"[Snapshot] Failed to write snapshot for {item_id}: {e}")
@@ -298,6 +300,8 @@ def delete_html_snapshot(item_id: Any) -> bool:
         return False
     try:
         file_path.unlink()
+        from app.database import record_asset
+        record_asset(file_path, present=False)
         return True
     except OSError as e:
         logger.warning(f"[Snapshot] Failed to delete snapshot for {item_id}: {e}")
