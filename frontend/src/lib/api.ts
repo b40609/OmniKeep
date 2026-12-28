@@ -1511,7 +1511,20 @@ export async function checkLocalAuth(): Promise<LocalAuthResult> {
 
 /* ---------------- Ask Brain Grounded Citations (E3) ---------------- */
 
-export interface BrainCitation {
+export interface BrainSource {
+  kind: 'original' | 'summary'
+  revision: string
+  body: string
+}
+
+export function getBrainSource(id: number | string): Promise<BrainSource | null> {
+  return request<BrainSource | null>(`/api/brain/source/${encodeURIComponent(id)}`, { cache: 'no-store' })
+}
+
+export interface BrainCitation extends Omit<BrainSource, 'body'> {
+  quote: string
+  start: number
+  end: number
   citation_index: number
   id: string | number
   title: string
@@ -1536,6 +1549,7 @@ export interface AskBrainResponse {
   question: string
   answer: string
   citations: BrainCitation[]
+  warnings?: { claim: string; message: string }[]
   model: string
   provider: string
   retrieval?: BrainRetrieval
