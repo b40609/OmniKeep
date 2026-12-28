@@ -168,23 +168,32 @@ async def test_scan_target_local_only_fingerprint_and_risk():
         shutil.rmtree(d, ignore_errors=True)
 
 
-# ── Multi-sink backup (local rotation) ──────────────────────────
+# ── Multi-sink backup ──────────────────────────
 
-def test_backup_local_sink_rotates(monkeypatch):
+@pytest.mark.parametrize("sink", ["local", "rclone", "git"])
+def test_backup_never_prunes_local_archives(monkeypatch, sink):
+    from app import backup
     from app.config import settings
     d = _tmpdir()
     backup_dir = d / "backups"
-    monkeypatch.setattr(settings, "BACKUP_SINK", "local")
+    monkeypatch.setattr(settings, "BACKUP_SINK", sink)
+    sent = []
+    monkeypatch.setattr(backup, "_rclone_push", sent.append)
+    monkeypatch.setattr(backup, "_git_push", sent.append)
     monkeypatch.setattr(settings, "BACKUP_DIR", str(backup_dir))
     monkeypatch.setattr(settings, "BACKUP_KEEP", 2)
 
-    assert run_backup()["status"] == "ok"
-    assert run_backup()["status"] == "ok"
-    assert run_backup()["status"] == "ok"
+    saved = {}
+    for _ in range(3):
+        result = run_backup()
+        assert result["status"] == "ok"
+        path = Path(result["file_path"])
+        saved[path] = path.read_bytes()
 
     zips = sorted(backup_dir.glob("omnikeep-backup-*.zip"))
-    assert len(zips) == 2                                # rotated to BACKUP_KEEP
-    assert all(z.stat().st_size > 0 for z in zips)
+    assert len(zips) == 3
+    assert {z: z.read_bytes() for z in zips} == saved
+    assert sent == ([] if sink == "local" else list(saved))
 
     runs = get_backup_runs(limit=5)
     assert len(runs) >= 3 and runs[0]["status"] == "ok"

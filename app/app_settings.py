@@ -147,7 +147,6 @@ SPECS: Tuple[Spec, ...] = (
     Spec("BACKUP_SINK", "backup", "備份方式", "choice",
          choices=(("local", "只存本機"), ("rclone", "本機＋rclone 雲端"), ("git", "本機＋git repo"), ("off", "關閉"))),
     Spec("BACKUP_HOUR", "backup", "每日備份時間（點）", "int", minimum=0, maximum=23),
-    Spec("BACKUP_KEEP", "backup", "本機保留份數", "int", minimum=1, maximum=365),
     Spec("BACKUP_RCLONE_REMOTE", "backup", "rclone 遠端", "text", help="例如 gdrive:OmniKeep"),
     Spec("BACKUP_GIT_REPO_DIR", "backup", "git repo 資料夾", "text", help="私人 repo 的本機 clone 路徑"),
 

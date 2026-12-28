@@ -156,11 +156,22 @@ def _restore_file(saved: Path, live: Path, digest: str | None) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def rollback(*, starting: bool = False) -> None:
+def install_database(staged: Path) -> None:
+    """Only commit a copy identical to the validated, checkpointed database."""
+    live = target(DB_NAMES[0])
+    expected = _digest(staged)
+    shutil.copy2(staged, live)
+    if _digest(live) != expected:
+        raise RestoreError("還原後的資料庫與已驗證的副本不符。")
+
+
+def rollback(*, retry: bool = False) -> None:
     """Called under the worker lock. Leave the journal intact on *any* failure."""
     journal = journal_path()
     keep = Path(settings.BACKUP_DIR)
     try:
+        if retry and not _regular(journal):
+            return
         record = json.loads(journal.read_text("utf-8"))
         if not re.fullmatch(r"omnikeep-prerestore-\d{8}-\d{6}-\d{6}", record["folder"]):
             raise RestoreError("Invalid restore folder")
@@ -170,7 +181,11 @@ def rollback(*, starting: bool = False) -> None:
         files = _verify(keep, record["inventory"])["files"]
         for name, digest in files.items():
             _restore_file(keep / name, target(name), digest)
-        if starting and files[DB_NAMES[0]] is None:
+        if files[DB_NAMES[0]] is None:
+            # No safe database to boot. Only begin() may atomically replace this
+            # guard on retry, and only a successful install may remove it.
+            if retry:
+                return
             raise RestoreError("還原前沒有資料庫，請先用 restore_backup.py 重新還原已驗證的備份。")
         journal.unlink()
     except (RestoreError, OSError, KeyError, TypeError, ValueError, KeyboardInterrupt) as exc:
@@ -178,7 +193,7 @@ def rollback(*, starting: bool = False) -> None:
                              f"確認原備份磁碟已掛載、路徑、空間與寫入權限正常後再啟動以重試復原。原因：{exc}") from exc
 
 
-def recover_if_needed(*, for_restore: bool = False) -> None:
+def recover_if_needed() -> None:
     """Never let sqlite3.connect create or open a mixed library."""
     try:
         journal_path().lstat()
@@ -189,7 +204,7 @@ def recover_if_needed(*, for_restore: bool = False) -> None:
         raise RescueRequired("還原尚在進行，拒絕開啟資料庫。請等還原結束後再啟動。")
     try:
         if _regular(journal_path()):
-            rollback(starting=not for_restore)
+            rollback()
             logging.getLogger("omnikeep.backup").warning("偵測到中斷的還原，已完整退回原資料。")
     finally:
         ownership.release()

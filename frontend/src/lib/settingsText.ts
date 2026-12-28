@@ -30,7 +30,6 @@ export const SETTING_TEXT: Record<string, SettingText> = {
 
   BACKUP_SINK: { label: '備份方式', help: '備份檔除了留在這台電腦，還要不要送到別處。' },
   BACKUP_HOUR: { label: '每日備份時間', help: '幾點開始備份，0 到 23。' },
-  BACKUP_KEEP: { label: '保留份數', help: '這台電腦上留最近幾份備份。' },
   BACKUP_RCLONE_REMOTE: { label: 'rclone 遠端', help: '例如 gdrive:OmniKeep。備份方式選 rclone 時使用。' },
   BACKUP_GIT_REPO_DIR: { label: 'git 資料夾', help: '私人 repo 在這台電腦上的路徑。備份方式選 git 時使用。' },
 

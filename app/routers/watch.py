@@ -143,7 +143,7 @@ async def backup_status():
     return {
         "sink": settings.BACKUP_SINK,
         "backup_dir": settings.BACKUP_DIR,
-        "keep": settings.BACKUP_KEEP,
+        "keep": None,  # No automatic limit, even for installations with a legacy BACKUP_KEEP.
         "backup_hour": settings.BACKUP_HOUR,
         "runs": get_backup_runs(limit=10),
     }

@@ -198,7 +198,7 @@ curl -fsSL https://raw.githubusercontent.com/b40609/OmniKeep/v1.6.1/scripts/inst
 
 ### 5. 資料在自己手上，每天自動備份
 - **SQLite WAL**：資料都在本機的一個 SQLite 資料庫（WAL 模式），全文索引是 trigram 分詞的 FTS5，向量索引是 sqlite-vec。
-- **自動備份**：每天自動備份一次，支援本機多份輪替、雲端同步（rclone：Google Drive／Dropbox／S3）以及私有 Git 儲存庫自動提交。格式 3 會一起備份資料庫、HTML 快照和 OmniKeep 儲存的架構圖，用 `scripts/restore_backup.py` 還原，見 [備份與還原](docs/backup_restore.md)。
+- **自動備份**：每天自動備份一次，本機舊備份需手動清理。支援雲端同步（rclone：Google Drive／Dropbox／S3）以及私有 Git 儲存庫自動提交。格式 3 會一起備份資料庫、HTML 快照和 OmniKeep 儲存的架構圖，用 `scripts/restore_backup.py` 還原，見 [備份與還原](docs/backup_restore.md)。
 
 ### 6. 實驗功能：探索與專案監看
 這些功能還在、可以開，但介面與行為還會改。新安裝預設關閉，在 設定 › 實驗功能 開啟。關閉專案監看或待決評估時，相關 API 也會拒絕請求。備份不受影響。獨立 LLM Gateway 必須先指定可用連線，預設沒有連線。
@@ -518,7 +518,7 @@ AI 連線已經改在「設定 › AI」用「AI 連線 + 用途與備援順序�
 | `DATABASE_PATH` | `omnikeep.db` | 本地 SQLite 資料庫路徑（自動開啟 WAL 模式） |
 | `OMNIKEEP_SECRET_KEY` | *(無)* | 選填。加密 App 內金鑰的主金鑰；不設時自動產生在資料庫旁的 `omnikeep.secret.key`（也可用 `OMNIKEEP_SECRET_KEY_FILE` 改位置） |
 | `RADAR_ENABLED` | *(已停用)* | 探索的背景檢查改在介面開關：開啟實驗功能後，在「探索設定」的「排程與通知」分頁啟用並設定間隔，新安裝預設關閉。這個變數只在升級舊資料庫時讀取一次，沿用原本實際的開關狀態 |
-| `BACKUP_SINK` | `local` | App｜備份方式：`local`（本機輪替）、`rclone`（雲端同步）、`git`、`off` |
+| `BACKUP_SINK` | `local` | App｜備份方式：`local`（本機保留全部，需手動清理）、`rclone`（雲端同步）、`git`、`off` |
 | `TELEGRAM_BOT_TOKEN` | *(無)* | App｜Telegram 的機器人權杖（選填） |
 | `TELEGRAM_ALLOWED_USER_IDS` | *(無)* | App｜可以使用機器人的 Telegram 帳號編號。在「設定 › 收錄管道 › Telegram」用一次性配對連結綁定，存進資料庫 |
 
@@ -567,7 +567,7 @@ cd frontend && npm ci && npm test && npm run build
 - [x] 提問：對收藏的內容提問，回答附引用
 - [x] MCP：同一台電腦用 stdio，別台電腦用 Streamable HTTP
 - [x] 設定：App 內設定（金鑰加密儲存）、AI 連線與「用途與備援順序」、由 agent 帶著做的首次設定
-- [x] 備份：本機輪替、rclone、git，以及還原腳本
+- [x] 備份：本機、rclone、git，以及還原腳本
 - [x] 網頁介面（Vite + Vue 3 + Tailwind v4 + PWA）
 
 **實驗中**（功能在、可以開，介面與行為還會改）

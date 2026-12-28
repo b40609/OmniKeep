@@ -1,7 +1,7 @@
 """Multi-sink backup for the second brain (SQLite database + HTML snapshots).
 
 Sinks (BACKUP_SINK in .env) — self-hosters pick what they have:
-  local  rotating zip snapshots into BACKUP_DIR (default, zero deps)
+  local  zip snapshots in BACKUP_DIR, retained until manually removed
   rclone one binary covers 40+ cloud backends (GDrive/OneDrive/Dropbox/S3/B2/WebDAV…)
   git    auto-commit the snapshot into a private repo clone (versioned history)
   off    disabled
@@ -150,12 +150,6 @@ def _make_zip(snap_db: Path, zip_path: Path) -> int:
     return size
 
 
-def _rotate_local(keep: int) -> None:
-    backups = sorted(Path(settings.BACKUP_DIR).glob("omnikeep-backup-*.zip"))
-    for old in backups[:-keep] if keep > 0 else []:
-        old.unlink(missing_ok=True)
-
-
 def _rclone_push(zip_path: Path) -> None:
     remote = settings.BACKUP_RCLONE_REMOTE
     if not remote:
@@ -184,8 +178,7 @@ def _git_push(zip_path: Path) -> None:
 
 
 def snapshot_archive(label: str) -> Path:
-    """A restorable archive of the current data, taken before a bulk change. Named
-    omnikeep-<label>-<stamp>.zip, so local rotation (omnikeep-backup-*) never removes it."""
+    """A restorable archive of the current data, taken before a bulk change."""
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     backup_dir = Path(settings.BACKUP_DIR)
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -218,8 +211,6 @@ def run_backup() -> Dict[str, Any]:
             _rclone_push(zip_path)
         elif sink == "git":
             _git_push(zip_path)
-        # Retain the local snapshot; rotate only after remote delivery succeeded.
-        _rotate_local(max(1, settings.BACKUP_KEEP))
         rec = log_backup_run(sink, "ok", str(zip_path), size)
         return {"status": "ok", **rec}
     except (OSError, sqlite3.Error, RuntimeError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile,
@@ -415,7 +406,7 @@ def _install(staging: Path, assets: list[str], remove: set[str]) -> None:
     # restart replays that same inventory even if interrupted between two calls.
     for name in reversed(DB_NAMES):
         journal.target(name).unlink(missing_ok=True)
-    shutil.copy2(staging / DB_NAMES[0], journal.target(DB_NAMES[0]))
+    journal.install_database(staging / DB_NAMES[0])
     for name in assets:
         target = journal.target(name)
         target.unlink(missing_ok=True)
@@ -429,7 +420,6 @@ def restore_backup(source) -> Dict[str, Any]:
     """Validate and stage everything before committing a restartable restore."""
     source = Path(source).resolve()
     info = inspect_backup(source)
-    journal.recover_if_needed(for_restore=True)
     ownership = FileLock(f"{settings.DATABASE_PATH}.worker.lock")
     if not ownership.acquire():
         raise RestoreError("OmniKeep is running on this database; stop it before restoring")
@@ -445,6 +435,8 @@ def restore_backup(source) -> Dict[str, Any]:
         try:
             with no_kept_connections():
                 items = _stage_database(source, staging)
+                # Compare assets against the originals, even on a second interrupted attempt.
+                journal.rollback(retry=True)
                 changed = _stage_snapshots(source, info["snapshots"], staging)
                 assets = [f"snapshots/{p.name}" for p in changed]
                 remove: set[str] = set()

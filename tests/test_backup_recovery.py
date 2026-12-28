@@ -49,6 +49,18 @@ def _unchanged(good):
     return result["error"]
 
 
+def test_first_backup_after_upgrade_preserves_previous_zip_with_offline_assets(monkeypatch, isolated_runtime):
+    good = _library()
+    original = good.read_bytes()
+    # Older databases have no asset inventory when upgraded.
+    with closing(database.get_db_connection()) as db, db:
+        db.execute("DELETE FROM backup_assets")
+    monkeypatch.setattr(settings, "SNAPSHOT_DIR", str(isolated_runtime / "offline"))
+    backup.run_backup()
+    assert good.read_bytes() == original
+    assert backup.inspect_backup(good)["snapshots"] == ["one.html"]
+
+
 def test_damaged_sqlite_page_cannot_rotate_last_backup():
     good = _library()
     with closing(database.get_db_connection()) as db, db:
@@ -237,7 +249,7 @@ def _env(root):
 
 
 def _kill(step, root, good):
-    ready = root / "ready"
+    ready = root / f"ready-{time.monotonic_ns()}"
     proc = subprocess.Popen([sys.executable, "-c", _CHILD, step, str(ready), str(good)], env=_env(root))
     try:
         end = time.monotonic() + 45
@@ -374,15 +386,42 @@ def test_ten_thousand_items_round_trip():
     assert originals == {f: f.read_bytes() for f in files}
 
 
-def test_interrupted_first_restore_does_not_boot_an_empty_library(isolated_runtime):
+@pytest.mark.parametrize("retry", ["corrupt", "killed", "incomplete_copy"])
+def test_interrupted_first_restore_does_not_boot_an_empty_library(isolated_runtime, monkeypatch, retry):
     good = _library()
     Path(settings.DATABASE_PATH).unlink()
     _kill("database", isolated_runtime, good)
     with pytest.raises(journal.RescueRequired, match="還原前沒有資料庫"):
         database.init_db()
     assert journal.journal_path().exists() and not Path(settings.DATABASE_PATH).exists()
+    if retry == "corrupt":
+        broken = isolated_runtime / "broken.zip"
+        with zipfile.ZipFile(broken, "w") as archive:
+            archive.writestr("omnikeep.db", b"not a sqlite database")
+        with pytest.raises(backup.RestoreError, match="unreadable"):
+            backup.restore_backup(broken)
+    elif retry == "killed":
+        _kill("staging", isolated_runtime, good)
+    else:
+        copy = shutil.copy2
+
+        def partial(src, dst):
+            if dst == Path(settings.DATABASE_PATH):
+                return dst.write_bytes(b"short copy")
+            return copy(src, dst)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(shutil, "copy2", partial)
+            with pytest.raises(journal.RescueRequired, match="還原前沒有資料庫"):
+                backup.restore_backup(good)
+    restart = subprocess.run([sys.executable, "-c", _RESTART], env=_env(isolated_runtime),
+                             capture_output=True, text=True, encoding="utf8", timeout=45)
+    assert restart.returncode != 0 and "還原前沒有資料庫" in restart.stderr
+    assert journal.journal_path().exists() and not Path(settings.DATABASE_PATH).exists()
     assert backup.restore_backup(good)["items"] == 1
     assert not journal.journal_path().exists()
+    database.init_db()
+    assert database.get_item_by_id("one") is not None
 
 
 def test_damaged_undo_inventory_rejected_before_replacement():

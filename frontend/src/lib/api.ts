@@ -1234,7 +1234,7 @@ export interface BackupRun {
 export interface BackupStatus {
   sink: string
   backup_dir: string
-  keep: number
+  keep: number | null
   backup_hour: number
   runs: BackupRun[]
 }
