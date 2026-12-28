@@ -253,12 +253,18 @@ async def ask_brain(
                 try:
                     from app.providers import get_provider
                     primary = get_provider("brain", skip_kinds=("ollama",))  # local Ollama was tried above
+                    if primary is None:
+                        raise RuntimeError("No provider available for Ask Brain")
                     answer = await outbound.run(retrieved_items, primary.generate_text,
                         prompt=_with_history(recent_turns, user_payload), system_prompt=SYSTEM_PROMPT)
                     provider_used = "cloud_fallback"
                     model_used = getattr(settings, "PRIMARY_MODEL", "cloud-llm")
-                except (httpx.HTTPError, OSError, ValueError, RuntimeError, AttributeError, TypeError) as e:
-                    logger.error(f"[AskBrain] Cloud fallback also failed: {e}")
+                except Exception as e:
+                    # The chain re-raises the last provider's native exception.
+                    # Keep the references, but never log SDK response bodies.
+                    if isinstance(e, MemoryError):
+                        raise
+                    logger.error("[AskBrain] Cloud fallback failed (%s)", type(e).__name__)
                     if citations:
                         answer = "AI 目前連不上，沒有產生回答。以下是找到的相關收藏。"
                     else:
