@@ -911,11 +911,13 @@ def _merge_hybrid_results(
     model: Optional[str] = None,
     usable_only: bool = False,
     include_archived: bool = False,
+    query: str = "",
 ) -> List[Dict[str, Any]]:
     """Reciprocal Rank Fusion of FTS ranks and vector ranks. An all-zero query
     vector (empty text) carries no meaning, so ranking then falls back to FTS.
     usable_only leaves out items with nothing to cite (unusable_for_answers);
     archived items are left out unless include_archived."""
+    local_order = model == LOCAL_EMBEDDING_MODEL and not usable_only and vector_weight == 0.5
     fts_ranks = {item["id"]: idx + 1 for idx, item in enumerate(fts_items)}
     has_valid_vector = any(v != 0.0 for v in q_vec)
 
@@ -946,11 +948,6 @@ def _merge_hybrid_results(
         score_fts = 1.0 / (k_const + rank_fts)
         score_vec = 1.0 / (k_const + rank_vec)
         rrf_score = (1.0 - vector_weight) * score_fts + vector_weight * score_vec
-        if model == LOCAL_EMBEDDING_MODEL and not usable_only and vector_weight == 0.5:
-            # A hash bucket collision is not independent semantic evidence.
-            # At the default weight use hash neighbours only to fill spare slots.
-            rank = rank_fts if i_id in fts_ranks else len(fts_ranks) + rank_vec
-            rrf_score = 1.0 / (k_const + rank)
 
         scored_items.append({
             **item,
@@ -960,7 +957,15 @@ def _merge_hybrid_results(
             "vec_rank": rank_vec if rank_vec != 9999 else None
         })
 
-    scored_items.sort(key=lambda x: x["rrf_score"], reverse=True)
+    if local_order:
+        from app.search_recall import order_local_results
+        order_local_results(scored_items, query)
+        # As before, expose reciprocal ranks for the local fallback. Assign
+        # them after fusion so the scores follow the final display order.
+        for rank, item in enumerate(scored_items, 1):
+            item["rrf_score"] = round(1.0 / (k_const + rank), 6)
+    else:
+        scored_items.sort(key=lambda x: x["rrf_score"], reverse=True)
     return scored_items[:limit]
 
 
@@ -986,6 +991,6 @@ async def search_hybrid(query: str, limit: int = 10, vector_weight: float = 0.5,
         local_recall=q_model == LOCAL_EMBEDDING_MODEL and not usable_only)
     results = HybridResults(await asyncio.to_thread(
         _merge_hybrid_results, fts_items, q_vec, limit=limit, vector_weight=vector_weight, model=q_model,
-        usable_only=usable_only, include_archived=include_archived))
+        usable_only=usable_only, include_archived=include_archived, query=query))
     results.semantic = semantic
     return results

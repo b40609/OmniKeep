@@ -1,6 +1,31 @@
 """Bounded, offline query expansion for the local lexical fallback."""
 import re
 import sqlite3
+from typing import Any
+
+
+def order_local_results(items: list[dict[str, Any]], query: str) -> None:
+    """Keep main's RRF order for literal hits, then append lexical and hash suggestions."""
+    literal = query.strip().strip('"').strip()
+    # Inspect the original spelling including punctuation. A neighbouring letter,
+    # digit or filename separator makes this part of a longer identifier.
+    url = "://" in literal
+    boundary = r"\S" if url else r"[\w.+-]"
+    pattern = re.compile(rf"(?<!{boundary}){re.escape(literal)}(?!{boundary})", 0 if url else re.IGNORECASE)
+
+    def priority(item: dict[str, Any]) -> tuple[int, float]:
+        if item["fts_rank"] is None:
+            return 2, item["vec_rank"]
+        tags = item.get("tech_tags")
+        fields = (item.get("title_l1"), item.get("summary_l1"), *(tags if isinstance(tags, list) else []),
+                  item.get("deep_analysis"), item.get("content_raw"))
+        if literal and (item.get("url") == literal or any(
+            isinstance(field, str) and pattern.search(field) for field in fields
+        )):
+            return 0, -item["rrf_score"]
+        return 1, item["fts_rank"]
+
+    items.sort(key=priority)
 
 # Short, interchangeable search terms. Each line is one piece of evidence,
 # even if a bilingual article uses several names for it. Never expand recursively.

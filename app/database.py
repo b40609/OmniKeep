@@ -1398,6 +1398,16 @@ def search_candidates(query: Optional[str], limit: int = 20, archived: str = "ex
 
         def collect(use_fts):
             found: Dict[str, Any] = {}
+            # URLs aren't part of items_fts. Use the unique URL index, with
+            # the same archive and merge filters as the other candidates.
+            if local_recall and len(words) == 1 and "://" in words[0]:
+                conditions, bindings = filters
+                row = cursor.execute(
+                    f"SELECT i.* FROM items i WHERE i.url = :url AND {' AND '.join(conditions)}",
+                    {**bindings, "url": words[0]},
+                ).fetchone()
+                if row:
+                    found[row["id"]] = row
             for stage in stages:
                 sql, params = _stage_statement(stage, filters, use_fts)
                 for row in cursor.execute(sql, {**params, "limit": limit, "offset": 0}).fetchall():
