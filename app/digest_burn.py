@@ -917,6 +917,8 @@ def compact_and_prune_storage(
                         try:
                             sz = html_file.stat().st_size
                             html_file.unlink()
+                            from app.database import record_asset
+                            record_asset(html_file, present=False)
                             orphan_snaps_removed += 1
                             orphan_snap_bytes += sz
                         except OSError:

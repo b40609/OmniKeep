@@ -85,6 +85,8 @@ def save_diagram(item_id: Any, html: str) -> Dict[str, Any]:
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
+    from app.database import record_asset
+    record_asset(path, present=True)
     return diagram_info(item_id)
 
 
@@ -136,6 +138,8 @@ def delete_diagram(item_id: Any) -> bool:
         return False
     try:
         path.unlink()
+        from app.database import record_asset
+        record_asset(path, present=False)
         return True
     except OSError as exc:
         logger.warning("[Diagram] Failed to delete diagram for %s: %s", item_id, exc)

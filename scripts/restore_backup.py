@@ -6,31 +6,36 @@
   python scripts/restore_backup.py backups/omnikeep-prerestore-20261104-101500-000000   (undo)
 
 Paths come from .env / environment like the server's (DATABASE_PATH, SNAPSHOT_DIR,
-BACKUP_DIR). Nothing is deleted: what gets replaced is moved into
+BACKUP_DIR). Originals are copied and verified in
 BACKUP_DIR/omnikeep-prerestore-<stamp>/.
 """
 import argparse
 from contextlib import closing
 import sqlite3
+import tempfile
 from pathlib import Path
 import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.backup import RestoreError, inspect_backup, restore_backup  # noqa: E402
+from app.backup import RestoreError, _stage_database, inspect_backup, restore_backup  # noqa: E402
 from app.config import settings  # noqa: E402
+from app.restore_journal import RescueRequired  # noqa: E402
 
 
 def _candidates():
     root = Path(settings.BACKUP_DIR)
     backups = sorted(root.glob("omnikeep-backup-*.zip"))
-    undo = sorted(p for p in root.glob("omnikeep-prerestore-*") if p.is_dir())
+    undo = sorted(p for p in root.glob("omnikeep-prerestore-*") if p.is_dir() and (p / "complete").is_file())
     return backups, undo
 
 
-def _describe(path: Path) -> str:
+def _describe(path: Path, *, verify=False) -> str:
     info = inspect_backup(path)
+    if verify:
+        with tempfile.TemporaryDirectory(prefix="verify-") as staging:
+            _stage_database(path, Path(staging), info)
     size = f"{path.stat().st_size / 1024:,.0f} KiB" if path.is_file() else "folder"
     made = f", made {info['created_at'][:19]} by {info['app_version']}" if info["created_at"] else ""
     diagrams = "no diagram inventory" if info["diagrams"] is None else f"{len(info['diagrams'])} diagrams"
@@ -69,7 +74,7 @@ def main() -> int:
         upgrades = sorted(Path(settings.BACKUP_DIR).glob("omnikeep-preupgrade-*.zip"))
         for path in backups + upgrades + undo:
             try:
-                print("  " + _describe(path))
+                print("  " + _describe(path, verify=True))
             except (RestoreError, OSError, ValueError, zipfile.BadZipFile) as exc:
                 print(f"  {path.name}  (unreadable: {exc})")
         if not backups and not upgrades and not undo:
@@ -84,7 +89,6 @@ def main() -> int:
             return 1
         args.source = backups[-1]
 
-    set_aside_before = set(undo)
     try:
         print(f"Restore  {_describe(args.source)}")
         print(f"Into     {settings.DATABASE_PATH}  (snapshots: {settings.SNAPSHOT_DIR})")
@@ -94,18 +98,23 @@ def main() -> int:
                 print("Cancelled; nothing changed.")
                 return 1
         result = restore_backup(args.source)
-    except (RestoreError, OSError, ValueError, zipfile.BadZipFile) as exc:
+    except RescueRequired as exc:
         print(f"Restore failed: {exc}")
-        for folder in sorted(set(_candidates()[1]) - set_aside_before):
-            print(f"Files replaced before the failure are in {folder}.")
         return 1
+    except (RestoreError, OSError, ValueError, zipfile.BadZipFile, KeyboardInterrupt) as exc:
+        reverted = "已完整退回原資料" in getattr(exc, "__notes__", ())
+        outcome = "已完整退回原資料" if reverted else "尚未替換現有資料"
+        print(f"Restore failed: {exc}。{outcome}。")
+        return 1
+    if result["warning"]:
+        print(result["warning"])
     print(f"Restored {result['items']} items and {result['snapshots']} snapshots "
           f"({result['snapshots_written']} written, the rest already identical).")
-    if result["format"] in (1, 2):
+    if result["format"] in (1, 2) or result["diagrams"] is None:
         print("Legacy backup has no diagrams. Existing diagrams were left in place.")
     else:
         print(f"Restored {result['diagrams']} diagrams.")
-    if result["set_aside"]:
+    if result["set_aside"] and (Path(result["set_aside"]) / "complete").is_file():
         print(f"The replaced files are in {result['set_aside']}; restore that folder to undo.")
     print("Cross-machine restore: securely transfer the original omnikeep.secret.key separately "
           "or provide the same master key via the environment. The ZIP excludes it. "

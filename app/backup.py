@@ -11,7 +11,7 @@ includes free pages, so run_backup() first merges the full-text index and
 vacuums the database when a fifth of the file is free.
 
 Archive layout (format 3): omnikeep.db, snapshots/<id>.html, diagrams/<id>.html, backup.json.
-Format 1 archives hold omnikeep.db only; restore_backup() accepts both.
+Format 1 archives hold only omnikeep.db. Format 2 adds snapshots.
 """
 import asyncio
 import json
@@ -23,14 +23,17 @@ import subprocess
 import zipfile
 import zlib
 import tempfile
-from contextlib import ExitStack, closing
+from contextlib import closing
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 
-from app import __version__
+from app import __version__, restore_journal as journal
 from app.config import settings
-from app.database import log_backup_run, no_kept_connections, optimize_fts, vacuum_if_fragmented
+from app.database import (get_db_connection, initialize_schema, log_backup_run, no_kept_connections,
+                          optimize_fts, vacuum_if_fragmented)
+from app.restore_journal import DB_NAMES, RestoreError, RescueRequired
 from app.file_lock import FileLock
 
 logger = logging.getLogger("omnikeep.backup")
@@ -48,17 +51,28 @@ def _compact_database() -> None:
     backup: a busy database (VACUUM needs the write lock) is left for the next run."""
     try:
         optimize_fts()
-    except Exception as exc:
+    except (sqlite3.Error, OSError) as exc:
         logger.warning("Could not optimize the full-text index before the backup: %s", exc)
     try:
         if vacuum_if_fragmented(VACUUM_FREE_PAGE_RATIO):
             logger.info("Vacuumed the database before the backup")
-    except Exception as exc:
+    except (sqlite3.Error, OSError) as exc:
         logger.warning("Could not vacuum the database before the backup: %s", exc)
 
 
 def _snapshot_db(tmp_dir: Path) -> Path:
     """Consistent copy of a live WAL database via the sqlite3 backup API."""
+    journal.recover_if_needed()
+    if not Path(settings.DATABASE_PATH).is_file():
+        raise RestoreError("找不到來源資料庫，已停止備份。")
+    # Adopt files from before asset tracking. Never forget existing rows on a
+    # directory scan: only the application's explicit deletion retires a name.
+    files = _source_files()
+    with closing(get_db_connection()) as db, db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_assets'").fetchone():
+            known = {row[0] for row in db.execute("SELECT name FROM backup_assets")}
+            _require_assets(known, set(files))
+            db.executemany("INSERT OR IGNORE INTO backup_assets VALUES (?)", [(n,) for n in files.keys() - known])
     snap = tmp_dir / "omnikeep.db"
     uri = Path(settings.DATABASE_PATH).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(str(snap))) as dst:
@@ -68,8 +82,12 @@ def _snapshot_db(tmp_dir: Path) -> Path:
 
 
 def _snapshot_files(root: Path) -> List[Path]:
-    if not root.is_dir():
+    try:
+        root.stat()
+    except FileNotFoundError:
         return []
+    if not root.is_dir():
+        raise RestoreError(f"快照或架構圖來源不是目錄：{root}")
     return sorted(path for path in root.iterdir()
                   if _SNAPSHOT_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink())
 
@@ -80,26 +98,53 @@ def _diagram_files(root: Path) -> List[Path]:
     return [p for p in _snapshot_files(root) if len(p.stem) <= 100]
 
 
-def _make_zip(snap_db: Path, zip_path: Path) -> int:
+def _source_files() -> dict[str, Path]:
     root = Path(settings.SNAPSHOT_DIR)
-    snapshots = _snapshot_files(root)
     diagrams = _diagram_files(root / "diagrams")
+    files = {f"snapshots/{p.name}": p for p in _snapshot_files(root)}
+    files.update({f"diagrams/{p.name}": p for p in diagrams})
+    for name, path in files.items():
+        if not path.stat().st_size:
+            raise RestoreError(f"快照或架構圖為零位元組，已停止備份：{name}")
+    return files
+
+
+def _require_assets(known: set[str], found: set[str]) -> None:
+    missing = known - found
+    if missing:
+        raise RestoreError(f"缺少 {len(missing)} 份快照或架構圖（{min(missing)}），請確認來源目錄或磁碟是否可用。")
+
+
+def _make_zip(snap_db: Path, zip_path: Path) -> int:
+    files = _source_files()
+    snapshots = sum(name.startswith("snapshots/") for name in files)
     # Both callers stage the database under BACKUP_DIR. Publish only a closed ZIP:
     # ZipFile.__exit__ can finish a readable but incomplete archive on an error.
     staged = snap_db.parent / zip_path.name
     with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(snap_db, "omnikeep.db")
-        for path in snapshots:
-            zf.write(path, f"snapshots/{path.name}")
-        for path in diagrams:
-            zf.write(path, f"diagrams/{path.name}")
+        for name, path in files.items():
+            try:
+                zf.write(path, name)
+            except FileNotFoundError as exc:
+                raise RestoreError(f"備份期間來源檔案消失：{name}，請確認來源磁碟。") from exc
         zf.writestr("backup.json", json.dumps({
             "format": ARCHIVE_FORMAT,
             "app_version": __version__,
             "created_at": datetime.now(timezone.utc).isoformat(),
-            "snapshots": len(snapshots),
-            "diagrams": len(diagrams),
+            "snapshots": snapshots,
+            "diagrams": len(files) - snapshots,
+            "files": sorted(files),
         }, indent=2))
+    # Validate the bytes just written, not the input DB or a still-open ZIP.
+    info = inspect_backup(staged)
+    if info["format"] != ARCHIVE_FORMAT or set(info["files"]) != set(files):
+        raise RestoreError("壓縮檔的檔案清單與來源不符。")
+    check = snap_db.parent / "verify"
+    check.mkdir()
+    _stage_database(staged, check, info)
+    if set(_source_files()) != set(files):
+        raise RestoreError("備份期間快照或架構圖清單變動，請重試。")
     size = staged.stat().st_size
     staged.replace(zip_path)
     return size
@@ -163,6 +208,8 @@ def run_backup() -> Dict[str, Any]:
         return {"status": "busy", "sink": sink}
     try:
         Path(settings.BACKUP_DIR).mkdir(parents=True, exist_ok=True)
+        if not Path(settings.DATABASE_PATH).is_file():
+            raise RestoreError("找不到來源資料庫，已停止備份。")
         _compact_database()
         with tempfile.TemporaryDirectory(prefix="snapshot-", dir=settings.BACKUP_DIR) as tmp_dir:
             snap = _snapshot_db(Path(tmp_dir))
@@ -175,27 +222,21 @@ def run_backup() -> Dict[str, Any]:
         _rotate_local(max(1, settings.BACKUP_KEEP))
         rec = log_backup_run(sink, "ok", str(zip_path), size)
         return {"status": "ok", **rec}
-    except Exception as e:
-        rec = log_backup_run(sink, "failed", str(zip_path), 0, error=type(e).__name__)
-        return {"status": "failed", **rec}
+    except (OSError, sqlite3.Error, RuntimeError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile,
+            subprocess.SubprocessError) as exc:
+        error = str(exc) if isinstance(exc, RestoreError) else type(exc).__name__
+        logger.error("備份失敗：%s", error)
+        if Path(settings.DATABASE_PATH).is_file() and not isinstance(exc, RescueRequired):
+            try:
+                return log_backup_run(sink, "failed", str(zip_path), 0, error=error)
+            except (sqlite3.Error, OSError, RestoreError):
+                logger.exception("無法寫入備份紀錄")
+        return {"status": "failed", "sink": sink, "error": error}
     finally:
         ownership.release()
 
 
 # ── Restore ──────────────────────────────────────────────────────
-
-class RestoreError(RuntimeError):
-    """The source cannot be restored, or restoring now would be unsafe."""
-
-
-# Names used inside archives and set-aside folders, whatever DATABASE_PATH is called.
-_DB_NAMES = ("omnikeep.db", "omnikeep.db-wal", "omnikeep.db-shm")
-
-
-def _live_db_files() -> List[Path]:
-    db = Path(settings.DATABASE_PATH)
-    return [db, Path(f"{db}-wal"), Path(f"{db}-shm")]
-
 
 def _check_archive(archive: zipfile.ZipFile) -> Dict[str, Any]:
     names = archive.namelist()
@@ -219,6 +260,8 @@ def _check_archive(archive: zipfile.ZipFile) -> Dict[str, Any]:
     # Read every member to EOF before restore touches live files. Like testzip(),
     # but keep the member name even when decompression fails before the CRC check.
     for member in archive.infolist():
+        if member.filename.endswith(".html") and not member.file_size:
+            raise RestoreError(f"備份中有零位元組的檔案：{member.filename}")
         try:
             with archive.open(member) as stream:
                 while stream.read(1024 * 1024):
@@ -236,8 +279,14 @@ def _check_archive(archive: zipfile.ZipFile) -> Dict[str, Any]:
     version = meta.get("format", 1)
     if type(version) is not int or version not in (1, 2, 3) or (version == 1 and snapshots):
         raise RestoreError("Invalid backup format or missing snapshot manifest")
-    if len(set(names)) != len(names):
+    if len({n.casefold() for n in names}) != len(names):
         raise RestoreError("Duplicate backup entry")
+    files = sorted(n for n in names if n not in ("omnikeep.db", "backup.json"))
+    if "files" in meta and meta["files"] != files:
+        raise RestoreError("Invalid backup file inventory")
+    for field in ("snapshots", "diagrams"):
+        if field in meta and type(meta[field]) is not int:
+            raise RestoreError(f"Invalid {field} count")
     # Some legacy format 2 manifests omit the count.
     if (version == 3 or "snapshots" in meta) and meta.get("snapshots") != len(snapshots):
         raise RestoreError("Invalid snapshot inventory")
@@ -246,7 +295,7 @@ def _check_archive(archive: zipfile.ZipFile) -> Dict[str, Any]:
             raise RestoreError("Invalid diagram inventory")
     elif diagrams:
         raise RestoreError("Unexpected diagrams in legacy backup")
-    return {"format": version, "app_version": meta.get("app_version", ""),
+    return {"format": version, "files": files, "app_version": meta.get("app_version", ""),
             "diagrams": sorted(diagrams) if version == 3 else None,
             "created_at": meta.get("created_at", ""), "snapshots": sorted(snapshots)}
 
@@ -255,24 +304,62 @@ def inspect_backup(source) -> Dict[str, Any]:
     """What a backup archive or set-aside folder holds, without touching any data."""
     source = Path(source)
     if source.is_dir():
-        if not (source / "omnikeep.db").is_file():
-            raise RestoreError(f"{source} holds no omnikeep.db")
-        snap_dir = source / "snapshots"
-        snapshots = sorted(p.name for p in snap_dir.iterdir() if _SNAPSHOT_NAME.match(p.name)) \
-            if snap_dir.is_dir() else []
-        root = source / "diagrams"
-        diagrams = [p.name for p in _diagram_files(root)] if root.is_dir() else None
-        return {"format": "set-aside folder", "app_version": "", "created_at": "", "snapshots": snapshots,
-                "diagrams": diagrams}
+        return journal.inspect_completed(source)
     with zipfile.ZipFile(source) as archive:
         return _check_archive(archive)
 
 
-def _stage_database(source: Path, staging: Path) -> int:
-    """Copy the source database into staging as one self-contained, checked file; return its item count."""
+@lru_cache(maxsize=1)
+def _required_schema() -> dict[str, set[str]]:
+    # Use the real application schema as the contract instead of duplicating
+    # every column in the backup code. Ignore SQLite and virtual shadow tables.
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize_schema(db)
+        return {name: _columns(db, name) for _, name, kind, *_ in db.execute("PRAGMA table_list")
+                if kind in ("table", "virtual") and not name.startswith("sqlite_")}
+
+
+def _columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+
+
+def _validate_database(db: sqlite3.Connection, info: dict) -> int:
+    result = db.execute("PRAGMA integrity_check").fetchall()
+    if result != [("ok",)]:
+        raise RestoreError(f"The backup's database failed integrity_check: {result[:3]}")
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"items", "categories"} <= tables or not {"id", "url", "category_name", "title_l1"} <= _columns(db, "items"):
+        raise RestoreError("不是可用的 OmniKeep 資料庫，缺少收藏或分類欄位。")
+    if info["format"] == 3:
+        for name, expected in _required_schema().items():
+            if name == "backup_assets" and name not in tables:  # early format 3
+                continue
+            if name not in tables or not expected <= _columns(db, name):
+                raise RestoreError(f"OmniKeep 缺少必要資料表或欄位：{name}")
+        if "backup_assets" in tables:
+            _require_assets({r[0] for r in db.execute("SELECT name FROM backup_assets")}, set(info["files"]))
+    # No live settings, connections or providers are loaded from the staged copy.
+    db.execute("PRAGMA foreign_keys=ON")
+    initialize_schema(db)
+    for name, expected in _required_schema().items():
+        if not expected <= _columns(db, name):
+            raise RestoreError(f"OmniKeep 資料表缺少必要欄位：{name}")
+    db.execute("INSERT INTO items_fts(items_fts) VALUES('integrity-check')")
+    if info["format"] in (1, 2):
+        db.execute("DELETE FROM backup_assets")
+    if "files" in info:
+        db.executemany("INSERT OR IGNORE INTO backup_assets VALUES (?)", [(n,) for n in info["files"]])
+    db.commit()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+
+
+def _stage_database(source: Path, staging: Path, info: Optional[dict] = None) -> int:
+    """Upgrade only a private copy. Do not initialize or read the destination."""
     staged = staging / "omnikeep.db"
+    info = info or inspect_backup(source)
     if source.is_dir():
-        for name in _DB_NAMES[:2]:  # the -shm index is rebuilt by SQLite
+        for name in DB_NAMES[:2]:
             if (source / name).is_file():
                 shutil.copy2(source / name, staging / name)
     else:
@@ -280,35 +367,9 @@ def _stage_database(source: Path, staging: Path) -> int:
             shutil.copyfileobj(src, dst)
     try:
         with closing(sqlite3.connect(str(staged))) as conn:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # fold a copied WAL into the file
-            result = conn.execute("PRAGMA integrity_check").fetchall()
-            items = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+            return _validate_database(conn, info)
     except sqlite3.DatabaseError as exc:
         raise RestoreError(f"The backup's database is unreadable ({exc})") from exc
-    if result != [("ok",)]:
-        raise RestoreError(f"The backup's database failed integrity_check: {result[:3]}")
-    return items
-
-
-def _set_aside_database(keep: Path) -> List[Tuple[Path, Path]]:
-    """Move the live database files into keep/. WAL files go first and are never left
-    behind: a stray -wal would be replayed onto the restored database and corrupt it."""
-    moved = []
-    try:
-        for live, name in reversed(list(zip(_live_db_files(), _DB_NAMES))):
-            if live.exists():
-                keep.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(live), keep / name)
-                moved.append((keep / name, live))
-    except BaseException:
-        _put_back(moved)
-        raise
-    return moved
-
-
-def _put_back(moved: List[Tuple[Path, Path]]) -> None:
-    for kept, live in reversed(moved):
-        shutil.move(str(kept), live)
 
 
 def _stage_snapshots(source: Path, names: List[str], staging: Path) -> List[Path]:
@@ -333,25 +394,8 @@ def _stage_snapshots(source: Path, names: List[str], staging: Path) -> List[Path
     return changed
 
 
-def _install_snapshots(changed: List[Path], keep: Path, rollback: ExitStack) -> None:
-    if not changed:
-        return
-    snap_dir = Path(settings.SNAPSHOT_DIR)
-    snap_dir.mkdir(parents=True, exist_ok=True)
-    for staged in changed:
-        target = snap_dir / staged.name
-        if target.exists() or target.is_symlink():
-            saved = keep / "snapshots" / staged.name
-            saved.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(target), saved)
-            rollback.callback(shutil.move, str(saved), target)
-        # A cross-volume move can leave a partial copy on a full disk.
-        rollback.callback(target.unlink, missing_ok=True)
-        shutil.move(str(staged), target)
-
-
-def _restore_diagrams(source: Path, names: List[str], keep: Path, staging: Path, rollback: ExitStack) -> None:
-    """Replace the whole managed set, including an empty one. Preserve it for undo."""
+def _stage_diagrams(source: Path, names: list[str], staging: Path) -> list[str]:
+    """Stage the entire diagram set, including the empty set, before opening the journal."""
     root = Path(settings.SNAPSHOT_DIR) / "diagrams"
     current = _diagram_files(root)
     staged = staging / "diagrams"
@@ -363,31 +407,29 @@ def _restore_diagrams(source: Path, names: List[str], keep: Path, staging: Path,
         with zipfile.ZipFile(source) as archive:
             for name in names:
                 (staged / name).write_bytes(archive.read(f"diagrams/{name}"))
-    root.mkdir(parents=True, exist_ok=True)
-    saved = keep / "diagrams"
-    saved.mkdir(parents=True)
-    for path in current:
-        shutil.move(str(path), saved / path.name)
-        rollback.callback(shutil.move, str(saved / path.name), path)
-    for name in names:
-        target = root / name
-        if target.exists() or target.is_symlink():
-            raise RestoreError("Unexpected file in diagrams directory")
-        rollback.callback(target.unlink, missing_ok=True)
-        shutil.move(str(staged / name), target)
+    return sorted({f"diagrams/{path.name}" for path in current} | {f"diagrams/{n}" for n in names})
+
+
+def _install(staging: Path, assets: list[str], remove: set[str]) -> None:
+    # Originals have already been copied and verified, including the WAL. A
+    # restart replays that same inventory even if interrupted between two calls.
+    for name in reversed(DB_NAMES):
+        journal.target(name).unlink(missing_ok=True)
+    shutil.copy2(staging / DB_NAMES[0], journal.target(DB_NAMES[0]))
+    for name in assets:
+        target = journal.target(name)
+        target.unlink(missing_ok=True)
+        staged = staging / name
+        if name not in remove:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staged), target)
 
 
 def restore_backup(source) -> Dict[str, Any]:
-    """Put a backup's database and snapshots back in place.
-
-    `source` is a backup archive (format 1, 2 or 3) or an omnikeep-prerestore-<stamp>
-    folder left by an earlier restore. OmniKeep must be stopped: holding the queue
-    worker's lock proves no server owns this database and keeps one from starting
-    meanwhile. Whatever gets replaced is moved, not deleted, into
-    BACKUP_DIR/omnikeep-prerestore-<stamp>/; restoring that folder undoes this restore.
-    """
+    """Validate and stage everything before committing a restartable restore."""
     source = Path(source).resolve()
     info = inspect_backup(source)
+    journal.recover_if_needed(for_restore=True)
     ownership = FileLock(f"{settings.DATABASE_PATH}.worker.lock")
     if not ownership.acquire():
         raise RestoreError("OmniKeep is running on this database; stop it before restoring")
@@ -395,30 +437,55 @@ def restore_backup(source) -> Dict[str, Any]:
         backup_dir = Path(settings.BACKUP_DIR)
         backup_dir.mkdir(parents=True, exist_ok=True)
         keep = backup_dir / f"omnikeep-prerestore-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
-        # This process may have read the database it is about to move (the tests do), and may read
-        # it again while the backup is unpacked: none of its connections may be open when it moves.
-        with tempfile.TemporaryDirectory(prefix="restore-", dir=backup_dir) as tmp, no_kept_connections():
-            items = _stage_database(source, Path(tmp))
-            changed = _stage_snapshots(source, info["snapshots"], Path(tmp))
-            db = Path(settings.DATABASE_PATH)
-            with ExitStack() as rollback:
-                rollback.callback(_put_back, _set_aside_database(keep))
-                db.parent.mkdir(parents=True, exist_ok=True)
-                rollback.callback(db.unlink, missing_ok=True)
-                shutil.copy2(Path(tmp) / "omnikeep.db", db)
-                _install_snapshots(changed, keep, rollback)
+        temp = tempfile.TemporaryDirectory(prefix="restore-", dir=backup_dir)
+        staging = Path(temp.name)
+        committed = False
+        warning = ""
+        undo = None
+        try:
+            with no_kept_connections():
+                items = _stage_database(source, staging)
+                changed = _stage_snapshots(source, info["snapshots"], staging)
+                assets = [f"snapshots/{p.name}" for p in changed]
+                remove: set[str] = set()
                 if info["diagrams"] is not None:
-                    _restore_diagrams(source, info["diagrams"], keep, Path(tmp), rollback)
-                rollback.pop_all()
+                    diagrams = _stage_diagrams(source, info["diagrams"], staging)
+                    remove = set(diagrams) - {f"diagrams/{n}" for n in info["diagrams"]}
+                    assets.extend(diagrams)
+                journal.begin(keep, assets, info["diagrams"] is not None)
+                try:
+                    _install(staging, assets, remove)
+                    journal.journal_path().unlink()
+                except BaseException as exc:
+                    journal.rollback()
+                    exc.add_note("已完整退回原資料")
+                    raise
+                committed = True
+                if (keep / DB_NAMES[1]).is_file() and not (keep / DB_NAMES[0]).is_file():
+                    undo = str(keep)
+                    warning = f"舊資料只留下 WAL，請保留 {keep}，此資料夾不能直接撤銷還原。"
+                if (keep / DB_NAMES[0]).is_file():
+                    try:
+                        journal.mark_complete(keep)
+                        undo = str(keep)
+                    except OSError as exc:
+                        warning = f"還原成功，但無法標記撤銷資料夾 {keep}，請保留原檔。{exc}"
+        finally:
+            try:
+                temp.cleanup()
+            except OSError as exc:
+                if committed:
+                    warning += f"還原成功，僅暫存清理失敗，請稍後檢查 {staging}。{exc}"
+                else:
+                    logger.warning("無法清理還原暫存目錄 %s", staging)
         return {"status": "ok", "source": str(source), **info, "snapshots": len(info["snapshots"]),
                 "items": items, "snapshots_written": len(changed), "diagrams": len(info["diagrams"] or []),
-                "set_aside": str(keep) if keep.exists() else None}
+                "set_aside": undo, "warning": warning}
     finally:
         ownership.release()
 
 
 def last_successful_date() -> Optional[str]:
-    from app.database import get_db_connection
     with closing(get_db_connection()) as conn:
         row = conn.execute("SELECT created_at FROM backup_runs WHERE status = 'ok' ORDER BY julianday(created_at) DESC LIMIT 1").fetchone()
     if row:
