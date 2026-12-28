@@ -99,6 +99,30 @@ def test_only_this_sentence_and_valid_markers_count():
     assert len(warnings) == 2 and "999 元" in warnings[0]["message"]
 
 
+def test_fullwidth_markers_are_checked_without_rewriting_other_text():
+    answer, warnings = check_answer("Ａ方案 ３００元。［ １ ］另見［９９］。", _sources("300元"))
+    assert answer == "Ａ方案 ３００元。[1]另見（引用不存在）。"
+    assert len(warnings) == 1 and "沒有附上有效引用" in warnings[0]["message"]
+
+
+@pytest.mark.parametrize(("quote", "supported", "unsupported"), [
+    ("容量 10 GB", "10GB", "10 MB"),
+    ("下載 5 Mb", "5 Mb", "5 MB"),
+    ("溫度 −3°C", "-3 ℃", "3°C"),
+    ("室溫 35 °C", "35℃", "35 °F"),
+    ("等待 5 分鐘", "5分鐘", "5 秒"),
+    ("限 5 人", "5人", "5 件"),
+    ("票價 100 USD", "US$100", "100 EUR"),
+    ("額度 USD 120", "120 美元", "EUR 120"),
+    ("重量 2.50 kg", "2.5kg", "2.5 g"),
+    ("距離 15 km", "15 km", "15 m"),
+])
+def test_value_must_match_sign_and_unit(quote, supported, unsupported):
+    citations = _sources(quote)
+    assert not check_answer(supported + "。[1]", citations)[1]
+    assert "原文沒有找到" in check_answer(unsupported + "。[1]", citations)[1][0]["message"]
+
+
 # Frozen supported and unsupported pairs, one value per example, measured at sentence level.
 SUPPORTED = [
     ("補助 300 元", "補助300元"), ("共1,200元", "共1200 元"), ("共ＮＴ＄５００", "共500元"),

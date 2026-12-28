@@ -96,19 +96,21 @@ def select_citations(items: list[dict[str, Any]], question: str, budget: int = M
     return citations, context
 
 
-_MARK = re.compile(r"\[[ \t]*(\d+)[ \t]*\]")
+_MARK = re.compile(r"[\[［][ \t　]*(\d+)[ \t　]*[\]］]")
 # Accept markers on either side of sentence punctuation, including adjacent [1][2].
 _BREAK = re.compile(r"(?:[。！？!?；;]|\.(?!\d))(?P<refs>(?:[ \t]*\[\d+\])*)|\n")
+_CODES = r"USD|EUR|TWD|JPY|GBP|CNY|HKD"
 _VALUE = re.compile(
     r"(?P<year>\d{4})\s*[-/.年]\s*(?P<month>\d{1,2})\s*[-/.月]\s*(?P<day>\d{1,2})\s*日?"
-    r"|(?:(?P<currency>NT\$|US\$|新台幣|新臺幣|美元|\$|¥)[ \t]*)?"
+    rf"|(?:(?P<currency>NT\$|US\$|新台幣|新臺幣|美元|\$|¥|(?<![a-z])(?:{_CODES}))[ \t]*)?"
     r"(?P<number>[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)[ \t]*"
-    r"(?P<unit>萬美元|億美元|萬元|億元|美元|元|%|年|月|日|天|萬|億)?", re.I,
+    r"(?P<unit>萬美元|億美元|萬元|億元|美元|元|%|年|月|日|天|萬|億|小時|分鐘|毫秒|秒|人|件|"
+    rf"(?:{_CODES}|°[CF]|[KMGT]?i?B|kg|mg|g|km|cm|mm|m|ms|s|Hz|kHz|MHz|GHz)(?![a-z]))?", re.I,
 )
 
 
 def _values(text: str):
-    text = unicodedata.normalize("NFKC", text.replace("**", ""))
+    text = unicodedata.normalize("NFKC", text.replace("**", "")).replace("−", "-")
     for match in _VALUE.finditer(text):
         if match["year"]:
             key = "-".join(part.lstrip("0") or "0" for part in match.groups()[:3])
@@ -119,7 +121,10 @@ def _values(text: str):
             if unit.startswith(("萬", "億")) and len(number) < 20:
                 number = format(Decimal(number) * (10000 if unit[0] == "萬" else 100000000), "f")
                 unit = unit[1:]
-            if currency in ("NT$", "新台幣", "新臺幣"):
+            # Keep unit case (Mb and MB differ). Only currency codes are case insensitive.
+            if re.fullmatch(_CODES, unit, re.I):
+                currency, unit = unit.upper(), ""
+            if currency in ("NT$", "新台幣", "新臺幣", "TWD"):
                 unit = unit or "元"
                 currency = ""
             if currency in ("US$", "美元") or unit == "美元":
@@ -137,7 +142,8 @@ def check_answer(answer: str, citations: list[dict[str, Any]]) -> tuple[str, lis
                 for n, c in known.items()}
 
     def marker(match: re.Match[str]) -> str:
-        return f"[{match[1]}]" if match[1] in known else "（引用不存在）"
+        index = unicodedata.normalize("NFKC", match[1])
+        return f"[{index}]" if index in known else "（引用不存在）"
 
     answer = _MARK.sub(marker, answer)
     warnings = []
