@@ -946,6 +946,11 @@ def _merge_hybrid_results(
         score_fts = 1.0 / (k_const + rank_fts)
         score_vec = 1.0 / (k_const + rank_vec)
         rrf_score = (1.0 - vector_weight) * score_fts + vector_weight * score_vec
+        if model == LOCAL_EMBEDDING_MODEL and not usable_only and vector_weight == 0.5:
+            # A hash bucket collision is not independent semantic evidence.
+            # At the default weight use hash neighbours only to fill spare slots.
+            rank = rank_fts if i_id in fts_ranks else len(fts_ranks) + rank_vec
+            rrf_score = 1.0 / (k_const + rank)
 
         scored_items.append({
             **item,
@@ -970,22 +975,17 @@ async def search_hybrid(query: str, limit: int = 10, vector_weight: float = 0.5,
     """
     from app.database import search_candidates
 
-    # 1. Lexical search. search_candidates returns matches best first (every word, then the
-    #    terms of a query typed as a sentence, then any word), and that order is the lexical
-    #    rank fused below.
-    fts_items = search_candidates(query, limit=limit * 2, archived="include" if include_archived else "exclude")
-
-    # 2. Vector search: same embedding path as indexing (app.pipeline), so the
-    #    query vector is in the same space as the stored item vectors; only
-    #    vectors labelled with the query's model are compared, and only when that
-    #    model made most of the index.
+    # Use the indexing model and compare only vectors in its embedding space.
     q_vec, q_model = await outbound.run(outbound.Source("搜尋文字"), generate_embedding_with_model, query, is_query=True)
-    semantic = semantic_state(q_model)
+    semantic = await asyncio.to_thread(semantic_state, q_model)
     _warn_about_semantic_state(semantic)
     if semantic["state"] == "unavailable":
         q_vec = [0.0] * len(q_vec)  # an all-zero query vector ranks by the lexical side alone
-    results = HybridResults(
-        _merge_hybrid_results(fts_items, q_vec, limit=limit, vector_weight=vector_weight, model=q_model,
-                              usable_only=usable_only, include_archived=include_archived))
+    fts_items = await asyncio.to_thread(
+        search_candidates, query, limit=limit * 2, archived="include" if include_archived else "exclude",
+        local_recall=q_model == LOCAL_EMBEDDING_MODEL and not usable_only)
+    results = HybridResults(await asyncio.to_thread(
+        _merge_hybrid_results, fts_items, q_vec, limit=limit, vector_weight=vector_weight, model=q_model,
+        usable_only=usable_only, include_archived=include_archived))
     results.semantic = semantic
     return results

@@ -1,0 +1,9 @@
+id	title	body	中文	English	錯字	同義	模糊
+J1	通勤電車的失物招領	Railway lost property office. 雨傘忘在末班車，打電話給終點站。	失物招領	railway property	失物招嶺	火車遺失物品	下雨時東西落在最後一班怎麼聯絡車站
+J2	筆記型電腦的電池壽命	Laptop battery health report. 長期插電可設定充電上限。	電池壽命	laptop battery	batery	手提電腦續航	那篇說整天接著電源不要充滿
+J3	租屋處的除濕機擺放	Dehumidifier placement for apartments. 衣櫥背後留空避免長黴。	除濕機擺放	dehumidifier placement	dehumidiifer	公寓防潮	下雨天衣服有霉味櫃子要離牆多遠
+J4	資料庫的增量備份	Incremental database backup. 保留每天變更的頁面以便還原。	增量備份	incremental backup	資料褲的增量備份	數據庫復原	只存每天改過的部分出事能救回來
+J5	番茄陽台栽培指南	Tomato cultivation in containers. 花盆底部需要排水孔防止爛根。	陽台栽培	tomato cultivation	陽臺栽培	西紅柿種植	窗外那盆紅色果實根部泡水怎麼辦
+J6	無線網路訊號改善	Wireless router antenna orientation. 穿過兩面牆以後客廳收不到。	無線網路	router antenna	rouetr	WiFi 收訊	隔了兩面牆沙發上手機沒網
+J7	行李箱登機尺寸限制	Cabin baggage allowance. 廉航會把輪子一起算進高度。	登機尺寸	cabin baggage	登機尺吋	隨身行囊規格	搭便宜飛機量大小要算底下的輪子嗎
+J8	錄音逐字稿校對	Transcript proofreading workflow. 訪談中分辨不同講者再加時間碼。	逐字稿校對	transcript proofreading	proofreadng	語音轉文字	之前存過一篇訪問兩個人怎麼標誰在講話

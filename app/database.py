@@ -1237,7 +1237,7 @@ def _search_statement(words: List[str], require_all: bool, filters, use_fts: boo
     return sql, params
 
 
-def _terms_statement(terms: List[str], filters, include_body: bool = True):
+def _terms_statement(terms: List[str], filters, include_body: bool = True, *, alternatives=()):
     """SQL and named parameters for the terms of a query read as a sentence.
 
     Any term finds an item. Each term counts for the best column it is found in, with the
@@ -1245,25 +1245,52 @@ def _terms_statement(terms: List[str], filters, include_body: bool = True):
     a two-character piece turns up by chance in long raw content, so one term in a title
     outweighs several in the raw content only. Terms are found with LIKE whatever their
     length, since the pieces are mostly too short for the trigram index."""
-    filter_conditions, params = filters
-    params = dict(params)
+    params = {}
     weights = []
-    for n, term in enumerate(terms):
-        params[f"w{n}"] = _like_pattern(term)
-        cases = " ".join(f"WHEN i.{column} LIKE :w{n} ESCAPE '~' THEN {weight}"
-                         for column, weight in zip(FTS_COLUMNS, FTS_BM25_WEIGHTS[1:]))
-        weights.append(f"(CASE {cases} ELSE 0 END)")
-    total = " + ".join(weights)
+    # Multiple names for the same concept score only once, in the best column.
+    # When widening, several clues in the body can beat a generic title hit.
+    column_weights = (1.5, 1.25, 1.25, 1, 1) if alternatives else FTS_BM25_WEIGHTS[1:]
+    groups = [(term,) for term in terms]
+    groups.extend(alternatives)
+    for n, group in enumerate(groups):
+        names = [f"w{n}_{j}" for j in range(len(group))]
+        params.update({key: _like_pattern(term) for key, term in zip(names, group, strict=True)})
+        cases = []
+        for column, weight in zip(FTS_COLUMNS, column_weights, strict=True):
+            match = " OR ".join(f"i.{column} LIKE :{key} ESCAPE '~'" for key in names)
+            score = weight if n < len(terms) else weight * 0.8
+            cases.append(f"WHEN {match} THEN {score}")
+        weights.append(f"(CASE {' '.join(cases)} ELSE 0 END)")
+    return _ranked_terms(" + ".join(weights), params, filters, include_body)
+
+
+def _clue_statement(clues: List[str], filters):
+    # Long bodies will contain almost any individual character. Count distinct
+    # clues in the title, short summary and opening only, at least three and
+    # at least a third of all clues. Compute the preview once per item.
+    params = {f"c{n}": char for n, char in enumerate(clues)}
+    total = " + ".join(f"(instr(preview, :{key}) > 0)" for key in params)
+    previews = """WITH snippets AS MATERIALIZED (
+        SELECT id, coalesce(title_l1, '') || substr(coalesce(summary_l1, ''), 1, 160)
+                   || substr(coalesce(content_raw, ''), 1, 240) AS preview FROM items
+    )"""
+    return _ranked_terms(total, params, filters, True, previews, max(3, (len(clues) + 2) // 3))
+
+
+def _ranked_terms(total, params, filters, include_body, previews="", minimum=0):
+    filter_conditions, filter_params = filters
+    condition = f"({total}) >= {minimum}" if minimum else f"({total}) > 0"
     sql = f"""
+        {previews}
         SELECT {_item_select_expr(include_body)},
                (SELECT COUNT(*) FROM item_citations WHERE target_item_id = i.id) AS citations_count,
                (SELECT COUNT(*) FROM item_citations WHERE source_parent_id = i.id) AS sub_entities_count
-        FROM items i
-        WHERE {" AND ".join([f"(({total}) > 0)"] + filter_conditions)}
+        FROM items i {"JOIN snippets ON snippets.id = i.id" if previews else ""}
+        WHERE {" AND ".join([condition] + filter_conditions)}
         ORDER BY ({total}) DESC, i.created_at DESC
         LIMIT :limit OFFSET :offset
     """
-    return sql, params
+    return sql, {**filter_params, **params}
 
 
 def _stage_statement(stage, filters, use_fts: bool, include_body: bool = True):
@@ -1351,20 +1378,22 @@ def _hydrate_item_row(row) -> Dict[str, Any]:
     return d
 
 
-def search_candidates(query: Optional[str], limit: int = 20, archived: str = "exclude") -> List[Dict[str, Any]]:
+def search_candidates(query: Optional[str], limit: int = 20, archived: str = "exclude",
+                      *, local_recall: bool = False) -> List[Dict[str, Any]]:
     """Items for the lexical side of hybrid search and of a question, best first.
 
     The search box stops at the first stage that finds anything. A question needs more
     to choose from: the items holding every word come first, then the ones found by
     reading the query as a sentence (ranked by the column a term is in, which keeps a
-    chance hit in long raw content low), then the ones holding any word, until `limit`."""
+    chance hit in long raw content low), then the ones holding any word, until `limit`.
+    Local recall widens the sentence stage only when no item holds every word."""
     words = search_words(query)
     if not words:
         return []
     filters = _item_filters(None, None, None, None, archived=archived)
     stages = sorted(_search_stages(words, loose=True),
                     key=lambda stage: (_ALL_WORDS, _SENTENCE_TERMS, _ANY_WORD).index(stage[1]))
-    with closing(get_db_connection()) as conn:
+    with read_connection() as conn:
         cursor = conn.cursor()
 
         def collect(use_fts):
@@ -1373,8 +1402,23 @@ def search_candidates(query: Optional[str], limit: int = 20, archived: str = "ex
                 sql, params = _stage_statement(stage, filters, use_fts)
                 for row in cursor.execute(sql, {**params, "limit": limit, "offset": 0}).fetchall():
                     found.setdefault(row["id"], row)
+                if local_recall and stage[1] == _ALL_WORDS and not found:
+                    from app.search_recall import related_terms
+                    alternatives = related_terms(cursor, words, use_fts)
+                    if alternatives:
+                        terms = expand_search_words(words, loose=True) or words
+                        sql, params = _terms_statement(terms, filters, alternatives=alternatives)
+                        rows = cursor.execute(sql, {**params, "limit": limit, "offset": 0})
+                        found.update((row["id"], row) for row in rows)
+                        break
                 if len(found) >= limit:
                     break
+            if local_recall and not found and query and len(query) <= 128:
+                from app.search_recall import scattered_clues
+                clues = scattered_clues(_CJK_STOP.sub(" ", query).split())
+                if clues:
+                    sql, params = _clue_statement(clues, filters)
+                    return list(cursor.execute(sql, {**params, "limit": limit, "offset": 0}))
             return list(found.values())[:limit]
 
         try:
