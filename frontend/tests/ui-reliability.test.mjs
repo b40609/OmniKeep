@@ -1024,3 +1024,28 @@ test('封存 (E, a swipe, the button) stamps archived_at at once and sends is_re
   assert.deepEqual(sent.at(-1), [6, { is_read: 0 }])
   assert.deepEqual(noted, [true, false])
 })
+
+test('a spelling suggestion waits for a click and expires when the query changes', async () => {
+  const ctx = reset()
+  setActivePinia(createPinia())
+  const store = (await loadSource('stores/items.ts')).useItemsStore()
+  const asked = []
+  ctx.api.getItemsPage = async ({ q }) => {
+    asked.push(q)
+    return { items: [], total: 0, suggestion: q === 'contianer' ? 'container' : '' }
+  }
+  store.searchQuery = 'contianer'
+  await store.loadItems()
+  assert.equal(store.suggestion, 'container')
+  assert.deepEqual(asked, ['contianer'])
+  await store.applySuggestion()
+  assert.deepEqual(asked, ['contianer', 'container'])
+  assert.equal(store.suggestion, '')
+  store.searchQuery = 'contianer'
+  await store.loadItems()
+  store.searchQuery = 'other'
+  assert.equal(store.suggestion, '')
+  store.searchMode = 'semantic'
+  store.searchQuery = 'contianer'
+  assert.equal(store.suggestion, '')
+})

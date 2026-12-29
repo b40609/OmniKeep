@@ -320,7 +320,7 @@ defineExpose({ scrollToIndex, scrollToItem })
     </div>
 
     <!-- A kind tab with nothing in this view -->
-    <div v-else-if="kindEmpty" class="flex flex-1 flex-col items-center justify-center gap-5 px-6 py-16 text-center">
+    <div v-else-if="kindEmpty && !items.suggestion" class="flex flex-1 flex-col items-center justify-center gap-5 px-6 py-16 text-center">
       <div>
         <p class="text-lg font-semibold text-foreground">這裡沒有{{ kindLabel }}</p>
         <p class="mt-1 max-w-md text-sm leading-relaxed text-muted-foreground">換一個類型，或看全部類型。</p>
@@ -334,7 +334,10 @@ defineExpose({ scrollToIndex, scrollToItem })
       <div>
         <p class="text-lg font-semibold text-foreground">{{ emptyState.title }}</p>
         <!-- `wide` is what only a computer can do (dragging a file in): a phone does not see it -->
-        <p class="mt-1 max-w-md text-sm leading-relaxed text-muted-foreground">
+        <button v-if="items.suggestion" type="button" class="min-h-11 max-w-full break-all text-primary underline underline-offset-4" @click="items.applySuggestion">
+          你是不是要找「{{ items.suggestion }}」？
+        </button>
+        <p v-else class="mt-1 max-w-md text-sm leading-relaxed text-muted-foreground">
           {{ emptyState.body }}<template v-if="'wide' in emptyState"><span class="max-sm:hidden">{{ emptyState.wide }}</span>。</template>
         </p>
       </div>

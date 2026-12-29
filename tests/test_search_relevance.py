@@ -164,3 +164,28 @@ def test_related_items_fall_back_to_a_tag_search_that_needs_the_whole_tag():
     _item("partial", "Search 介面設計", "篩選與排序")
     related = database.get_related_items(current, limit=4)
     assert [r["id"] for r in related] == [match]
+
+
+@pytest.mark.parametrize("typed,expected", [("contianer", "Container"), ("資料酷", "資料庫")])
+def test_spelling_hint_only_on_first_empty_keyword_page(typed, expected):
+    from urllib.parse import unquote
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.routers.items import router
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    _item("word", expected + " guide")
+    header = "X-Search-Suggestion"
+    miss = client.get("/api/items", params={"q": typed})
+    assert miss.json() == []
+    assert unquote(miss.headers[header]) == expected
+    for params in ({"q": typed, "offset": 1}, {"q": typed, "starred": True}, {"q": expected}, {}):
+        assert header not in client.get("/api/items", params=params).headers
+    wanted = _item("literal", typed)
+    hit = client.get("/api/items", params={"q": typed})
+    assert header not in hit.headers
+    assert [item["id"] for item in hit.json()] == [wanted]

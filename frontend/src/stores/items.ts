@@ -32,6 +32,9 @@ export const useItemsStore = defineStore('items', () => {
   const triageView = ref<TriageView>('inbox')
   const currentCategory = ref('全部')
   const searchQuery = ref('')
+  const correction = ref<{ query: string, word: string } | null>(null)
+  const suggestion = computed(() => searchMode.value === 'keyword' && correction.value?.query === searchQuery.value.trim()
+    ? correction.value.word : '')
   const searchMode = ref<SearchMode>('keyword')
   // The cover wall is the default; a view picked on this browser is remembered.
   const viewMode = useLocalStorage<ViewMode>('omnikeep-view', 'cards')
@@ -103,6 +106,7 @@ export const useItemsStore = defineStore('items', () => {
 
   /** Load the first page for the current view, filters and search. */
   async function loadItems() {
+    correction.value = null
     const request = ++requestId
     const category = currentCategory.value
     loading.value = true
@@ -125,6 +129,9 @@ export const useItemsStore = defineStore('items', () => {
         result = page.items
         count = page.total
         archivedCount = page.archived
+        if (request === requestId && q && count === 0 && !result.length && page.suggestion) {
+          correction.value = { query: q, word: page.suggestion }
+        }
       }
       if (request !== requestId) return
       items.value = result
@@ -247,6 +254,12 @@ export const useItemsStore = defineStore('items', () => {
     }
   }
 
+  function applySuggestion() {
+    if (!suggestion.value) return
+    searchQuery.value = suggestion.value
+    return loadItems()
+  }
+
   function refreshAll() {
     return Promise.all([loadStats(), loadCategories(), loadItems()])
   }
@@ -256,7 +269,7 @@ export const useItemsStore = defineStore('items', () => {
     triageView, currentCategory, searchQuery, searchMode, viewMode,
     kindFilter, sortOrder, ranked, visibleItems,
     includeArchived, showingArchived, archivedMatches,
-    toggleSearchMode, setIncludeArchived, noteArchived, unarchiveMatches, archiveAgain,
+    suggestion, applySuggestion, toggleSearchMode, setIncludeArchived, noteArchived, unarchiveMatches, archiveAgain,
     loadItems, loadMore, reconcile, loadStats, loadCategories, refreshAll,
   }
 })
