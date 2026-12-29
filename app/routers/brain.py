@@ -50,4 +50,4 @@ async def status_endpoint():
 def citation_source(item_id: str):
     # Read the current saved text without relying on a wall cache or touching read state.
     item = get_item_by_id(item_id)
-    return source(item) if item else None
+    return source(item) if item and (item.get("content_raw") or "").strip() else None

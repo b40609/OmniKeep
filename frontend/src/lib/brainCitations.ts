@@ -6,7 +6,7 @@ export function answerParts(text: string, citations: BrainCitation[] = []) {
   return text.split(/(\[\d+\])/g).map((part) => {
     const marker = /^\[(\d+)\]$/.exec(part)
     const cite = marker ? known.get(marker[1]!) : undefined
-    return { text: marker && !cite ? '（引用不存在）' : part, cite }
+    return { text: marker && !cite ? '' : part, cite }
   })
 }
 

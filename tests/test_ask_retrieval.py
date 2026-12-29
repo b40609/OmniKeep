@@ -279,7 +279,7 @@ class _Chat:
 
 def test_the_answer_says_when_semantic_search_took_no_part(monkeypatch):
     stand_in = _mostly_real_index()
-    wanted = _item("wanted", "會議錄音工具", "本機語音轉錄，不上傳雲端")
+    wanted = _item("wanted", "會議錄音工具", "本機語音轉錄，不上傳雲端", content="本機語音轉錄原文")
     _real_model_is_configured(monkeypatch, answers=False)
     monkeypatch.setattr(brain.httpx, "AsyncClient", _Chat)
 
@@ -293,7 +293,7 @@ def test_the_answer_says_when_semantic_search_took_no_part(monkeypatch):
 
 
 def test_no_notice_when_semantic_search_worked(monkeypatch):
-    item_id = _item("local", "語音轉錄工具")
+    item_id = _item("local", "語音轉錄工具", content="語音轉錄工具原文")
     store_item_embedding(item_id, _deterministic_local_embedding("語音轉錄工具"), model=LOCAL_EMBEDDING_MODEL)
     monkeypatch.setattr(brain.httpx, "AsyncClient", _Chat)
     res = asyncio.run(brain.ask_brain("語音轉錄工具"))
@@ -324,7 +324,7 @@ def _items_with_nothing_to_cite():
 
 def test_an_answer_leaves_out_items_with_nothing_to_cite(monkeypatch):
     junk = _items_with_nothing_to_cite()
-    wanted = _item("wanted", "會議錄音工具", "本機語音轉錄，不上傳雲端")
+    wanted = _item("wanted", "會議錄音工具", "本機語音轉錄，不上傳雲端", content="本機語音轉錄原文")
     monkeypatch.setattr(brain.httpx, "AsyncClient", _Chat)
 
     res = asyncio.run(brain.ask_brain(QUESTION))

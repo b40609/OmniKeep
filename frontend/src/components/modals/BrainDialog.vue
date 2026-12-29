@@ -10,13 +10,12 @@ import Badge from '@/components/ui/badge/Badge.vue'
 import { useUiStore } from '@/stores/ui'
 import { answerParts, locateCitation } from '@/lib/brainCitations'
 import { displayCategory } from '@/lib/format'
-import { askBrain, getBrainStatus, getBrainSource, type AskBrainResponse, type BrainCitation, type BrainStatusResponse } from '@/lib/api'
+import { askBrain, getBrainStatus, getBrainSource, type BrainCitation, type BrainStatusResponse } from '@/lib/api'
 
 interface ChatEntry {
   role: 'user' | 'assistant'
   content: string
   citations?: BrainCitation[]
-  warnings?: AskBrainResponse['warnings']
   model?: string
   provider?: string
   /** Set when semantic search took no part in finding the citations. */
@@ -37,7 +36,6 @@ const selected = ref<BrainCitation | null>(null)
 const passage = ref<ReturnType<typeof locateCitation> | null>(null)
 const highlight = ref<HTMLElement | null>(null)
 const backButton = ref<HTMLButtonElement | null>(null)
-const outdated = ref(new Map<BrainCitation, string>())
 let opener: HTMLElement | null = null
 let lookup = 0
 
@@ -102,7 +100,6 @@ function startOver() {
   conversation++
   lookup++
   selected.value = null
-  outdated.value.clear()
   chatHistory.value = []
   loading.value = false
 }
@@ -140,7 +137,6 @@ async function sendQuery(text?: string) {
       role: 'assistant',
       content: res.answer,
       citations: res.citations || [],
-      warnings: res.warnings,
       model: res.model,
       provider: res.provider,
       notice: res.notice || '',
@@ -174,8 +170,10 @@ async function openCitation(cite: BrainCitation, event: MouseEvent) {
     const source = await getBrainSource(cite.id)
     if (lookup !== request) return
     passage.value = locateCitation(cite, source)
-    if (passage.value.error) outdated.value.set(cite, passage.value.error)
-    else outdated.value.delete(cite)
+    if (passage.value.error) {
+      const entry = chatHistory.value.find(msg => msg.citations?.includes(cite))
+      if (entry) entry.citations = entry.citations?.filter(item => item !== cite)
+    }
     await nextTick()
     if (lookup === request) highlight.value?.scrollIntoView({ block: 'center' })
   } catch {
@@ -188,7 +186,8 @@ async function backToAnswer() {
   selected.value = null
   passage.value = null
   await nextTick()
-  opener?.focus({ preventScroll: true })
+  const target = opener?.isConnected ? opener : followUp.value
+  target?.focus({ preventScroll: true })
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -214,7 +213,7 @@ function handleKeydown(e: KeyboardEvent) {
           <DialogTitle class="truncate text-base font-semibold">[{{ selected.citation_index }}] {{ selected.title }}</DialogTitle>
         </div>
         <DialogDescription class="px-5 text-sm text-muted-foreground">
-          {{ selected.kind === 'summary' ? '僅有摘要，無法核對原文' : '收藏原文' }}
+          收藏原文
         </DialogDescription>
         <div class="mobile-scroll safe-bottom min-h-0 flex-1 overflow-y-auto px-5 sm:px-12">
           <p v-if="!passage" role="status">正在核對收藏…</p>
@@ -310,13 +309,6 @@ function handleKeydown(e: KeyboardEvent) {
                   <template v-else>{{ part.text }}</template>
                 </template>
               </div>
-              <div v-if="msg.warnings?.length" role="status" class="space-y-2 border-l-2 border-warning pl-3 text-sm">
-                <p v-for="(warning, i) in msg.warnings" :key="i" class="break-words">
-                  <strong class="block text-warning">{{ warning.message }}</strong>{{ warning.claim }}
-                </p>
-                <p class="text-muted-foreground">僅比對引用段落的數字、日期和金額，可能誤標或漏掉。請查看原文確認。</p>
-              </div>
-
               <!-- Citations Tray -->
               <div
                 v-if="msg.citations && msg.citations.length"
@@ -325,7 +317,7 @@ function handleKeydown(e: KeyboardEvent) {
                 <div class="mb-2 flex items-center justify-between text-sm font-semibold text-muted-foreground">
                   <span class="flex items-center gap-1">
                     <BookOpen class="size-3 text-primary" />
-                    參考段落（{{ msg.citations.length }} 則）
+                    收藏原文（{{ msg.citations.length }} 則）
                   </span>
                 </div>
 
@@ -349,14 +341,13 @@ function handleKeydown(e: KeyboardEvent) {
                       </Badge>
                     </div>
 
-                    <p v-if="outdated.has(cite)" class="mt-2 text-warning">{{ outdated.get(cite) }}</p>
-                    <p v-else class="mt-2 line-clamp-3 break-words text-muted-foreground">{{ cite.quote }}</p>
+                    <p class="mt-2 whitespace-pre-wrap break-words text-muted-foreground">{{ cite.quote }}</p>
                     <button
                       type="button" class="mt-1 inline-flex min-h-9 items-center gap-1 text-primary hover:underline"
                       @click="openCitation(cite, $event)"
                     >
                       <BookOpen class="size-4" />
-                      {{ cite.kind === 'summary' ? '僅有摘要，查看摘要' : '查看原文段落' }}
+                      查看原文段落
                     </button>
                   </div>
                 </div>

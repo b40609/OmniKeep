@@ -15,7 +15,7 @@ const cite = { ...doc, citation_index: 1, start: 5, end: 7, quote: '段落' }
 test('only a number in this answer can become a citation button', () => {
   const parts = answerParts('<a href="x">[99]</a> [1][0][01] [1]', [cite])
   assert.deepEqual(parts.filter(p => p.cite).map(p => p.cite), [cite, cite])
-  assert.ok(!parts.some(p => p.text.includes('[99]')))
+  assert.equal(parts.map(p => p.text).join(''), '<a href="x"></a> [1] [1]')
   assert.ok(answerParts('[1]').every(p => !p.cite))
 })
 

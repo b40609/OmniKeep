@@ -1512,7 +1512,7 @@ export async function checkLocalAuth(): Promise<LocalAuthResult> {
 /* ---------------- Ask Brain Grounded Citations (E3) ---------------- */
 
 export interface BrainSource {
-  kind: 'original' | 'summary'
+  kind: 'original'
   revision: string
   body: string
 }
@@ -1530,9 +1530,6 @@ export interface BrainCitation extends Omit<BrainSource, 'body'> {
   title: string
   url: string
   category_name: string
-  summary: string
-  rrf_score: number
-  similarity: number
 }
 
 /** How the citations were found; `semantic` is "unavailable" when only keywords were used. */
@@ -1549,7 +1546,6 @@ export interface AskBrainResponse {
   question: string
   answer: string
   citations: BrainCitation[]
-  warnings?: { claim: string; message: string }[]
   model: string
   provider: string
   retrieval?: BrainRetrieval
