@@ -21,6 +21,7 @@ def _create_test_item(origin: str, title: str, is_read: int = 0, is_starred: int
         "title_l1": f"{title} {uid}",
         "summary_l1": f"這是 {title} 的摘要內容，包含測試關鍵字與向量語意特徵。",
         "tech_tags": ["AI", "測試", "LLM", "架構"],
+        "content_raw": f"{title} 的原文",
         "origin": origin,
         "is_read": is_read,
         "is_starred": is_starred,
@@ -106,7 +107,7 @@ def test_ask_brain_status_and_prompt(monkeypatch):
             "id": "item1",
             "title_l1": "Transformer 架構全解",
             "category_name": "AI",
-            "summary_l1": "深入解析注意力機制與矩陣運算",
+            "content_raw": "深入解析注意力機制與矩陣運算",
             "tech_tags": ["Transformer", "Attention"],
             "url": "https://example.com/transformer",
         }
@@ -146,6 +147,8 @@ async def test_ask_brain_grounded_answer(monkeypatch):
     assert "citations" in res
     assert len(res["citations"]) > 0
     first_cite = res["citations"][0]
+    assert first_cite["id"] == item_id
+    assert first_cite["quote"] == "Transformer 注意力機制架構 的原文"
     assert first_cite["citation_index"] == 1
     assert "Transformer" in first_cite["title"]
 

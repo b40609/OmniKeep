@@ -1,17 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
-  ArrowLeft, Send, BookOpen, ExternalLink,
+  ArrowLeft, Send, BookOpen,
   Bot, User, Loader2,
   RotateCcw, TriangleAlert, X
 } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import Badge from '@/components/ui/badge/Badge.vue'
 import { useUiStore } from '@/stores/ui'
-import { renderMarkdown } from '@/lib/markdown'
+import { answerParts, locateCitation } from '@/lib/brainCitations'
 import { displayCategory } from '@/lib/format'
-import { isWebUrl } from '@/lib/originLink'
-import { askBrain, getBrainStatus, type BrainCitation, type BrainStatusResponse } from '@/lib/api'
+import { askBrain, getBrainStatus, getBrainSource, type BrainCitation, type BrainStatusResponse } from '@/lib/api'
 
 interface ChatEntry {
   role: 'user' | 'assistant'
@@ -32,6 +31,13 @@ const scrollContainer = ref<HTMLDivElement | null>(null)
 const followUp = ref<HTMLInputElement | null>(null)
 const brainStatus = ref<BrainStatusResponse | null>(null)
 const forceCloud = ref(false)
+
+const selected = ref<BrainCitation | null>(null)
+const passage = ref<ReturnType<typeof locateCitation> | null>(null)
+const highlight = ref<HTMLElement | null>(null)
+const backButton = ref<HTMLButtonElement | null>(null)
+let opener: HTMLElement | null = null
+let lookup = 0
 
 /** Goes up when a new conversation starts, so an answer to the old one is dropped. */
 let conversation = 0
@@ -92,6 +98,8 @@ onBeforeUnmount(() => {
 
 function startOver() {
   conversation++
+  lookup++
+  selected.value = null
   chatHistory.value = []
   loading.value = false
 }
@@ -151,20 +159,35 @@ async function sendQuery(text?: string) {
   }
 }
 
-function openItemInReader(itemId: string | number) {
-  ui.showBrainModal = false
-  // Set active item via ID (trigger fetch or lookup)
-  window.dispatchEvent(new CustomEvent('open-item', { detail: { itemId: String(itemId) } }))
+async function openCitation(cite: BrainCitation, event: MouseEvent) {
+  const request = ++lookup
+  opener = event.currentTarget as HTMLElement
+  selected.value = cite
+  passage.value = null
+  await nextTick()
+  backButton.value?.focus()
+  try {
+    const source = await getBrainSource(cite.id)
+    if (lookup !== request) return
+    passage.value = locateCitation(cite, source)
+    if (passage.value.error) {
+      const entry = chatHistory.value.find(msg => msg.citations?.includes(cite))
+      if (entry) entry.citations = entry.citations?.filter(item => item !== cite)
+    }
+    await nextTick()
+    if (lookup === request) highlight.value?.scrollIntoView({ block: 'center' })
+  } catch {
+    if (lookup === request) passage.value = { error: '目前無法讀取收藏，請稍後再試。' }
+  }
 }
 
-function renderGroundedAnswer(markdown: string) {
-  // Convert [1], [2] citation markers into styled badges
-  let parsed = renderMarkdown(markdown)
-  parsed = parsed.replace(
-    /\[(\d+)\]/g,
-    '<span class="inline-flex items-center justify-center size-4 rounded-full bg-primary/15 text-primary text-3xs font-mono font-bold mx-0.5 align-text-top border border-primary/30 cursor-pointer" title="第 $1 則引用">[$1]</span>'
-  )
-  return parsed
+async function backToAnswer() {
+  lookup++
+  selected.value = null
+  passage.value = null
+  await nextTick()
+  const target = opener?.isConnected ? opener : followUp.value
+  target?.focus({ preventScroll: true })
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -182,8 +205,25 @@ function handleKeydown(e: KeyboardEvent) {
       :show-close="false"
       @open-auto-focus="(e: Event) => { e.preventDefault(); followUp?.focus() }"
     >
+      <template v-if="selected">
+        <div class="safe-top flex min-h-14 shrink-0 items-center gap-3 border-b border-hairline px-4 py-2">
+          <button ref="backButton" type="button" class="flex min-h-10 shrink-0 items-center gap-1 text-sm text-primary" @click="backToAnswer">
+            <ArrowLeft class="size-4" /> 返回回答
+          </button>
+          <DialogTitle class="truncate text-base font-semibold">[{{ selected.citation_index }}] {{ selected.title }}</DialogTitle>
+        </div>
+        <DialogDescription class="px-5 text-sm text-muted-foreground">
+          收藏原文
+        </DialogDescription>
+        <div class="mobile-scroll safe-bottom min-h-0 flex-1 overflow-y-auto px-5 sm:px-12">
+          <p v-if="!passage" role="status">正在核對收藏…</p>
+          <p v-else-if="passage.error" role="alert" class="text-warning">{{ passage.error }}</p>
+          <article v-else class="mx-auto max-w-prose whitespace-pre-wrap break-words pb-8 text-base leading-8">{{ passage.before }}<mark ref="highlight" class="bg-primary/20 font-semibold text-foreground underline decoration-primary underline-offset-4">{{ passage.quote }}</mark>{{ passage.after }}</article>
+        </div>
+      </template>
+
       <!-- Header: the question being answered (mobile uses back arrow inside safe-top; desktop gets X in-row) -->
-      <div class="safe-top flex min-h-14 shrink-0 items-center gap-2 border-b border-hairline px-2 py-2 sm:px-5">
+      <div v-show="!selected" class="safe-top flex min-h-14 shrink-0 items-center gap-2 border-b border-hairline px-2 py-2 sm:px-5">
         <button
           type="button"
           class="item-action sm:hidden"
@@ -211,6 +251,7 @@ function handleKeydown(e: KeyboardEvent) {
 
       <!-- Messages Stream -->
       <div
+        v-show="!selected"
         ref="scrollContainer"
         class="mobile-scroll flex-1 space-y-4 overflow-y-auto p-4 sm:p-6 text-sm leading-relaxed"
       >
@@ -234,7 +275,7 @@ function handleKeydown(e: KeyboardEvent) {
 
           <!-- Content Bubble -->
           <div
-            class="max-w-[85%] rounded-2xl p-4 sm:max-w-[78%]"
+            class="min-w-0 max-w-[85%] rounded-2xl p-4 sm:max-w-[78%]"
             :class="[
               msg.role === 'user'
                 ? 'bg-primary text-primary-foreground font-medium rounded-tr-sm ml-10'
@@ -246,7 +287,7 @@ function handleKeydown(e: KeyboardEvent) {
               {{ msg.content }}
             </div>
 
-            <!-- Assistant Markdown & Grounded Citations -->
+            <!-- Assistant text and verified citations -->
             <div v-else class="space-y-3">
               <!-- Semantic search was left out: said before the answer, which rests on keywords only -->
               <div
@@ -257,11 +298,17 @@ function handleKeydown(e: KeyboardEvent) {
                 <TriangleAlert class="mt-0.5 size-4 shrink-0 text-warning" />
                 <span>{{ msg.notice }}</span>
               </div>
-              <div
-                class="prose prose-sm dark:prose-invert max-w-none text-sm leading-relaxed"
-                v-html="renderGroundedAnswer(msg.content)"
-              />
-
+              <div class="whitespace-pre-wrap break-words text-base leading-relaxed">
+                <template v-for="(part, i) in answerParts(msg.content, msg.citations)" :key="i">
+                  <button
+                    v-if="part.cite" type="button"
+                    class="mx-0.5 inline-flex min-h-8 min-w-8 items-center justify-center rounded-md bg-primary/10 px-1 font-mono text-sm font-semibold text-primary"
+                    :aria-label="`查看引用 ${part.cite.citation_index} 的段落`"
+                    @click="openCitation(part.cite, $event)"
+                  >{{ part.text }}</button>
+                  <template v-else>{{ part.text }}</template>
+                </template>
+              </div>
               <!-- Citations Tray -->
               <div
                 v-if="msg.citations && msg.citations.length"
@@ -270,7 +317,7 @@ function handleKeydown(e: KeyboardEvent) {
                 <div class="mb-2 flex items-center justify-between text-sm font-semibold text-muted-foreground">
                   <span class="flex items-center gap-1">
                     <BookOpen class="size-3 text-primary" />
-                    引用的收藏（{{ msg.citations.length }} 則）
+                    收藏原文（{{ msg.citations.length }} 則）
                   </span>
                 </div>
 
@@ -281,7 +328,7 @@ function handleKeydown(e: KeyboardEvent) {
                     class="rounded-lg border border-border/40 bg-card/60 p-2 text-sm transition hover:border-primary/40 hover:bg-card"
                   >
                     <div class="flex items-start justify-between gap-2">
-                      <div class="flex items-center gap-1.5 min-w-0">
+                      <div class="flex min-w-0 items-center gap-1.5">
                         <span class="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground font-mono text-3xs font-bold">
                           {{ cite.citation_index }}
                         </span>
@@ -294,31 +341,14 @@ function handleKeydown(e: KeyboardEvent) {
                       </Badge>
                     </div>
 
-                    <p v-if="cite.summary" class="mt-1 line-clamp-2 text-muted-foreground">
-                      {{ cite.summary }}
-                    </p>
-
-                    <div class="mt-1.5 flex items-center justify-between text-3xs text-subtle-foreground font-mono">
-                      <span>相關分數 {{ cite.rrf_score?.toFixed(4) }}</span>
-                      <div class="flex items-center gap-2">
-                        <button
-                          type="button"
-                          class="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
-                          @click="openItemInReader(cite.id)"
-                        >
-                          <BookOpen class="size-2.5" /> 開啟
-                        </button>
-                        <a
-                          v-if="isWebUrl(cite.url)"
-                          :href="cite.url"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground"
-                        >
-                          原文 <ExternalLink class="size-2.5" />
-                        </a>
-                      </div>
-                    </div>
+                    <p class="mt-2 whitespace-pre-wrap break-words text-muted-foreground">{{ cite.quote }}</p>
+                    <button
+                      type="button" class="mt-1 inline-flex min-h-9 items-center gap-1 text-primary hover:underline"
+                      @click="openCitation(cite, $event)"
+                    >
+                      <BookOpen class="size-4" />
+                      查看原文段落
+                    </button>
                   </div>
                 </div>
               </div>
@@ -356,7 +386,7 @@ function handleKeydown(e: KeyboardEvent) {
       </div>
 
       <!-- Input Area -->
-      <div class="safe-bottom shrink-0 border-t border-border bg-card p-3 sm:p-4">
+      <div v-show="!selected" class="safe-bottom shrink-0 border-t border-border bg-card p-3 sm:p-4">
         <div class="relative flex items-center rounded-xl border border-border bg-input shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
           <input
             ref="followUp"

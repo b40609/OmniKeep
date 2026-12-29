@@ -3,6 +3,8 @@ from pydantic import BaseModel
 from typing import List, Optional
 
 from app.brain import ask_brain, get_brain_status
+from app.brain_citations import source
+from app.database import get_item_by_id
 
 router = APIRouter(prefix="/api/brain", tags=["Ask Brain"])
 
@@ -42,3 +44,10 @@ async def ask_endpoint(req: AskBrainRequest):
 @router.get("/status")
 async def status_endpoint():
     return get_brain_status()
+
+
+@router.get("/source/{item_id}")
+def citation_source(item_id: str):
+    # Read the current saved text without relying on a wall cache or touching read state.
+    item = get_item_by_id(item_id)
+    return source(item) if item and (item.get("content_raw") or "").strip() else None

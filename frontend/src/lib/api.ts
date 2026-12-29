@@ -1511,15 +1511,25 @@ export async function checkLocalAuth(): Promise<LocalAuthResult> {
 
 /* ---------------- Ask Brain Grounded Citations (E3) ---------------- */
 
-export interface BrainCitation {
+export interface BrainSource {
+  kind: 'original'
+  revision: string
+  body: string
+}
+
+export function getBrainSource(id: number | string): Promise<BrainSource | null> {
+  return request<BrainSource | null>(`/api/brain/source/${encodeURIComponent(id)}`, { cache: 'no-store' })
+}
+
+export interface BrainCitation extends Omit<BrainSource, 'body'> {
+  quote: string
+  start: number
+  end: number
   citation_index: number
   id: string | number
   title: string
   url: string
   category_name: string
-  summary: string
-  rrf_score: number
-  similarity: number
 }
 
 /** How the citations were found; `semantic` is "unavailable" when only keywords were used. */
