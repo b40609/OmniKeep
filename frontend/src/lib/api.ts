@@ -343,6 +343,7 @@ export function getItems(filters: ItemFilters = {}): Promise<Item[]> {
 }
 
 export interface ItemsPage {
+  suggestion: string
   items: Item[]
   /** Items in the whole result, every page counted; null if the server did not say. */
   total: number | null
@@ -361,6 +362,7 @@ export function getItemsPage(filters: ItemFilters = {}): Promise<ItemsPage> {
     items: (await res.json()) as Item[],
     total: headerCount(res, 'X-Total-Count'),
     archived: headerCount(res, 'X-Archived-Count'),
+    suggestion: decodeURIComponent(res.headers.get('X-Search-Suggestion') ?? ''),
   }))
 }
 

@@ -1406,6 +1406,39 @@ def search_candidates(query: Optional[str], limit: int = 20, archived: str = "ex
     return [_hydrate_item_row(r) for r in db_rows]
 
 
+def _one_edit(a: str, b: str) -> bool:
+    """One insertion, deletion, substitution, or adjacent transposition."""
+    if len(a) > len(b):
+        a, b = b, a
+    if len(b) - len(a) > 1 or a == b:
+        return False
+    i = next((n for n, char in enumerate(a) if char != b[n]), len(a))
+    if len(a) != len(b):
+        return a[i:] == b[i + 1:]
+    return a[i + 1:] == b[i + 1:] or a[i:i + 2][::-1] + a[i + 2:] == b[i:]
+
+
+def suggest_spelling(query: str, category=None, is_starred=None, is_read=None,
+                     origin=None, kind=None, archived="exclude") -> Optional[str]:
+    """Suggest one nearby title word within the same list. Never change the query."""
+    word = query.strip().lower()
+    if not re.fullmatch(r"[a-z]{4,24}|[一-鿿]{3,12}", word):
+        return None
+    conditions, params = _item_filters(category, is_starred, is_read, origin, kind, archived)
+    # A single edit leaves at least one end intact. Bound the titles examined.
+    n = (len(word) - 1) // 2
+    conditions.append("(i.title_l1 LIKE :prefix OR i.title_l1 LIKE :suffix)")
+    params.update(prefix=f"%{word[:n]}%", suffix=f"%{word[-n:]}%")
+    sql = f"""SELECT i.title_l1 FROM items i WHERE {' AND '.join(conditions)}
+              ORDER BY i.created_at DESC LIMIT 100"""
+    with read_connection() as conn:
+        for (title,) in conn.execute(sql, params):
+            for token in re.findall(r"[A-Za-z]+|[一-鿿]+", title):
+                if _one_edit(word, token.lower()):
+                    return token
+    return None
+
+
 def count_items(
     category: Optional[str] = None,
     query: Optional[str] = None,

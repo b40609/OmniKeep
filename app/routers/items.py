@@ -8,11 +8,13 @@ import sqlite3
 import zipfile
 import re
 from datetime import datetime
+from urllib.parse import quote
 from pydantic import BaseModel, Field
 from typing import List, Dict, Any, Literal, Optional
 from app.database import (
     get_items,
     count_items,
+    suggest_spelling,
     get_item_by_id,
     update_item_field,
     delete_item,
@@ -121,6 +123,10 @@ def list_items(
         # by hand is read too): the "封存裡還有 N 張符合" hint, and what 全部取消封存 brings back.
         response.headers["X-Archived-Count"] = str(count_items(**{**filters, "is_read": None}, archived="only"))
     rows = get_items(**filters, sort=sort, limit=limit, offset=offset, include_body=include_body, archived=archived)
+    if q and q.strip() and not offset and not rows and response.headers["X-Total-Count"] == "0":
+        suggestion = suggest_spelling(q, category, starred, read, origin, kind, archived)
+        if suggestion:
+            response.headers["X-Search-Suggestion"] = quote(suggestion)
     if searching and rows:
         # Bookkeeping, written once the answer is on its way.
         background.add_task(_touch_quietly, [r["id"] for r in rows])
