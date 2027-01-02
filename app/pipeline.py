@@ -27,6 +27,7 @@ from app.parsers.blocked import NO_PUBLIC_TEXT, detect_blocked_page, is_error_ti
 from app.parsers.dead_link import DeadLinkError, page_message, video_message
 from app.parsers.reel import is_video_reel_url, parse_video_reel
 from app.parsers.screen import screen_notes
+from app.video_status import apply_partial_markers, video_fields
 from app.parsers.transcript import get_transcript
 from app.parsers.threads import is_threads_url, parse_threads_page
 from app.parsers.youtube import extract_original_video_url, extract_video_id
@@ -1063,14 +1064,13 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
     short_video = is_youtube_shorts_url(url) or is_video_reel_url(url)
     if short_video and not light:
         reel_data = await parse_video_reel(url, cloud_ok=cloud_ok)
+        parsed.update(video_fields(reel_data))
         parsed.update(kind="reel_vision", used_cookies_or_auth=bool(reel_data.get("used_cookies_or_auth")),
                       source_type="youtube" if is_youtube_url(url) else "reel",
                       content_raw=reel_data.get("content_raw", ""),
                       cover_image=reel_data.get("cover_image", ""),
                       author=reel_data.get("author", ""),
-                      title=reel_data.get("title", "短影音情報"),
-                      transcript_status=reel_data.get("transcript_status", ""),
-                      transcript_reason=reel_data.get("transcript_reason", ""))
+                      title=reel_data.get("title", "短影音情報"))
     elif is_youtube_url(url):
         meta = await fetch_youtube_metadata(url)
         if meta.get("unavailable"):
@@ -1119,6 +1119,22 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
         transcript_part = f"\n\n{transcript.section()}" if transcript else ""
         # What the frames show and the speech does not say (optional OCR, app/parsers/screen.py).
         screen = await screen_notes(url, meta, transcript.text) if transcript and transcript.status == "ok" else ""
+        if transcript:
+            from app.parsers.screen import consume_last_screen_result
+            scan = consume_last_screen_result(url)
+            if transcript.status != "ok" or not transcript.text.strip():
+                parsed.update(video_status="failed", video_missing="缺聲音與畫面",
+                              video_missing_reason=transcript.reason or "未辨識到口語內容，未讀取畫面")
+            else:
+                missing = []
+                if not screen.strip():
+                    missing.append("缺畫面")
+                elif "（時間到，只讀到" in screen or "（只讀前" in screen:
+                    missing.append("畫面僅讀取部分")
+                if transcript.truncated or transcript.char_truncated:
+                    missing.append("逐字稿已截斷")
+                parsed.update(video_status="partial" if missing else "done", video_missing="、".join(missing),
+                              video_missing_reason=scan.reason if scan else "")
         screen_part = f"\n\n{screen}" if screen else ""
         parsed.update(kind="youtube", used_cookies_or_auth=bool(meta.get("used_cookies_or_auth")),
                       source_type="youtube",
@@ -1135,6 +1151,7 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
                       raw_html=meta.get("raw_html") or "")
     elif is_bilibili_url(url):
         bili_data = await parse_bilibili_video(url)
+        parsed.update(video_fields(bili_data))
         parsed.update(kind="bilibili", used_cookies_or_auth=bool(bili_data.get("used_cookies_or_auth")),
                       source_type="bilibili",
                       content_raw=bili_data.get("content_raw", ""),
@@ -1156,6 +1173,7 @@ async def parse_url(url: str, page_title: str = "", page_description: str = "",
         page_data = await parse_web_page(url)
         # The bookmarklet sends what the user's browser shows. Prefer it: the server's
         # own fetch may only reach a login wall ("未知標題").
+        parsed.update(video_fields(page_data))
         parsed.update(kind="web", used_cookies_or_auth=bool(page_data.get("used_cookies_or_auth")),
                       source_type="reel" if short_video else "web",
                       content_raw=page_data.get("content_raw", ""),
@@ -1237,6 +1255,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
     fallback_summary = "已儲存內容，無詳細摘要。"
     evidence_note = ""  # set when the analysis could not see the content itself
     blocked = None  # REASONS key when the fetch got the site's error / anti-bot page
+    video_status = video_missing = video_reason = ""
     fetch_failed = False  # blocked and nothing else to analyse: no AI call at all
     reason_line = ""
     description = ""  # the page's own description, for the summary of an item kept without analysis
@@ -1324,6 +1343,9 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         # Browser-provided text can come from a signed-in page even when
         # our own anonymous request only returns a login wall.
         authenticated = auth.is_set() or bool(parsed.get("used_cookies_or_auth"))
+        video_status = parsed.get("video_status", "")
+        video_missing = parsed.get("video_missing", "")
+        video_reason = parsed.get("video_missing_reason", "")
         kind = parsed["kind"]
         url = parsed["url"]
         source_type = parsed["source_type"]
@@ -1436,9 +1458,11 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                 fetch_failed = True
                 ai_result = {}
 
-        elif kind == "reel_vision" and parsed.get("transcript_status") == "failed":
+        elif kind != "youtube" and (
+            video_status == "failed" or (not video_status and parsed.get("transcript_status") == "failed")
+        ):
             # The clip was not downloaded, only the post's text was: same rule as a YouTube video.
-            reason_line = parsed.get("transcript_reason") or "影片沒有下載到"
+            reason_line = video_reason or parsed.get("transcript_reason") or "影片沒有下載到"
             logger.warning("[Pipeline] %s: %s; no AI analysis", url, reason_line)
             fetch_failed = True
             ai_result = {}
@@ -1531,7 +1555,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
                         logger.warning("YouTube video analysis failed (%s); using the transcript instead", e)
                         ai_result = None
             if ai_result is not None:
-                pass
+                video_status = "done"
             elif status == "failed":
                 # Never pass a guess from the title and description off as the video's content
                 # (2026-11-08: 41 of 44 saved videos were analysed that way). Refetch tries again.
@@ -1755,7 +1779,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
 
     LIFE_ENTERTAINMENT_CATEGORIES = {"生活娛樂", "迷因語錄", "美食", "旅遊", "隔離區"}
     has_github_mention = "github" in (content_raw + " " + default_title).lower() or "開源" in (content_raw + " " + default_title)
-    follow_up = not is_sub_task and not blocked and not not_analysed
+    follow_up = not is_sub_task and not blocked and not not_analysed and not fetch_failed and video_status != "failed"
 
     # 2.8 Mentioned Open-Source Tool Resolution (before single-card merge so implicit repo links resolve too)
     if follow_up and "github.com" not in url and (category_name not in LIFE_ENTERTAINMENT_CATEGORIES or has_github_mention):
@@ -1832,6 +1856,13 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         # Drop the merged repo from sub_entities so we do not spawn a duplicate card.
         sub_entities = []
 
+    analysis_status = NOT_ANALYSED if not_analysed else "done"
+    if fetch_failed or blocked or video_status == "failed":
+        analysis_status = "failed"
+    elif video_status == "partial":
+        analysis_status = "partial"
+        summary_l1, deep_analysis = apply_partial_markers(summary_l1, deep_analysis, video_missing, video_reason)
+
     item_record = {
         "url": url,
         "source_type": source_type,
@@ -1844,7 +1875,7 @@ async def _run_pipeline(content_input: str, manual_category: Optional[str] = Non
         "author": author,
         "cover_image": cover_image,
         "origin": origin,
-        "analysis_status": NOT_ANALYSED if not_analysed else "done",
+        "analysis_status": analysis_status,
         "user_note": user_note,
         "intent": intent,
         "eval_track": eval_track_val,

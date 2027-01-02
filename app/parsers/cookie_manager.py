@@ -26,6 +26,18 @@ logger = logging.getLogger("omnikeep.cookie_bridge")
 _fetch_auth: ContextVar[Optional[Event]] = ContextVar("fetch_auth", default=None)
 
 
+_public_only = ContextVar("public_only", default=False)
+
+
+@contextmanager
+def public_only() -> Iterator[None]:
+    handle = _public_only.set(True)
+    try:
+        yield
+    finally:
+        _public_only.reset(handle)
+
+
 @contextmanager
 def track_fetch_auth() -> Iterator[Event]:
     flag = Event()
@@ -377,6 +389,8 @@ def cookie_site(url: str) -> str:
 
 def site_cookies(url: str, jar: Optional[http.cookiejar.CookieJar] = None) -> http.cookiejar.CookieJar:
     """Only the bridged cookies that belong to url's site."""
+    if _public_only.get():
+        return http.cookiejar.CookieJar()
     site = cookie_site(url)
     scoped = http.cookiejar.CookieJar()
     source = jar if jar is not None else get_cookie_jar()
@@ -445,6 +459,9 @@ def ytdlp_cookie_opts(url: str) -> Iterator[Dict[str, Any]]:
     private, the download goes without cookies. yt-dlp rewrites its cookiefile when it
     exits, so the user's own cookies.txt is never handed to it either.
     """
+    if _public_only.get():
+        yield {}
+        return
     sweep_cookie_exports()
     cookies = site_cookies(url)
     if len(cookies) == 0:

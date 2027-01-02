@@ -1105,7 +1105,10 @@ async def test_n1_reel_vision_end_to_end_pipeline_zero_cloud_calls(monkeypatch, 
     monkeypatch.setattr(reel, "PublicYoutubeDL", _FakeYDL)
     monkeypatch.setattr(reel, "extract_scene_tile", fake_scene_tile)
     monkeypatch.setattr(reel, "extract_audio_stream", fake_audio_extract)
-    monkeypatch.setattr(reel, "transcribe_local_whisper", lambda *_a, **_kw: "")
+    # Give the local analysis gate real evidence to process. Empty streams now
+    # stop before analysis, which would leave that gate untested.
+    monkeypatch.setattr("app.parsers.transcript.transcribe_file",
+                        lambda *_a, **_kw: [(0, 5, "這是本機轉錄的私密短片內容")])
 
     with pytest.raises(LocalModelRequiredError):
         await pipeline._run_pipeline(
@@ -1270,7 +1273,7 @@ async def test_n1_reel_used_cookies_and_private_url_block_cloud(monkeypatch, iso
     monkeypatch.setattr(reel_mod, "get_primary_provider", lambda: _CloudProv())
     monkeypatch.setattr(reel_mod, "get_gemini_provider", lambda: _GemProv())
     monkeypatch.setattr(reel_mod, "has_video_provider", lambda: True)
-    monkeypatch.setattr(reel_mod, "transcribe_local_whisper", lambda *a, **k: "")
+    monkeypatch.setattr("app.parsers.transcript.transcribe_file", lambda *a, **k: [])
     monkeypatch.setattr(reel_mod, "extract_scene_tile", lambda vp, tp, d=10.0: (Path(tp).write_bytes(b"img") or True))
     monkeypatch.setattr(reel_mod, "extract_audio_stream", lambda vp, ap: (Path(ap).write_bytes(b"a" * 1024) or True))
 
