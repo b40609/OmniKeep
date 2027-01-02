@@ -1,16 +1,23 @@
 import asyncio
 import json
 import logging
-import os
+from pathlib import Path
 import re
 import tempfile
 from typing import Dict, Any, Optional
 from urllib.parse import urlparse
 
 from app.network import public_http_client, validate_url
-from app.parsers.reel import transcribe_local_whisper
+from app.parsers.transcript import (
+    TRANSCRIPT_MISSING,
+    _short,
+    probe_has_audio_stream,
+    timed_text,
+    transcribe_file,
+)
 
 logger = logging.getLogger("omnikeep.bilibili")
+MAX_AUDIO_BYTES = 15 * 1024 * 1024  # 15 MB (~25 min of 64kbps speech)
 
 BILIBILI_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -36,6 +43,15 @@ def extract_bvid(url: str) -> Optional[str]:
     if av_match:
         return av_match.group(1)
     return None
+
+def _audio_segments(content: bytes):
+    with tempfile.TemporaryDirectory(prefix="omni_bili_") as folder:
+        path = Path(folder) / "audio.m4a"
+        path.write_bytes(content)
+        if probe_has_audio_stream(str(path)) is False:
+            return None
+        return transcribe_file(str(path), max_seconds=600, language="zh")
+
 
 async def parse_bilibili_video(url: str) -> Dict[str, Any]:
     """
@@ -78,7 +94,10 @@ async def parse_bilibili_video(url: str) -> Dict[str, Any]:
         canonical_url = f"https://www.bilibili.com/video/{bvid}" if bvid else final_url
 
         # 3. Try to fetch CC subtitles if available
+        from_audio = False
         transcript_text = ""
+        transcript_status = "failed"
+        transcript_reason = ""
         sub_list = (vdata.get("subtitle") or {}).get("list") or []
         for sub in sub_list:
             sub_url = sub.get("subtitle_url")
@@ -99,6 +118,7 @@ async def parse_bilibili_video(url: str) -> Dict[str, Any]:
                                 lines.append(f"[{mm:02d}:{ss:02d}] {txt}")
                         if lines:
                             transcript_text = "\n".join(lines)
+                            transcript_status = "ok"
                             logger.info(f"[Bilibili] Successfully extracted {len(lines)} CC subtitle lines for {bvid}")
                             break
                 except Exception as e:
@@ -107,41 +127,59 @@ async def parse_bilibili_video(url: str) -> Dict[str, Any]:
         # 4. If no subtitles, extract DASH audio stream and transcribe locally
         if not transcript_text:
             play_match = re.search(r"window\.__playinfo__\s*=\s*(\{.*?\})<\/script>", html)
-            if play_match:
+            if not play_match:
+                transcript_reason = "Bilibili 頁面未提供公開字幕或音訊串流（可能需要登入）"
+            else:
                 try:
                     playinfo = json.loads(play_match.group(1))
                     dash = (playinfo.get("data") or {}).get("dash") or {}
                     audio_list = dash.get("audio") or []
-                    if audio_list:
-                        audio_url = audio_list[0].get("base_url")
-                        if audio_url:
-                            temp_dir = tempfile.mkdtemp(prefix="omni_bili_")
-                            temp_audio = os.path.join(temp_dir, "audio.m4a")
-                            try:
-                                # Stream up to 15MB audio (~25 minutes of 64kbps speech)
-                                audio_headers = {
-                                    "User-Agent": BILIBILI_HEADERS["User-Agent"],
-                                    "Referer": "https://www.bilibili.com/",
-                                    "Range": "bytes=0-5242880",
-                                }
-                                a_resp = await client.get(audio_url, headers=audio_headers)
-                                with open(temp_audio, "wb") as f:
-                                    f.write(a_resp.content)
-
-                                logger.info(f"[Bilibili] Transcribing audio snippet for {bvid} via local whisper...")
-                                transcript_text = await asyncio.to_thread(transcribe_local_whisper, temp_audio, timeout=60, max_duration_sec=600)
-                            finally:
-                                try:
-                                    if os.path.exists(temp_audio):
-                                        os.remove(temp_audio)
-                                    os.rmdir(temp_dir)
-                                except Exception:
-                                    pass
+                    audio_url = audio_list[0].get("base_url") if audio_list else ""
+                    if not audio_url:
+                        transcript_reason = "Bilibili 影片未提供可下載的 DASH 音軌"
+                    else:
+                        audio_headers = {
+                            "User-Agent": BILIBILI_HEADERS["User-Agent"],
+                            "Referer": "https://www.bilibili.com/",
+                            "Range": f"bytes=0-{MAX_AUDIO_BYTES - 1}",
+                        }
+                        a_resp = await client.get(audio_url, headers=audio_headers)
+                        if a_resp.status_code not in (200, 206) or not a_resp.content:
+                            transcript_reason = f"Bilibili 音訊下載失敗（HTTP {a_resp.status_code}）"
+                        else:
+                            segments = await asyncio.to_thread(_audio_segments, a_resp.content)
+                            if segments:
+                                from_audio = True
+                                transcript_text = timed_text(segments)
+                                transcript_status = "ok"
+                            else:
+                                transcript_status = "no_speech"
+                                transcript_reason = "影片沒有音軌" if segments is None else "未辨識到口語內容"
                 except Exception as e:
+                    transcript_reason = f"Bilibili 音訊擷取或轉錄失敗：{_short(e)}"
                     logger.warning(f"[Bilibili] Audio extraction/transcription failed for {bvid}: {e}")
 
         # 5. Format comprehensive Markdown content
         duration_min = round(duration / 60, 1) if duration else 0
+        if transcript_status == "ok":
+            transcript_block = transcript_text
+            video_status = "partial"
+            video_missing = "缺畫面"
+            video_missing_reason = "Bilibili 目前只讀取字幕或語音，未讀取畫面"
+            if from_audio and duration > 600:
+                video_missing += "、語音僅轉錄前 10 分鐘"
+        elif transcript_status == "no_speech":
+            transcript_block = f"{TRANSCRIPT_MISSING}\n原因：{transcript_reason}"
+            video_status = "failed"
+            video_missing = "缺聲音與畫面"
+            video_missing_reason = f"{transcript_reason}，且未讀取畫面"
+        else:
+            transcript_reason = transcript_reason or "沒有讀到 Bilibili 字幕或音訊"
+            transcript_block = f"{TRANSCRIPT_MISSING}\n原因：{transcript_reason}"
+            video_status = "failed"
+            video_missing = "缺聲音與畫面"
+            video_missing_reason = transcript_reason
+
         content_raw = f"""# {title}
 UP主: {author}
 影片時長: 約 {duration_min} 分鐘
@@ -151,7 +189,7 @@ UP主: {author}
 {description}
 
 ## 影片內容逐字稿與語音轉錄
-{transcript_text if transcript_text else "(無可用字幕或語音內容)"}
+{transcript_block}
 """
 
         return {
@@ -161,5 +199,10 @@ UP主: {author}
             "duration": duration,
             "cover_image": cover_image,
             "content_raw": content_raw.strip(),
-            "source_type": "bilibili"
+            "source_type": "bilibili",
+            "transcript_status": transcript_status,
+            "transcript_reason": transcript_reason,
+            "video_status": video_status,
+            "video_missing": video_missing,
+            "video_missing_reason": video_missing_reason,
         }

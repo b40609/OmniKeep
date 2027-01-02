@@ -169,16 +169,28 @@ def from_fxtwitter(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     author = tweet.get("author") or {}
     media = tweet.get("media") or {}
     photos = [p.get("url", "") for p in media.get("photos") or []]
-    videos = [(v.get("url", ""), v.get("thumbnail_url", "")) for v in media.get("videos") or []]
+    videos = []
+    alternatives = []
+    for video in media.get("videos") or []:
+        variants = [fmt["url"] for fmt in video.get("formats") or []
+                    if fmt.get("container") == "mp4" and fmt.get("url")]
+        link = video.get("url") or next(iter(variants), "")
+        if link:
+            if not videos:
+                alternatives = [url for url in variants if url != link][:1]
+            videos.append((link, video.get("thumbnail_url", "")))
     quoted = tweet.get("quote")
     to = tweet.get("replying_to")
     to = to.get("screen_name", "") if isinstance(to, dict) else (to or "")
     article = _extract_article(tweet)
-    return _post(tweet.get("text") or "", author.get("name", ""), author.get("screen_name", ""),
+    result = _post(tweet.get("text") or "", author.get("name", ""), author.get("screen_name", ""),
                  tweet.get("created_at", ""), photos, videos,
                  from_fxtwitter({"tweet": quoted}) if isinstance(quoted, dict) else None,
                  post_id=tweet.get("id", ""), reply_count=_count(tweet.get("replies")), to=str(to),
                  article=article)
+    if result and alternatives:
+        result["video_alternatives"] = alternatives
+    return result
 
 
 def _expand_tco(text: str, entities: Dict[str, Any], media: List[Dict[str, Any]]) -> str:
@@ -442,14 +454,31 @@ async def parse_x_post(url: str) -> Optional[Dict[str, Any]]:
                 post["replies_note"] = REPLIES_MISSING  # this source has no replies
             who = _who(post)
             media = post["photos"] + [thumb for _, thumb in post["videos"] if thumb]
-            from app.parsers.transcript import attached_video_section
-            spoken = await attached_video_section(post["videos"][0][0]) if post["videos"] else ""
+            from app.parsers.transcript import attached_video_transcript
+            spoken = ""
+            coverage = {}
+            if post["videos"]:
+                outcome = await attached_video_transcript(
+                    post["videos"][0][0], fallback_urls=post.get("video_alternatives", ())
+                )
+                spoken = outcome.section
+                heard = outcome.status == "ok"
+                has_text = bool(post.get("text") or post.get("article"))
+                missing = "缺畫面" if heard else "影片缺聲音與畫面"
+                if len(post["videos"]) > 1:
+                    missing += "，僅處理首支影片"
+                coverage = {
+                    "video_status": "partial" if heard or has_text else "failed",
+                    "video_missing": missing,
+                    "video_missing_reason": outcome.reason or "已取得逐字稿，未讀取影片畫面",
+                }
             has_article = bool(post.get("article") or (isinstance(post.get("quote"), dict) and post["quote"].get("article")))
             char_limit = MAX_ARTICLE_CONTENT_CHARS if has_article else 25000
             return {
                 "url": url,
                 "title": f"{who} on X" if who else "X 貼文",
                 "content_raw": render(post)[:char_limit] + spoken,
+                **coverage,
                 "cover_image": media[0] if media else "",
                 "author": who,
                 "published_date": post["created"],

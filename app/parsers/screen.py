@@ -26,6 +26,8 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.parsers.transcript import _short, plain_text, stamp, to_traditional
@@ -298,15 +300,53 @@ def _screen_sync(url: str, duration: float, transcript: str) -> str:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+@dataclass(frozen=True)
+class ScreenResult:
+    status: str  # "ok" | "no_new_text" | "skipped" | "failed"
+    text: str = ""
+    reason: str = ""
+
+
+_last_screen_result: ContextVar[Optional[Tuple[str, ScreenResult]]] = ContextVar(
+    "omnikeep_last_screen_result", default=None
+)
+
+
+def consume_last_screen_result(url: str) -> Optional[ScreenResult]:
+    """Return and clear the ScreenResult produced by the immediately preceding `screen_notes(url, ...)`."""
+    recorded = _last_screen_result.get()
+    _last_screen_result.set(None)
+    if recorded is not None and recorded[0] == url:
+        return recorded[1]
+    return None
+
+
+async def screen_notes_result(url: str, info: Optional[Dict[str, Any]], transcript: str) -> ScreenResult:
+    """Read screen text of a YouTube video and report whether frames were scanned, skipped, or failed."""
+    duration = float((info or {}).get("duration") or 0)
+    if duration < MIN_SECONDS:
+        return ScreenResult("skipped", "", f"影片長度未達 {MIN_SECONDS} 秒（或長度未知），未執行畫面 OCR")
+    if duration > MAX_SECONDS:
+        return ScreenResult("skipped", "", f"影片超過 {MAX_SECONDS // 3600} 小時，未下載畫面執行 OCR")
+    if not transcript.strip():
+        return ScreenResult("skipped", "", "沒有可用逐字稿可供比對，未讀取畫面")
+    if not available():
+        return ScreenResult("skipped", "", "本機未安裝畫面 OCR 套件（rapidocr／opencv／scenedetect）")
+    try:
+        text = await asyncio.to_thread(_screen_sync, url, duration, transcript)
+    except Exception as exc:
+        reason = f"畫面下載或 OCR 失敗：{_short(exc)}"
+        logger.warning("[Screen] %s: frames not read (%s)", url, _short(exc))
+        return ScreenResult("failed", "", reason)
+    if text.strip():
+        return ScreenResult("ok", text, "")
+    return ScreenResult("no_new_text", "", "已掃描畫面，未檢出旁白以外的新增畫面文字")
+
+
 async def screen_notes(url: str, info: Optional[Dict[str, Any]], transcript: str) -> str:
     """The "畫面重點" section of a YouTube video, "" when skipped or nothing on screen is new.
 
     Never raises: the transcript and the analysis go on without it."""
-    duration = float((info or {}).get("duration") or 0)
-    if not (MIN_SECONDS <= duration <= MAX_SECONDS) or not transcript.strip() or not available():
-        return ""
-    try:
-        return await asyncio.to_thread(_screen_sync, url, duration, transcript)
-    except Exception as exc:
-        logger.warning("[Screen] %s: frames not read (%s)", url, _short(exc))
-        return ""
+    result = await screen_notes_result(url, info, transcript)
+    _last_screen_result.set((url, result))
+    return result.text

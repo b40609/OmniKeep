@@ -823,6 +823,7 @@ def _save_item(conn, item_data: Dict[str, Any], capture: str = "unknown") -> str
             created_at, updated_at, archived_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(url) DO UPDATE SET
+            source_type = CASE WHEN items.source_type = 'web' AND excluded.source_type = 'reel' THEN 'reel' ELSE items.source_type END,
             category_name = excluded.category_name,
             title_l1 = excluded.title_l1,
             summary_l1 = excluded.summary_l1,

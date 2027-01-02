@@ -24,7 +24,9 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+
+from app.video_status import ATTACHED_VIDEO_MISSING
 
 logger = logging.getLogger("omnikeep.transcript")
 
@@ -81,6 +83,8 @@ class Transcript:
             lang = f"，{self.language}" if self.language else ""
             return f"## 影片逐字稿（{SOURCE_LABELS.get(self.source, self.source)}{lang}）{cut}\n{self.text}"
         if self.status == "no_speech":
+            if "沒有音軌" in (self.reason or ""):
+                return "## 影片逐字稿\n（影片沒有音軌，無語音內容可轉錄）"
             return "## 影片逐字稿\n（影片沒有字幕，音訊裡也沒有辨識到口語內容）"
         return f"## 影片逐字稿\n{TRANSCRIPT_MISSING}\n原因：{self.reason}"
 
@@ -334,8 +338,12 @@ def _read_track(url: str, fmt: Dict[str, Any]) -> List[Segment]:
 
 
 def _download_audio(url: str, folder: str) -> str:
-    opts = {**BASE_OPTS, "format": "bestaudio[abr<=96]/worstaudio/bestaudio/best",
-            "outtmpl": os.path.join(folder, "audio.%(ext)s"), "overwrites": True}
+    opts = {
+        **BASE_OPTS,
+        "format": "bestaudio[abr<=96]/bestaudio/worstaudio/best[vcodec=none]/worst[height>=240]/best",
+        "outtmpl": os.path.join(folder, "audio.%(ext)s"),
+        "overwrites": True,
+    }
     _with_session(url, opts, lambda ydl: ydl.extract_info(url, download=True))
     found = [os.path.join(folder, f) for f in os.listdir(folder) if f.startswith("audio.") and not f.endswith(".part")]
     if not found:
@@ -345,64 +353,133 @@ def _download_audio(url: str, folder: str) -> str:
 
 # ── speech to text ─────────────────────────────────────────────────────────────
 
+_CUDA_FAILURE_MARKERS = ("cublas", "cudnn", "cuda", "out of memory", "cufft", "curand", "cusolver")
+
+
+def probe_has_audio_stream(path: str) -> Optional[bool]:
+    """Return True if media has at least one audio stream, False if video-only, None if ffprobe unavailable."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "a",
+                "-show_entries", "stream=codec_type", "-of", "csv=p=0", path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return bool((proc.stdout or "").strip())
+
+
+def _is_cuda_runtime_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _CUDA_FAILURE_MARKERS)
+
+
 def stt_available(language: str = "") -> bool:
     """True when an isolated CPU STT backend (sherpa_qwen3) or faster-whisper model is usable."""
     from app.local_ai.config import runtime_config as _lar_cfg
     lar_cfg = _lar_cfg()
     if lar_cfg.enabled and not lar_cfg.testing:
-        from app.parsers.reel import choose_stt_placement
         from app.local_ai.stt_worker import is_sherpa_qwen3_ready
-        if choose_stt_placement().device == "cpu" and is_sherpa_qwen3_ready():
+        if is_sherpa_qwen3_ready():
             return True
     from app.parsers.reel import get_local_whisper_model
     return get_local_whisper_model(language) is not None
+
+
+def _run_cpu_stt_worker(path: str, *, max_seconds: int, language: str, hotwords: str, cpu_threads: int) -> Optional[List[Segment]]:
+    from app.parsers.reel import _stt_worker_client, chinese_or_unknown
+    from app.local_ai.stt_worker import DEFAULT_CPU_WHISPER_MODEL
+    res = _stt_worker_client().transcribe(
+        path,
+        model_name=DEFAULT_CPU_WHISPER_MODEL,
+        backend="auto",
+        language=language,
+        hotwords=hotwords,
+        max_duration_sec=max_seconds,
+        device="cpu",
+        cpu_threads=cpu_threads,
+        timeout_s=float(max(600, max_seconds)),
+    )
+    if not res.get("ok"):
+        logger.warning("[Transcript] isolated CPU stt_worker failed (%s); falling back to in-process STT", res.get("error"))
+        return None
+    raw_segs = res.get("segments") or []
+    convert_tw = chinese_or_unknown(language)
+    segs: List[Segment] = [
+        (float(s), float(e), to_traditional(str(t).strip()) if convert_tw else str(t).strip())
+        for s, e, t in raw_segs
+        if str(t).strip()
+    ]
+    return segs if spoken(_cjk_join([text for _, _, text in segs])) else []
 
 
 def transcribe_file(path: str, max_seconds: int = MAX_STT_SECONDS, language: str = "",
                     hotwords: str = "") -> List[Segment]:
     """What is said in an audio / video file as (start, end, text) ([] when there is no speech).
     language: what the video declares, "" when unknown. Raises when it cannot run."""
+    if probe_has_audio_stream(path) is False:
+        return []
     from app.local_ai.config import runtime_config as _lar_cfg
     lar_cfg = _lar_cfg()
+    cpu_threads = 4
     if lar_cfg.enabled and not lar_cfg.testing:
-        from app.parsers.reel import choose_stt_placement, _stt_worker_client, chinese_or_unknown
-        from app.local_ai.stt_worker import DEFAULT_CPU_WHISPER_MODEL
+        from app.parsers.reel import choose_stt_placement
         placement = choose_stt_placement()
+        cpu_threads = placement.guest_threads
         if placement.device == "cpu":
-            res = _stt_worker_client().transcribe(
-                path,
-                model_name=DEFAULT_CPU_WHISPER_MODEL,
-                backend="auto",
-                language=language,
-                hotwords=hotwords,
-                max_duration_sec=max_seconds,
-                device="cpu",
-                cpu_threads=placement.guest_threads,
-                timeout_s=float(max(600, max_seconds)),
+            worker_segs = _run_cpu_stt_worker(
+                path, max_seconds=max_seconds, language=language, hotwords=hotwords, cpu_threads=cpu_threads
             )
-            if res.get("ok"):
-                raw_segs = res.get("segments") or []
-                convert_tw = chinese_or_unknown(language)
-                segs: List[Segment] = [
-                    (float(s), float(e), to_traditional(str(t).strip()) if convert_tw else str(t).strip())
-                    for s, e, t in raw_segs
-                    if str(t).strip()
-                ]
-                return segs if spoken(_cjk_join([text for _, _, text in segs])) else []
-            logger.warning("[Transcript] isolated CPU stt_worker failed (%s); falling back to in-process STT", res.get("error"))
+            if worker_segs is not None:
+                return worker_segs
     import numpy as np
-    from app.parsers.reel import get_local_whisper_model, transcribe_audio
-    if get_local_whisper_model(language) is None:
+    from app.parsers import reel as reel_mod
+    if reel_mod.get_local_whisper_model(language) is None:
+        if lar_cfg.enabled and not lar_cfg.testing:
+            worker_segs = _run_cpu_stt_worker(
+                path, max_seconds=max_seconds, language=language, hotwords=hotwords, cpu_threads=cpu_threads
+            )
+            if worker_segs is not None:
+                return worker_segs
         raise RuntimeError("本機語音轉文字（faster-whisper）沒有裝")
     cmd = ["ffmpeg", "-y", "-protocol_whitelist", "file,pipe", "-t", str(max_seconds), "-i", path,
            "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"]
     proc = subprocess.run(cmd, capture_output=True, timeout=600)
     if proc.returncode != 0:
-        raise RuntimeError("ffmpeg 解不開音訊：" + proc.stderr.decode("utf-8", "replace").strip()[-160:])
+        stderr_text = proc.stderr.decode("utf-8", "replace").strip()
+        if "does not contain any stream" in stderr_text or "matches no streams" in stderr_text:
+            return []
+        raise RuntimeError("ffmpeg 解不開音訊：" + stderr_text[-160:])
     audio = np.frombuffer(proc.stdout, dtype=np.float32)
     if len(audio) < 8000:
         return []
-    segments = transcribe_audio(audio, language, beam_size=5, vad_filter=True)
+    try:
+        segments = reel_mod.transcribe_audio(audio, language, beam_size=5, vad_filter=True)
+    except Exception as exc:
+        if not _is_cuda_runtime_error(exc) or reel_mod._force_cpu_stt:
+            raise
+        logger.warning("[Transcript] CUDA STT failed (%s); switching to CPU and retrying immediately", _short(exc))
+        with _stt_lock:
+            reel_mod._force_cpu_stt = True
+            reel_mod._unload()
+        if lar_cfg.enabled and not lar_cfg.testing:
+            from app.local_ai.stt_worker import is_sherpa_qwen3_ready
+            if is_sherpa_qwen3_ready():
+                worker_segs = _run_cpu_stt_worker(
+                    path, max_seconds=max_seconds, language=language, hotwords=hotwords, cpu_threads=cpu_threads
+                )
+                if worker_segs is not None:
+                    return worker_segs
+        segments = reel_mod.transcribe_audio(audio, language, beam_size=5, vad_filter=True)
     return segments if spoken(_cjk_join([text for _, _, text in segments])) else []
 
 
@@ -423,7 +500,7 @@ def spoken(text: str) -> bool:
 
 # ── the transcript ─────────────────────────────────────────────────────────────
 
-def _transcript_sync(url: str, info: Optional[Dict[str, Any]]) -> Transcript:
+def _transcript_sync(url: str, info: Optional[Dict[str, Any]], extra_hotwords: str = "") -> Transcript:
     if not info or not any(k in info for k in ("subtitles", "automatic_captions")):
         try:
             info = extract_info(url)
@@ -454,22 +531,22 @@ def _transcript_sync(url: str, info: Optional[Dict[str, Any]]) -> Transcript:
             audio = _download_audio(url, folder)
         except Exception as exc:
             return Transcript("failed", reason=f"音訊沒有下載到：{_short(exc)}")
+        if probe_has_audio_stream(audio) is False:
+            return Transcript("no_speech", reason="影片沒有音軌")
         try:
             from app.local_ai.stt_worker import extract_stt_hotwords
-            hw = extract_stt_hotwords(str(info.get("title") or ""), info.get("tags"), str(info.get("description") or ""))
-            if hw:
-                try:
-                    segments = transcribe_file(audio, language=language, hotwords=hw)
-                except TypeError:
-                    segments = transcribe_file(audio, language=language)
-            else:
-                segments = transcribe_file(audio, language=language)
+            hw = extract_stt_hotwords(
+                str(info.get("title") or ""),
+                info.get("tags"),
+                f"{info.get('description') or ''} {extra_hotwords}".strip(),
+            )
+            segments = transcribe_file(audio, language=language, hotwords=hw) if hw else transcribe_file(audio, language=language)
         except Exception as exc:
             return Transcript("failed", reason=f"語音轉文字失敗：{_short(exc)}")
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if not segments:
-        return Transcript("no_speech")
+        return Transcript("no_speech", reason="影片沒有字幕，音訊裡也沒有辨識到口語內容")
     duration = float(info.get("duration") or 0)
     full = timed_text(segments, chapters)
     kept, char_cut, total_chars, last_ts = _truncate_transcript(full, MAX_CHARS)
@@ -478,14 +555,66 @@ def _transcript_sync(url: str, info: Optional[Dict[str, Any]]) -> Transcript:
                       char_truncated=char_cut, total_chars=total_chars, last_timestamp=last_ts)
 
 
-async def get_transcript(url: str, info: Optional[Dict[str, Any]] = None) -> Transcript:
+async def get_transcript(url: str, info: Optional[Dict[str, Any]] = None, *, hotwords: str = "") -> Transcript:
     """The transcript of a video page that yt-dlp can open. info: yt-dlp's info, if already fetched."""
-    result = await asyncio.to_thread(_transcript_sync, url, info)
+    result = await asyncio.to_thread(_transcript_sync, url, info, hotwords)
     if result.status == "ok":
         logger.info("[Transcript] %s: %s chars from %s", url, len(result.text), result.source)
     else:
         logger.warning("[Transcript] %s: %s %s", url, result.status, result.reason)
     return result
+
+
+@dataclass(frozen=True)
+class AttachedVideoOutcome:
+    status: str  # "none" | "ok" | "no_speech" | "failed"
+    section: str = ""
+    reason: str = ""
+    no_audio: bool = False
+    source: str = ""
+
+
+async def attached_video_transcript(
+    media_url: str,
+    *,
+    fallback_urls: Iterable[str] = (),
+) -> AttachedVideoOutcome:
+    """Read an attached video, trying an alternate media URL on download failure.
+
+    Never stays silent about an attached video: distinguishes speech read, no audio track,
+    no spoken words (music/ambient), and actual fetch/STT failure with retryable marker.
+    """
+    candidates: List[str] = []
+    for raw in (media_url, *fallback_urls):
+        clean = (raw or "").strip()
+        if clean and clean not in candidates:
+            candidates.append(clean)
+    if not candidates:
+        return AttachedVideoOutcome("none")
+
+    last_reason = ""
+    for candidate in candidates:
+        result = await get_transcript(candidate)
+        if result.status == "ok":
+            return AttachedVideoOutcome("ok", "\n\n" + result.section(), "", False, result.source)
+        if result.status == "no_speech":
+            no_audio = "沒有音軌" in (result.reason or "")
+            if no_audio:
+                note = "\n\n## 影片逐字稿\n（附帶的影片沒有音軌，無語音內容可轉錄）"
+                reason = "附帶的影片沒有音軌"
+            else:
+                note = "\n\n## 影片逐字稿\n（附帶的影片沒有字幕，音訊裡也沒有辨識到口語內容）"
+                reason = "附帶的影片沒有字幕，音訊裡也沒有辨識到口語內容"
+            return AttachedVideoOutcome("no_speech", note, reason, no_audio, "")
+        last_reason = result.reason or "原因不明"
+
+    return AttachedVideoOutcome(
+        "failed",
+        f"\n\n## 影片逐字稿\n{ATTACHED_VIDEO_MISSING}：{last_reason}）\n{TRANSCRIPT_MISSING}",
+        last_reason,
+        False,
+        "",
+    )
 
 
 async def attached_video_section(media_url: str) -> str:
@@ -500,4 +629,4 @@ async def attached_video_section(media_url: str) -> str:
         return "\n\n" + result.section()
     if result.status == "no_speech":
         return ""
-    return f"\n\n## 影片逐字稿\n（附帶的影片這次沒有轉出逐字稿：{result.reason}）"
+    return f"\n\n## 影片逐字稿\n{ATTACHED_VIDEO_MISSING}：{result.reason}）"

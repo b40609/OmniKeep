@@ -110,7 +110,9 @@ async def test_facebook_post_text_is_read_again_without_the_session(monkeypatch,
     assert calls == [(True, True), (False, False)]  # the clip once, then only the text
     assert "Fast Mode 怎麼開：/fast" in result["content_raw"]
     assert result["author"] == "Lập Trình Web AI" and result["title"] != "Facebook"
-    assert result.get("transcript_status") != "failed"
+    # The caption was recovered, while neither media stream was read.
+    assert result["transcript_status"] == result["video_status"] == "failed"
+    assert TRANSCRIPT_MISSING in result["content_raw"]
 
 
 @pytest.mark.asyncio

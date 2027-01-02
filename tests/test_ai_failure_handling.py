@@ -195,7 +195,8 @@ async def test_an_empty_video_model_answer_uses_the_transcript(video_answer):
         item = await pipeline.run_pipeline("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     gemini.analyze_youtube.assert_awaited_once()
     assert "第一是維度" in provider.generate_json.await_args.args[0]
-    assert item["summary_l1"] == GOOD["summary_l1"]
+    assert item["analysis_status"] == "partial"
+    assert item["summary_l1"] == "（只有部分：缺畫面）" + GOOD["summary_l1"]
 
 
 # ── OpenAI-compatible provider ───────────────────────────────────

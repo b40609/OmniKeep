@@ -115,7 +115,10 @@ def _decode_audio_ffmpeg_f32(audio_path: str, *, max_duration_sec: Optional[int]
     cmd.extend(["-i", audio_path, "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"])
     proc = subprocess.run(cmd, capture_output=True, timeout=600, check=False)
     if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError(f"ffmpeg decode failed: {proc.stderr.decode('utf-8', 'replace')[:160]}")
+        stderr_text = proc.stderr.decode("utf-8", "replace")
+        if "does not contain any stream" in stderr_text or "matches no streams" in stderr_text:
+            return np.zeros(0, dtype=np.float32)
+        raise RuntimeError(f"ffmpeg decode failed: {stderr_text[:160]}")
     return np.frombuffer(proc.stdout, dtype=np.float32)
 
 

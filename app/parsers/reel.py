@@ -10,7 +10,7 @@ import tempfile
 import time
 from typing import Dict, Any, List, Optional, Tuple
 import numpy as np
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from app.network import validate_url
 from app.parsers.media_network import PublicYoutubeDL
 
@@ -344,8 +344,16 @@ def is_video_reel_url(url: str) -> bool:
     path = parsed.path.lower()
     if host == "fb.watch" or host.endswith(".fb.watch"):
         return True
-    domains = ("facebook.com", "instagram.com")
-    if any(host == domain or host.endswith("." + domain) for domain in domains) and (
+    if any(host == domain or host.endswith("." + domain) for domain in ("facebook.com", "fb.com")):
+        if path.startswith(("/reel/", "/reels/", "/share/r/", "/share/v/")):
+            return True
+        if "/videos/" in path:
+            return True
+        if path.rstrip("/") == "/watch":
+            qs = parse_qs(parsed.query)
+            if any((val or "").strip() for val in qs.get("v", [])):
+                return True
+    if (host == "instagram.com" or host.endswith(".instagram.com")) and (
         path.startswith("/reel/") or path.startswith("/reels/") or path.startswith("/share/r/")
     ):
         return True
@@ -487,8 +495,17 @@ async def transcribe_audio_stream(audio_path: str, *, cloud_ok: bool = True, hot
     if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 500:
         return ""
 
-    # 1. Try Local STT (sherpa-onnx Qwen3-ASR / faster-whisper)
-    local_text = await _run_thread(lambda: transcribe_local_whisper(audio_path, hotwords=hotwords))
+    # 1. Try Local STT (prefer transcribe_file with CUDA->CPU self-heal; keep transcribe_local_whisper fallback)
+    def _local_stt() -> str:
+        from app.parsers.transcript import _cjk_join, transcribe_file
+        try:
+            segs = transcribe_file(audio_path, hotwords=hotwords)
+            return _cjk_join([text for _, _, text in segs]).strip()
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            logger.debug("[Reel Audio] transcribe_file failed (%s), trying transcribe_local_whisper", exc)
+            return transcribe_local_whisper(audio_path, hotwords=hotwords)
+
+    local_text = await _run_thread(_local_stt)
     if local_text and local_text.strip():
         from app.parsers.transcript import spoken
         if not spoken(local_text):
@@ -562,7 +579,7 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
     validate_url(url)
     if not is_video_reel_url(url):
         raise ValueError("Unsupported reel host or path")
-    temp_dir = tempfile.mkdtemp(prefix="omni_reel_")
+    temp_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="omni_reel_")
     video_template = os.path.join(temp_dir, "reel.%(ext)s")
     tile_path = os.path.join(temp_dir, "storyboard_tile.jpg")
     audio_path = os.path.join(temp_dir, "audio.mp3")
@@ -574,7 +591,11 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
         with ytdlp_cookie_opts(url) as cookie_opts:
             used_cookies = bool(cookie_opts)
             ydl_opts = {
-                'format': 'bestvideo[height<=720]+bestaudio/best[height<=720]/best',
+                'format': (
+                    'bestvideo[height<=720][filesize<55M]+bestaudio/'
+                    'best[height<=720][filesize<60M]/'
+                    'bestvideo[height<=720]+bestaudio/best[height<=720]/best'
+                ),
                 'outtmpl': video_template,
                 'quiet': True,
                 'overwrites': True,
@@ -582,7 +603,7 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
                 'hls_prefer_native': True,
                 'external_downloader': {'default': 'native'},
                 'external_downloader_args': {'ffmpeg_i': ['-protocol_whitelist', 'file,pipe']},
-                # Facebook /share/r/ links require GenericIE to resolve their redirect; YouTube Shorts uses youtube extractor.
+                # Facebook /share/r/ and /share/v/ links require GenericIE to resolve their redirect; YouTube Shorts uses youtube extractor.
                 'allowed_extractors': ['facebook.*', 'instagram.*', 'youtube.*', 'generic'],
                 **cookie_opts
             }
@@ -641,11 +662,13 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
 
         # 2. Extract Visual Tile & Audio Stream via FFmpeg in parallel executor
         def _ffmpeg_dual_stream():
+            from app.parsers.transcript import probe_has_audio_stream
+            has_audio = probe_has_audio_stream(video_path)
             tile_ok = extract_scene_tile(video_path, tile_path, duration)
-            audio_ok = extract_audio_stream(video_path, audio_path)
-            return tile_ok, audio_ok
+            audio_ok = False if has_audio is False else extract_audio_stream(video_path, audio_path)
+            return tile_ok, audio_ok, has_audio
 
-        tile_ok, audio_ok = await _run_thread(_ffmpeg_dual_stream)
+        tile_ok, audio_ok, has_audio = await _run_thread(_ffmpeg_dual_stream)
 
         from app import outbound
         capture = outbound.classify(authenticated=used_cookies, anonymous=bool(info),
@@ -670,6 +693,32 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+        visual_content = (visual_content or "").strip()
+        audio_transcript = (audio_transcript or "").strip()
+
+        if has_audio is False:
+            audio_missing_reason = "影片沒有音軌"
+            audio_placeholder = "(影片沒有音軌，無語音內容可轉錄)"
+        elif not audio_ok:
+            audio_missing_reason = "無法從影片擷取音軌"
+            audio_placeholder = "(無法從影片擷取音軌)"
+        elif not audio_transcript:
+            audio_missing_reason = "音訊裡沒有辨識到口語內容（可能為純音樂、環境音或本機語音轉錄未觸發）"
+            audio_placeholder = "(未辨識到口播語音，可能為純音樂、環境音或轉錄未產出)"
+        else:
+            audio_missing_reason = ""
+            audio_placeholder = ""
+
+        if not tile_ok:
+            visual_missing_reason = "無法從影片擷取畫面九宮格"
+            visual_placeholder = "(無法從影片擷取畫面九宮格)"
+        elif not visual_content:
+            visual_missing_reason = "視覺模型未回傳畫面辨識內容（可能未設定可用視覺模型或辨識失敗）"
+            visual_placeholder = "(未取得視覺畫面辨識內容)"
+        else:
+            visual_missing_reason = ""
+            visual_placeholder = ""
+
         # 4. Synthesize raw content combining description + speech transcript + visual OCR
         combined_raw = f"""# {cleaned_title}
 作者/發布者：{author}
@@ -679,14 +728,14 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
 {description}
 
 ## 口播語音內容轉錄
-{audio_transcript if audio_transcript else "(無口播語音或語音辨識未觸發)"}
+{audio_transcript if audio_transcript else audio_placeholder}
 
 ## 視覺轉場九宮格 (Tile Storyboard) OCR 與架構解構
-{visual_content if visual_content else "(無視覺 OCR 內容)"}
+{visual_content if visual_content else visual_placeholder}
 """
 
         cover_image = info.get("thumbnail") or ""
-        result = {
+        result: Dict[str, Any] = {
             "used_cookies_or_auth": used_cookies or capture != "public",
             "url": url,
             "title": cleaned_title or "短影音情報",
@@ -695,14 +744,40 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
             "author": author,
             "published_date": "",
         }
-        if not description.strip() and not audio_transcript and not visual_content:
-            # Downloaded, yet no post text, no speech and nothing read off the frames: analysing
-            # that would be a guess from the title. Same rule as a video without its transcript.
+        if audio_transcript and visual_content:
+            result.update(
+                video_status="done",
+                transcript_status="ok",
+            )
+        elif audio_transcript and not visual_content:
+            result.update(
+                video_status="partial",
+                video_missing="缺畫面",
+                video_missing_reason=visual_missing_reason,
+                transcript_status="ok",
+            )
+        elif visual_content and not audio_transcript:
+            result.update(
+                video_status="partial",
+                video_missing="缺聲音",
+                video_missing_reason=audio_missing_reason,
+                transcript_status="no_speech" if (has_audio is False or audio_ok) else "failed",
+                transcript_reason=audio_missing_reason,
+            )
+        else:
+            # Downloaded, yet neither speech nor visual frames were read: even if post caption exists,
+            # the video itself was not read, so never mark it done.
             from app.parsers.transcript import TRANSCRIPT_MISSING
-            reason = "影片下載了，但貼文文字、語音和畫面文字都沒有讀到"
+            reason = f"影片下載了，但聲音（{audio_missing_reason}）與畫面（{visual_missing_reason}）都沒有讀到"
             missing = f"## 影片逐字稿\n{TRANSCRIPT_MISSING}\n原因：{reason}"
-            result.update(content_raw=f"{result['content_raw']}\n\n{missing}",
-                          transcript_status="failed", transcript_reason=reason)
+            result.update(
+                content_raw=f"{result['content_raw']}\n\n{missing}",
+                video_status="failed",
+                video_missing="缺聲音與畫面",
+                video_missing_reason=reason,
+                transcript_status="failed",
+                transcript_reason=reason,
+            )
         return result
 
     except Exception as e:
@@ -728,18 +803,27 @@ async def parse_video_reel(url: str, *, cloud_ok: Optional[bool] = None) -> Dict
             }
         else:
             page = await parse_facebook_page(url)
-        if is_empty_reel_metadata(page):
+        if is_empty_reel_metadata(page) and not urlsplit(url).path.lower().startswith("/share/v/"):
             raise ReelUnavailableError("無法取得短影音或貼文內容，請確認平台登入狀態後重新傳送連結。") from e
         # Only the post's text: say so, so the pipeline keeps it as a fetch failure and refetch retries.
         from app.parsers.transcript import TRANSCRIPT_MISSING, _short
-        reason = f"影片沒有下載到：{_short(e)}"
+        short_err = _short(e)
+        low_err = str(e).lower()
+        if any(tok in low_err for tok in ("logged-in", "login", "sign in", "cookies", "authentication", "private")):
+            reason = f"影片可能需要登入或非公開，無法下載：{short_err}"
+        else:
+            reason = f"影片沒有下載到：{short_err}"
         missing = f"## 影片逐字稿\n{TRANSCRIPT_MISSING}\n原因：{reason}"
-        page = dict(page, content_raw=f"{page.get('content_raw') or ''}\n\n{missing}",
-                    transcript_status="failed", transcript_reason=reason)
+        page = dict(
+            page,
+            content_raw=f"{page.get('content_raw') or ''}\n\n{missing}",
+            video_status="failed",
+            video_missing="缺聲音與畫面",
+            video_missing_reason=reason,
+            transcript_status="failed",
+            transcript_reason=reason,
+        )
         return page
 
     finally:
-        try:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-        except Exception:
-            pass
+        await asyncio.to_thread(shutil.rmtree, temp_dir, ignore_errors=True)
